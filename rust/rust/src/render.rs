@@ -730,11 +730,13 @@ impl Renderer {
         let src: DisplayList;
         if need_rebuild {
             // —— 有变化 / 动画中：全量重算布局、GPU 帧数据、文本整形 ——
-            let animated = self.animator.apply(scene);
+            let mut styled = self.animator.apply(scene);
             // 伪状态样式：按当前 hover/focus/active 命中把对应子表覆盖进
             // 临时树（不改常驻镜像树）。disabled 由节点自身属性判定、优先级最高。
-            let styled = crate::style::apply_pseudo_state(
-                &animated,
+            // 直接在 Animator::apply 产出的临时树上原地覆盖——那棵树用完即弃，
+            // 再整棵 clone 一次是高刷帧的纯浪费（基准约 117us/帧）。
+            crate::style::apply_pseudo_state_inplace(
+                &mut styled,
                 self.hovered_id.as_deref(),
                 self.active_id.as_deref(),
                 self.focused_id.as_deref(),

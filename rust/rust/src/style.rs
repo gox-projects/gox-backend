@@ -273,6 +273,35 @@ fn parse_custom_animation(s: &str) -> Option<AnimationSpec> {
     }
 }
 
+/// animation 简写串 → spec 的内容寻址缓存（blink 内置 + 无 name 自定义简写）。
+///
+/// animation 串由编译期静态 AnimationStyle lower 而来；但 `animation_from_props`
+/// 每帧会被 `tree_has_animation` 与 `Animator::apply` 各调用一次，同一串反复
+/// `to_ascii_lowercase` + `split_whitespace` 解析。以串本身为 key，命中 clone
+/// 缓存值。缓存的 spec 不含 keyframes（关键帧由 parse_keyframes 单独填），
+/// 因此与是否内嵌关键帧无关。上限防止异常动态串无界增长。
+const ANIMATION_CACHE_MAX: usize = 512;
+
+thread_local! {
+    static ANIMATION_CACHE: std::cell::RefCell<HashMap<String, Option<AnimationSpec>>> =
+        std::cell::RefCell::new(HashMap::new());
+}
+
+fn parse_animation_spec(s: &str) -> Option<AnimationSpec> {
+    ANIMATION_CACHE.with(|cache| {
+        if let Some(v) = cache.borrow().get(s) {
+            return v.clone();
+        }
+        let parsed = parse_animation(s).or_else(|| parse_custom_animation(s));
+        let mut c = cache.borrow_mut();
+        if c.len() >= ANIMATION_CACHE_MAX {
+            c.clear();
+        }
+        c.insert(s.to_string(), parsed.clone());
+        parsed
+    })
+}
+
 /// animation-keyframes JSON 串 → 解析结果的内容寻址缓存。
 ///
 /// 关键帧来自编译期静态 struct，逻辑上只需要解析一次；但 Rust 采样每帧都会
@@ -361,7 +390,7 @@ pub fn animation_from_props(n: &SceneNode) -> Option<AnimationSpec> {
     let mut spec = n
         .props
         .get("animation")
-        .and_then(|s| parse_animation(s).or_else(|| parse_custom_animation(s)))
+        .and_then(|s| parse_animation_spec(s))
         .unwrap_or(AnimationSpec {
             duration_ms: 1000,
             iterations: -1,
@@ -760,7 +789,40 @@ fn transition_tokens(seg: &str) -> Vec<String> {
     out
 }
 
+/// transition 简写串 → 解析结果的内容寻址缓存。
+///
+/// transition 串编译期静态，但 `Animator::apply_node` 每帧对每个声明了 transition
+/// 的节点都调一次（高刷下 120~144 次/秒），同一串反复切分/小写化/token 解析。
+/// 以串本身为 key，命中 clone 缓存值。保留 `parse_transition` 的 pub 签名，
+/// 原逻辑移入 `parse_transition_uncached`，所有调用点与测试自动走缓存。
+const TRANSITION_CACHE_MAX: usize = 512;
+
+thread_local! {
+    static TRANSITION_CACHE: std::cell::RefCell<HashMap<String, Vec<TransitionItem>>> =
+        std::cell::RefCell::new(HashMap::new());
+}
+
 pub fn parse_transition(s: &str) -> Vec<TransitionItem> {
+    // 空串/"none" 在真实场景占绝大多数节点；直解本就零分配，进缓存反而要
+    // borrow + hash + clone 空 Vec，得不偿失（基准：apply 143→172us 退化）。
+    if s.trim().is_empty() || s.trim().eq_ignore_ascii_case("none") {
+        return Vec::new();
+    }
+    TRANSITION_CACHE.with(|cache| {
+        if let Some(v) = cache.borrow().get(s) {
+            return v.clone();
+        }
+        let parsed = parse_transition_uncached(s);
+        let mut c = cache.borrow_mut();
+        if c.len() >= TRANSITION_CACHE_MAX {
+            c.clear();
+        }
+        c.insert(s.to_string(), parsed.clone());
+        parsed
+    })
+}
+
+fn parse_transition_uncached(s: &str) -> Vec<TransitionItem> {
     let mut out = Vec::new();
     for seg in split_transition_segments(s) {
         let seg = seg.trim();
@@ -972,34 +1034,55 @@ pub fn apply_pseudo_state(
     active: Option<&str>,
     focused: Option<&str>,
 ) -> SceneNode {
+    // 一次构造：各字段克隆一次，children 由递归结果直接填充。
+    // 旧实现 `n.clone()` 后又对每个子节点 `c.clone()` 再递归（内部再 clone），
+    // 每节点被克隆三次；高刷动画帧每帧都要走这条路径，纯属浪费。
+    let mut out = root.clone();
+    apply_pseudo_state_inplace(&mut out, hovered, active, focused);
+    out
+}
+
+/// 原地版伪状态覆盖：直接在给定树上改写 props，不做任何整树克隆。
+///
+/// 供 `Animator::apply` 已经产出的临时树使用——那棵树本就一次性、用完即弃，
+/// 再整棵 clone 一遍纯属浪费（高刷每帧一次）。常驻镜像树不传进来，安全性由
+/// 调用方保证。覆盖顺序与 `apply_pseudo_state` 完全一致：hover→focus→active→disabled。
+pub fn apply_pseudo_state_inplace(
+    root: &mut SceneNode,
+    hovered: Option<&str>,
+    active: Option<&str>,
+    focused: Option<&str>,
+) {
     fn walk(
-        n: &SceneNode,
+        n: &mut SceneNode,
         hovered: Option<&str>,
         active: Option<&str>,
         focused: Option<&str>,
-    ) -> SceneNode {
-        let mut out = n.clone();
+    ) {
         // 交互态匹配：nid 优先（GRX3 整数身份）、id 字符串兜底（GRX1/测试）。
+        // 借用拆开：先按不可变引用判定命中与禁用，再可变覆盖 props。
         let hit = |target: &Option<&str>| target.map(|t| n.matches(t)).unwrap_or(false);
+        let do_hover = hit(&hovered);
+        let do_focus = hit(&focused);
+        let do_active = hit(&active);
+        let do_disabled = is_disabled(n);
         // 交互态：hover 先、focus 次、active 后，逐级覆盖同名属性。
-        if hit(&hovered) {
-            overlay_pseudo(&mut out.props, "&:hover");
+        if do_hover {
+            overlay_pseudo(&mut n.props, "&:hover");
         }
-        if hit(&focused) {
-            overlay_pseudo(&mut out.props, "&:focus");
+        if do_focus {
+            overlay_pseudo(&mut n.props, "&:focus");
         }
-        if hit(&active) {
-            overlay_pseudo(&mut out.props, "&:active");
+        if do_active {
+            overlay_pseudo(&mut n.props, "&:active");
         }
         // 禁用态优先级最高：盖过 hover/focus/active 的覆盖结果。
-        if is_disabled(n) {
-            overlay_pseudo(&mut out.props, "&:disabled");
+        if do_disabled {
+            overlay_pseudo(&mut n.props, "&:disabled");
         }
-        for c in &mut out.children {
-            let old = c.clone();
-            *c = walk(&old, hovered, active, focused);
+        for c in &mut n.children {
+            walk(c, hovered, active, focused);
         }
-        out
     }
     walk(root, hovered, active, focused)
 }
@@ -1473,6 +1556,98 @@ mod tests {
         let items = parse_transition("width 1s cubic-bezier(0.1, 0.9, 0.2, 1)");
         assert_eq!(items.len(), 1, "括号内逗号不应切出多条 transition");
         assert_eq!(items[0].easing, Easing::CubicBezier(0.1, 0.9, 0.2, 1.0));
+    }
+
+    /// 原地版与主版语义等价：对同一棵树，四种交互态组合下 props 完全一致，
+    /// 且原地版不改动常驻树以外的东西（传入的即一次性树）。
+    #[test]
+    fn pseudo_inplace_matches_clone_version() {
+        let mut n = node(&[("bg", "#fff"), ("color", "#000")]);
+        n.props
+            .insert("&:hover".into(), r##"{"bg":"#eee","x":"1"}"##.into());
+        n.props
+            .insert("&:focus".into(), r##"{"color":"#00f"}"##.into());
+        n.props
+            .insert("&:active".into(), r##"{"bg":"#ddd"}"##.into());
+        n.props
+            .insert("&:disabled".into(), r##"{"bg":"#999"}"##.into());
+        n.props.insert("disabled".into(), "true".into());
+        let mut child = node(&[("bg", "#111")]);
+        child
+            .props
+            .insert("&:hover".into(), r##"{"bg":"#222"}"##.into());
+        n.children.push(child);
+
+        for (h, a, f) in [
+            (None, None, None),
+            (Some("n1"), None, None),
+            (None, Some("n1"), Some("n1")),
+            (Some("n1"), Some("n1"), Some("n1")),
+        ] {
+            let clone_ver = apply_pseudo_state(&n, h, a, f);
+            let mut inplace_ver = n.clone();
+            apply_pseudo_state_inplace(&mut inplace_ver, h, a, f);
+            assert_eq!(
+                clone_ver.props, inplace_ver.props,
+                "根 props 不一致 (h={h:?},a={a:?},f={f:?})"
+            );
+            assert_eq!(
+                clone_ver.children[0].props, inplace_ver.children[0].props,
+                "子 props 不一致 (h={h:?},a={a:?},f={f:?})"
+            );
+        }
+        // 源树未被原地版污染
+        assert_eq!(n.props["bg"], "#fff");
+        assert_eq!(n.children[0].props["bg"], "#111");
+    }
+
+    /// 缓存命中必须与直解结果一致；不同串不得串味。
+    #[test]
+    fn transition_cache_matches_uncached_and_is_keyed_by_content() {
+        for s in [
+            "opacity 300ms ease-in 50ms, transform 0.2s ease-out",
+            "width 1s cubic-bezier(0.4, 0, 0.2, 1)",
+            "none",
+            "",
+            "color 500ms linear",
+        ] {
+            let cached = parse_transition(s);
+            let raw = parse_transition_uncached(s);
+            assert_eq!(cached.len(), raw.len(), "串 {s:?} 条数不一致");
+            for (a, b) in cached.iter().zip(raw.iter()) {
+                assert_eq!(a.property, b.property, "串 {s:?} property 不一致");
+                assert_eq!(a.duration, b.duration, "串 {s:?} duration 不一致");
+                assert_eq!(a.delay, b.delay, "串 {s:?} delay 不一致");
+                assert_eq!(a.easing, b.easing, "串 {s:?} easing 不一致");
+            }
+            // 二次命中仍需一致（走缓存分支）
+            let again = parse_transition(s);
+            assert_eq!(again.len(), raw.len(), "串 {s:?} 二次命中不一致");
+        }
+    }
+
+    /// animation 串缓存：内置 blink 与无 name 自定义简写都要与直解一致。
+    #[test]
+    fn animation_cache_matches_uncached() {
+        for s in [
+            "blink 1000ms infinite",
+            "blink 500ms 3",
+            "2000ms -1",
+            "pulse 1s", // 未知名：None 也应被缓存且一致
+            "",
+        ] {
+            let cached = parse_animation_spec(s);
+            let raw = parse_animation(s).or_else(|| parse_custom_animation(s));
+            match (cached, raw) {
+                (None, None) => {}
+                (Some(a), Some(b)) => {
+                    assert_eq!(a.duration_ms, b.duration_ms, "串 {s:?} duration 不一致");
+                    assert_eq!(a.iterations, b.iterations, "串 {s:?} iterations 不一致");
+                    assert_eq!(a.keyframes.len(), b.keyframes.len());
+                }
+                _ => panic!("串 {s:?} 缓存命中与直解的 Some/None 不一致"),
+            }
+        }
     }
 
     #[test]
@@ -2231,6 +2406,192 @@ mod bench_tests {
         println!(
             "BENCH parse_pseudo_json: cached {:.3} us/call, uncached {:.3} us/call, {:.1}x (sink={})",
             cached, uncached, uncached / cached, sink
+        );
+        assert!(sink > 0);
+    }
+
+    /// 高刷每帧 style 管线：典型 200 节点树上，动画帧必经的三段成本——
+    /// tree_has_animation（全树扫描，每帧被 prepare/needs_continuous_redraw 各调一次）、
+    /// Animator::apply（整树深拷贝 + 逐节点解析 transition/animation）、
+    /// apply_pseudo_state_inplace（在 apply 的临时树上原地覆盖，零克隆）。
+    /// release: cargo test --release --lib bench_tests -- --ignored --nocapture
+    #[test]
+    #[ignore = "release benchmark"]
+    fn bench_per_frame_style_pipeline() {
+        const KF: &str = r##"[{"offset":"0","props":{"bg":"#000000","opacity":"0"}},{"offset":"0.5","props":{"opacity":"0.5"}},{"offset":"1","props":{"bg":"#ffffff","opacity":"1"}}]"##;
+
+        fn mk(id: &str, props: &[(&str, &str)]) -> SceneNode {
+            let mut p = HashMap::new();
+            for (k, v) in props {
+                p.insert(k.to_string(), v.to_string());
+            }
+            SceneNode {
+                typ: crate::binprotocol::NodeType::Div,
+                kind: "div".into(),
+                id: id.into(),
+                nid: 0,
+                text: String::new(),
+                props: p,
+                events: vec![],
+                children: vec![],
+            }
+        }
+
+        let mut tree = mk("root", &[("bg", "#ffffff")]);
+        for i in 0..200 {
+            let mut n = mk(
+                &format!("n{i}"),
+                &[
+                    ("bg", "#f0f0f0"),
+                    ("color", "#333333"),
+                    ("padding", "4px"),
+                    ("border-radius", "8px"),
+                    ("opacity", "1"),
+                ],
+            );
+            if i == 0 {
+                n.props
+                    .insert("animation".into(), "blink 1000ms infinite".into());
+                n.props.insert(
+                    "&:hover".into(),
+                    r##"{"bg":"#eeeeee","color":"#333333"}"##.into(),
+                );
+            }
+            if i == 1 {
+                n.props
+                    .insert("transition".into(), "opacity 300ms ease".into());
+            }
+            if i == 2 {
+                n.props.insert("animation".into(), "2000ms -1".into());
+                n.props.insert("animation-keyframes".into(), KF.into());
+            }
+            tree.children.push(n);
+        }
+
+        let n = 20_000;
+        let mut sink = 0usize;
+
+        let t = Instant::now();
+        for _ in 0..n {
+            sink += tree_has_animation(&tree) as usize;
+        }
+        let scan = t.elapsed().as_secs_f64() * 1e6 / n as f64;
+
+        let mut animator = Animator::new();
+        animator.set_now(16);
+        let t = Instant::now();
+        for i in 0..n {
+            animator.set_now((i % 2000) as u128);
+            let a = animator.apply(&tree);
+            sink += a.children.len();
+        }
+        let apply = t.elapsed().as_secs_f64() * 1e6 / n as f64;
+
+        let t = Instant::now();
+        for _ in 0..n {
+            let mut s = tree.clone();
+            apply_pseudo_state_inplace(&mut s, Some("n0"), None, None);
+            sink += s.children.len();
+        }
+        let pseudo = t.elapsed().as_secs_f64() * 1e6 / n as f64;
+
+        println!(
+            "BENCH per-frame style pipeline (200 nodes): scan {:.2} us, apply {:.2} us, pseudo(inplace) {:.2} us, total {:.2} us (sink={})",
+            scan,
+            apply,
+            pseudo,
+            scan + apply + pseudo,
+            sink
+        );
+        assert!(sink > 0);
+    }
+
+    /// render 真实路径：Animator::apply 产出的临时树上直接原地覆盖伪状态，
+    /// 只有一次整树 clone。对照旧路径（apply + apply_pseudo_state 二次 clone），
+    /// 量化"消除第二次深拷贝"的真实每帧收益。
+    #[test]
+    #[ignore = "release benchmark"]
+    fn bench_render_style_path_real_vs_old() {
+        const KF: &str = r##"[{"offset":"0","props":{"opacity":"0"}},{"offset":"1","props":{"opacity":"1"}}]"##;
+
+        fn mk(id: &str, props: &[(&str, &str)]) -> SceneNode {
+            let mut p = HashMap::new();
+            for (k, v) in props {
+                p.insert(k.to_string(), v.to_string());
+            }
+            SceneNode {
+                typ: crate::binprotocol::NodeType::Div,
+                kind: "div".into(),
+                id: id.into(),
+                nid: 0,
+                text: String::new(),
+                props: p,
+                events: vec![],
+                children: vec![],
+            }
+        }
+
+        let mut tree = mk("root", &[("bg", "#ffffff")]);
+        for i in 0..200 {
+            let mut n = mk(
+                &format!("n{i}"),
+                &[
+                    ("bg", "#f0f0f0"),
+                    ("color", "#333333"),
+                    ("opacity", "1"),
+                ],
+            );
+            if i == 0 {
+                n.props
+                    .insert("animation".into(), "blink 1000ms infinite".into());
+                n.props.insert(
+                    "&:hover".into(),
+                    r##"{"bg":"#eeeeee"}"##.into(),
+                );
+            }
+            if i == 1 {
+                n.props
+                    .insert("transition".into(), "opacity 300ms ease".into());
+            }
+            if i == 2 {
+                n.props.insert("animation".into(), "2000ms -1".into());
+                n.props.insert("animation-keyframes".into(), KF.into());
+            }
+            tree.children.push(n);
+        }
+
+        let n = 20_000;
+        let mut sink = 0usize;
+
+        // 真实路径：apply + 原地覆盖（一次 clone）
+        let mut a_real = Animator::new();
+        let t = Instant::now();
+        for i in 0..n {
+            a_real.set_now((i % 2000) as u128);
+            let mut styled = a_real.apply(&tree);
+            apply_pseudo_state_inplace(&mut styled, Some("n0"), None, None);
+            sink += styled.children.len();
+        }
+        let real = t.elapsed().as_secs_f64() * 1e6 / n as f64;
+
+        // 旧路径：apply + apply_pseudo_state（两次 clone）
+        let mut a_old = Animator::new();
+        let t = Instant::now();
+        for i in 0..n {
+            a_old.set_now((i % 2000) as u128);
+            let animated = a_old.apply(&tree);
+            let styled = apply_pseudo_state(&animated, Some("n0"), None, None);
+            sink += styled.children.len();
+        }
+        let old = t.elapsed().as_secs_f64() * 1e6 / n as f64;
+
+        println!(
+            "BENCH render style path (200 nodes): old(2 clones) {:.2} us, real(1 clone+inplace) {:.2} us, saved {:.2} us ({:.1}x) (sink={})",
+            old,
+            real,
+            old - real,
+            old / real,
+            sink
         );
         assert!(sink > 0);
     }
