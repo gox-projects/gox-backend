@@ -1,19 +1,21 @@
 //! 渲染内核共享工具：文本测量（Taffy 回调）与属性解析（颜色/尺寸/字体）。
 //! 从 render.rs 拆出（阶段 3 第二步），paint.rs 与 render.rs 共用。
 
-// 文本测量上下文：继承后的字号 + 行高（像素，0=默认 1.35×size）+ 文本内容。
-// Taffy 在布局期回调测宽。行高与折叠语义必须与 emit/绘制端同口径，否则
-// 布局高度与文字落点错位。
+// 文本测量上下文：继承后的字号 + 行高（像素，0=默认 1.35×size）+ 文本内容
+// + 是否 nowrap。Taffy 在布局期回调测宽。行高/折行/折叠语义必须与 emit/绘制端
+// 同口径，否则布局高度与文字落点错位。
 #[derive(Clone)]
 pub(crate) struct TextMeasure {
     pub(crate) text: String,
     pub(crate) size: f32,
     pub(crate) line_height: f32,
+    /// white-space:nowrap → 不自动折行（仍按显式 \n）。
+    pub(crate) nowrap: bool,
 }
 
 pub(crate) fn measure_text(
     known: taffy::geometry::Size<Option<f32>>,
-    _avail: taffy::geometry::Size<taffy::style::AvailableSpace>,
+    avail: taffy::geometry::Size<taffy::style::AvailableSpace>,
     ctx: Option<&mut TextMeasure>,
 ) -> taffy::geometry::Size<f32> {
     if let taffy::geometry::Size {
@@ -29,21 +31,25 @@ pub(crate) fn measure_text(
     let Some(c) = ctx else {
         return taffy::geometry::Size::ZERO;
     };
-    // CJK/全角按 1em，ASCII 按 0.56em，行高 1.35em（或显式 line-height）。
-    let w = c
-        .text
-        .chars()
-        .map(|ch| if ch.is_ascii() { 0.56 } else { 1.0 })
-        .sum::<f32>()
-        * c.size;
-    let h = if c.line_height > 0.0 {
+    // 可用宽度：Definite(w) 时用 w 作为折行上限；MinContent/MaxContent 不折。
+    // 与绘制端共用 wrap_text 口径，保证行数一致。
+    let max_width = match avail.width {
+        taffy::style::AvailableSpace::Definite(w) if w > 0.0 => w,
+        _ => 0.0,
+    };
+    let lines = crate::wrap::wrap_text(&c.text, c.size, max_width, c.nowrap);
+    let line_w = lines
+        .iter()
+        .map(|l| crate::wrap::text_width(l, c.size))
+        .fold(0.0f32, f32::max);
+    let line_h = if c.line_height > 0.0 {
         c.line_height
     } else {
         c.size * 1.35
     };
     taffy::geometry::Size {
-        width: w,
-        height: h,
+        width: line_w,
+        height: line_h * lines.len() as f32,
     }
 }
 

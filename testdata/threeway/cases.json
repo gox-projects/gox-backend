@@ -980,6 +980,30 @@
           "value": "600"
         }
       ]
+    },
+    {
+      "name": "explicit-newline-raw",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "200"
+        },
+        "children": [
+          {
+            "kind": "text",
+            "props": {
+              "white-space": "pre"
+            },
+            "text": "A\nB"
+          }
+        ]
+      },
+      "expect": [
+        {
+          "kind": "text",
+          "text": "A\nB"
+        }
+      ]
     }
   ]
 }

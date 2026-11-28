@@ -1,0 +1,227 @@
+//! 文本折行核心：测量端（Taffy measure）与绘制端（glyphon）共用的唯一断行口径。
+//!
+//! 两端必须用**同一个**折行函数与字符宽度估算，否则测量出的行数/高度与绘制
+//! 实际行数不一致——表现为文字重叠或盒子高度错位。断行规则对齐浏览器
+//! （UAX #14 简化版）：CJK/全角逐字可断、英文按空白断、标点避头尾。
+//!
+//! 字符宽度口径沿用项目既有约定（selection/measure/text-align 同口径）：
+//! ASCII 0.56em、其它（CJK/全角）1em。这是估算而非字体真实 advance——
+//! 用户要的"对齐浏览器"指断行规则，不是像素级 advance；三端统一用此口径。
+
+/// 单字符宽度（em 倍数）：ASCII 0.56，其它 1.0。全链路统一口径。
+#[inline]
+pub(crate) fn char_width_em(ch: char) -> f32 {
+    if ch.is_ascii() { 0.56 } else { 1.0 }
+}
+
+/// 一段文本的估算宽度（像素）。selection 定位、text-align、measure 共用。
+pub(crate) fn text_width(text: &str, size: f32) -> f32 {
+    text.chars().map(char_width_em).sum::<f32>() * size
+}
+
+/// 该字符是否允许在其**后**断行（CJK/全角/假名/ Hangul）。
+/// 覆盖常用 CJK 统一表意文字、全角标点、平假名/片假名、韩文音节。
+#[inline]
+fn can_break_after(ch: char) -> bool {
+    matches!(ch,
+        '\u{2E80}'..='\u{2EFF}'   // CJK 部首补充
+        | '\u{3000}'..='\u{303F}'  // CJK 标点（含、。，）
+        | '\u{3040}'..='\u{30FF}'  // 平假名/片假名
+        | '\u{3100}'..='\u{312F}'  // 注音
+        | '\u{3400}'..='\u{4DBF}'  // CJK 扩展 A
+        | '\u{4E00}'..='\u{9FFF}'  // CJK 统一表意
+        | '\u{AC00}'..='\u{D7AF}'  // Hangul 音节
+        | '\u{F900}'..='\u{FAFF}'  // CJK 兼容表意
+        | '\u{FE10}'..='\u{FE6F}'  // CJK 兼容形式
+        | '\u{FF00}'..='\u{FFEF}'  // 全角/半角形式
+    )
+}
+
+/// 行首禁止字符（闭括号、逗号句号、百分号等）——不能把它们甩到下一行行首。
+#[inline]
+fn no_line_start(ch: char) -> bool {
+    matches!(ch,
+        ')' | ']' | '}' | '>' | '」' | '』' | '）' | '】' | '》'
+        | ',' | '.' | ';' | ':' | '!' | '?' | '，' | '。' | '；'
+        | '：' | '！' | '？' | '、' | '%' | '℃' | '‰'
+    )
+}
+
+/// 行尾禁止字符（开括号等）——不能把它们留在上一行行尾。
+#[inline]
+fn no_line_end(ch: char) -> bool {
+    matches!(ch, '(' | '[' | '{' | '<' | '「' | '『' | '（' | '【' | '《')
+}
+
+/// 把（已按 white-space 折叠的）文本按可用宽度折成若干行。
+///
+/// - `max_width <= 0` 或 `nowrap=true`：不自动折行，只按显式 `\n` 切分。
+/// - 断行规则：CJK 逐字可断、英文按空白断；标点避头尾（闭标点不居行首、
+///   开括号不居行尾）；英文长单词超过行宽时退化为逐字断（浏览器 break-word 行为）。
+/// - 返回的每行都不含 `\n`；入参 `\n` 一律作为硬换行保留。
+pub(crate) fn wrap_text(text: &str, size: f32, max_width: f32, nowrap: bool) -> Vec<String> {
+    let wrap = !nowrap && max_width > 0.0;
+    let mut out = Vec::new();
+    for hard_line in text.split('\n') {
+        if !wrap {
+            out.push(hard_line.to_string());
+            continue;
+        }
+        out.extend(wrap_line(hard_line, size, max_width));
+    }
+    out
+}
+
+/// 对单个硬行做宽度折行。贪心累加字符，在最后一个合法断点处切分。
+///
+/// 行尾空白按 CSS 规则丢弃（不占宽、不成行）；断点分两类：空格后（英文按词）
+/// 与 CJK 字符后（逐字）；禁则处理让闭标点跟随前文、开括号跟随后文。
+fn wrap_line(line: &str, size: f32, max_width: f32) -> Vec<String> {
+    if line.is_empty() {
+        return vec![String::new()];
+    }
+    let chars: Vec<char> = line.chars().collect();
+    let mut out = Vec::new();
+    let mut start = 0usize;
+
+    while start < chars.len() {
+        let mut width = 0.0f32;
+        let mut i = start;
+        // 合法断点：下一个字符从这里开始。空格断点记在空格「之前」（跳过空格）。
+        let mut last_break: Option<usize> = None;
+        let mut cut = None;
+
+        while i < chars.len() {
+            let ch = chars[i];
+            let cw = char_width_em(ch) * size;
+
+            if width + cw > max_width && i > start {
+                // 超宽：优先用 last_break，否则在 i 处硬断（超长英文单词逐字断）。
+                cut = Some(last_break.filter(|&b| b > start).unwrap_or(i));
+                break;
+            }
+
+            if ch == ' ' {
+                // 空格是断点：下一行从空格之后的第一个非空格开始。
+                let mut j = i + 1;
+                while j < chars.len() && chars[j] == ' ' {
+                    j += 1;
+                }
+                last_break = Some(j);
+                // 空格宽度计入当前行（浏览器行尾空格折叠为 0，但这里保守计入，
+                // 因为 max_width 已含余量；末行不留空格）。
+            } else if can_break_after(ch) {
+                last_break = Some(i + 1);
+            }
+
+            width += cw;
+            i += 1;
+        }
+
+        let at_end = i >= chars.len();
+        let cut = match cut {
+            Some(c) => adjust_break(&chars, start, c, at_end),
+            None => chars.len(), // 未超宽：剩余全部一行
+        };
+        if cut > start {
+            let seg: String = chars[start..cut].iter().collect();
+            out.push(seg.trim_end_matches(' ').to_string());
+        }
+        start = cut;
+        // 跳过断点后的连续空格（下一行不应以空格开头）。
+        while start < chars.len() && chars[start] == ' ' {
+            start += 1;
+        }
+        if at_end || cut >= chars.len() {
+            break;
+        }
+    }
+    out
+}
+
+/// 标点避头尾：把切点从非法位置挪到合法位置。
+/// - 下一行首字符是闭标点（禁则行首）→ 把它留在当前行（切点右移）。
+/// - 当前行尾字符是开括号（禁则行尾）→ 把它挪到下一行（切点左移）。
+fn adjust_break(chars: &[char], start: usize, cut: usize, at_end: bool) -> usize {
+    if at_end {
+        return cut;
+    }
+    let mut c = cut;
+    if c < chars.len() && no_line_start(chars[c]) && c + 1 <= chars.len() {
+        c += 1;
+    }
+    if c > start && no_line_end(chars[c - 1]) {
+        c -= 1;
+    }
+    c
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn w(text: &str, size: f32, max: f32) -> Vec<String> {
+        wrap_text(text, size, max, false)
+    }
+
+    #[test]
+    fn explicit_newline_always_splits() {
+        assert_eq!(w("a\nb", 10.0, 0.0), vec!["a", "b"]);
+        assert_eq!(wrap_text("a\nb", 10.0, 1000.0, true), vec!["a", "b"]);
+        assert_eq!(w("a\n\nb", 10.0, 0.0), vec!["a", "", "b"]);
+    }
+
+    #[test]
+    fn nowrap_keeps_single_line() {
+        assert_eq!(wrap_text("a b c", 10.0, 1.0, true), vec!["a b c"]);
+        assert_eq!(w("a b c", 10.0, 0.0), vec!["a b c"]);
+    }
+
+    #[test]
+    fn ascii_wraps_at_spaces() {
+        // 每字符 0.56*10=5.6px；max=12 → 每行放 2 个字符(11.2)。
+        let lines = w("aa bb cc", 10.0, 12.0);
+        assert_eq!(lines, vec!["aa", "bb", "cc"], "英文按空格断，实际 {lines:?}");
+    }
+
+    #[test]
+    fn long_word_breaks_by_char() {
+        // 超长无空格英文单词退化为逐字断。
+        let lines = w("abcdef", 10.0, 12.0);
+        assert!(lines.len() > 1, "长单词应被逐字断行");
+        assert_eq!(lines.concat(), "abcdef", "不得丢字符");
+    }
+
+    #[test]
+    fn cjk_wraps_per_char() {
+        // CJK 每字 1em=10px；max=25 → 每行 2 字。
+        let lines = w("中文测试文本", 10.0, 25.0);
+        assert_eq!(lines, vec!["中文", "测试", "文本"], "CJK 逐字断，实际 {lines:?}");
+    }
+
+    #[test]
+    fn no_lone_closing_punctuation_at_line_start() {
+        // 闭括号不应被甩到下一行行首。
+        let lines = w("你好世界）", 10.0, 40.0);
+        assert!(!lines.iter().any(|l| l.starts_with('）')), "闭标点不得居行首: {lines:?}");
+    }
+
+    #[test]
+    fn no_lone_open_punctuation_at_line_end() {
+        let lines = w("（你好世界", 10.0, 25.0);
+        assert!(!lines.iter().any(|l| l.ends_with('（')), "开括号不得居行尾: {lines:?}");
+    }
+
+    #[test]
+    fn mixed_cjk_ascii() {
+        let lines = w("hello 世界", 10.0, 30.0);
+        assert_eq!(lines.concat().replace(' ', ""), "hello世界", "混合文本不得丢字符");
+    }
+
+    #[test]
+    fn width_and_char_width_shared_caliber() {
+        assert_eq!(char_width_em('a'), 0.56);
+        assert_eq!(char_width_em('中'), 1.0);
+        assert!((text_width("abc", 10.0) - 16.8).abs() < 0.01);
+    }
+}

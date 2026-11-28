@@ -8,6 +8,7 @@ use glyphon::{
     Attrs, Buffer, Cache, Color, Family, FontSystem, Metrics, Resolution, Shaping, SwashCache,
     TextArea, TextAtlas, TextBounds, TextRenderer, Viewport, Weight,
 };
+use glyphon::cosmic_text::Align;
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 use wgpu::{
     CompositeAlphaMode, DeviceDescriptor, Instance, InstanceDescriptor, MultisampleState,
@@ -797,7 +798,9 @@ impl Renderer {
                     t.size * 1.35
                 };
                 let mut b = Buffer::new(&mut self.font_system, Metrics::new(t.size, lh));
-                b.set_size(&mut self.font_system, Some(700.0), Some(80.0));
+                // 文本已在 emit 阶段按 wrap_text 折好并用 \n 连接；这里关闭
+                // glyphon/cosmic 的自动折行，只按硬行绘制，保证与测量端行数一致。
+                b.set_size(&mut self.font_system, None, None);
                 let attrs = match &t.family {
                     Some(f) => Attrs::new().family(Family::Name(f)),
                     None => Attrs::new().family(Family::SansSerif),
@@ -829,6 +832,19 @@ impl Renderer {
                         Shaping::Advanced,
                         None,
                     );
+                }
+                // 多行文本逐行对齐：glyphon 每行的 align 决定字形在行盒内的偏移
+                // （基于真实字形宽度，对齐浏览器 text-align）。单行不走这里，
+                // 仍用 emit 阶段按估算宽度算出的 x 平移，兼容既有定位口径。
+                if t.multiline {
+                    let align = match t.align {
+                        1 => Align::Center,
+                        2 => Align::Right,
+                        _ => Align::Left,
+                    };
+                    for line in &mut b.lines {
+                        line.set_align(Some(align));
+                    }
                 }
                 self.glyph_cache.insert(
                     t.id,
@@ -1453,6 +1469,82 @@ mod parity_tests {
     }
 
     #[test]
+    fn auto_wrap_cjk_splits_into_multiple_lines() {
+        // 父容器宽 100，CJK 每字 16px → 每行 6 字。20 字应折成多行，
+        // TextDraw.text 含 \n，multiline=true。
+        let root = div(
+            "root",
+            &[("width", "100")],
+            vec![text("t", "一二三四五六七八九十甲乙丙丁戊己庚辛壬癸", &[])],
+        );
+        let dl =
+            DisplayList::from_scene(&root, 300.0, 300.0, &mut crate::layout::LayoutCache::new());
+        let t = &dl.texts[0];
+        assert!(t.text.contains('\n'), "长 CJK 文本应折行，实际 {:?}", t.text);
+        assert!(t.multiline, "折行后 multiline 应为 true");
+        let lines = t.text.split('\n').count();
+        assert!(lines >= 3, "20 个 CJK 字宽 320px / 100px 应至少 3 行，实际 {lines}");
+        assert_eq!(t.text.replace('\n', "").chars().count(), 20, "折行不得丢字");
+    }
+
+    #[test]
+    fn explicit_newline_splits_and_sets_multiline() {
+        let root = div(
+            "root",
+            &[("width", "500")],
+            vec![text("t", "第一行\n第二行", &[])],
+        );
+        let dl =
+            DisplayList::from_scene(&root, 600.0, 300.0, &mut crate::layout::LayoutCache::new());
+        let t = &dl.texts[0];
+        assert_eq!(t.text, "第一行\n第二行", "显式 \\n 应保留为硬换行");
+        assert!(t.multiline, "显式换行 multiline=true");
+    }
+
+    #[test]
+    fn pre_line_keeps_newlines_but_folds_spaces() {
+        let root = div(
+            "root",
+            &[("width", "500"), ("white-space", "pre-line")],
+            vec![text("t", "  a \t b \n  c   ", &[])],
+        );
+        let dl =
+            DisplayList::from_scene(&root, 600.0, 300.0, &mut crate::layout::LayoutCache::new());
+        let t = &dl.texts[0];
+        assert_eq!(t.text, "a b\nc", "pre-line 应折叠行内空白但保留 \\n，实际 {:?}", t.text);
+        assert!(t.multiline);
+    }
+
+    #[test]
+    fn nowrap_disables_auto_wrap() {
+        let root = div(
+            "root",
+            &[("width", "100"), ("white-space", "nowrap")],
+            vec![text("t", "一二三四五六七八九十", &[])],
+        );
+        let dl =
+            DisplayList::from_scene(&root, 300.0, 300.0, &mut crate::layout::LayoutCache::new());
+        let t = &dl.texts[0];
+        assert!(!t.text.contains('\n'), "nowrap 不应自动折行，实际 {:?}", t.text);
+        assert!(!t.multiline, "nowrap multiline=false");
+    }
+
+    #[test]
+    fn multiline_center_uses_glyphon_align_not_dx() {
+        let root = div(
+            "root",
+            &[("width", "100"), ("text-align", "center")],
+            vec![text("t", "一二三四五六七八九十甲乙丙丁", &[])],
+        );
+        let dl =
+            DisplayList::from_scene(&root, 300.0, 300.0, &mut crate::layout::LayoutCache::new());
+        let t = &dl.texts[0];
+        assert!(t.multiline, "应先折成多行");
+        assert_eq!(t.align, 1, "center 对齐值应进入 TextDraw 供 glyphon 逐行对齐");
+        assert!((t.x).abs() < 0.5, "多行时 x 平移应为 0（对齐交给 set_align）");
+    }
+
+    #[test]
     fn line_height_overrides_text_draw() {
         let root = div(
             "root",
@@ -1539,6 +1631,8 @@ mod parity_tests {
             weight: None,
             line_height: 0.0,
             alpha: 1.0,
+            align: 0,
+            multiline: false,
         };
         assert!(!text_sig(&t).contains("@w"));
         t.weight = Some(700);

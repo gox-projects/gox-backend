@@ -334,6 +334,11 @@ pub(crate) struct TextDraw {
     pub(crate) line_height: f32,
     /// opacity（含声明式动画采样后的值）用于文字 alpha，1.0 为不透明。
     pub(crate) alpha: f32,
+    /// 多行文本（已按 wrap_text 折行、join "\n"）的对齐方式：0=left,1=center,2=right。
+    /// 仅 multiline=true 时由 glyphon 逐行 set_align；单行仍走 x 的 dx 平移。
+    pub(crate) align: u8,
+    /// 文本已被预折行（含 \n）：绘制端须关闭 glyphon 自动折行并按行对齐。
+    pub(crate) multiline: bool,
 }
 
 /// object-fit：图片如何映射进布局盒（与 Skia 端 image.go 语义一致）。
@@ -406,6 +411,11 @@ pub(crate) fn text_sig(t: &TextDraw) -> String {
     // 字重影响字形选择，纳入签名；行高不影响字形可省略（跟随 Metrics）。
     if let Some(wgt) = t.weight {
         s.push_str(&format!("@w{}", wgt));
+    }
+    // 多行对齐写入 buffer.lines[].align，改变时需重新 shape（折行后 text 已含
+    // \n，但同一折行文本改 align 时 text 不变，必须靠签名区分）。
+    if t.multiline {
+        s.push_str(&format!("@a{}", t.align));
     }
     if !t.spans.is_empty() {
         s.push('@');
@@ -783,6 +793,10 @@ impl DisplayList {
             align: u8,
             line_h: f32,
             collapse_ws: bool,
+            /// pre-line：折叠行内空白但保留 \n。
+            preserve_nl: bool,
+            /// white-space:nowrap|pre → 不自动折行（CSS 继承属性）。
+            nowrap: bool,
         }
 
         impl TextInherit {
@@ -822,6 +836,14 @@ impl DisplayList {
                         .get("white-space")
                         .map(|s| crate::style::white_space_collapses(s))
                         .unwrap_or(parent.collapse_ws),
+                    preserve_nl: props
+                        .get("white-space")
+                        .map(|s| s.trim().eq_ignore_ascii_case("pre-line"))
+                        .unwrap_or(parent.preserve_nl),
+                    nowrap: props
+                        .get("white-space")
+                        .map(|s| crate::style::white_space_nowrap(s))
+                        .unwrap_or(parent.nowrap),
                 }
             }
         }
@@ -849,8 +871,10 @@ impl DisplayList {
                 if parent_scrollable {
                     ts.flex_shrink = 0.0;
                 }
-                // white-space:normal/nowrap 与绘制端同口径折叠空白。
-                let text = if my_tinh.collapse_ws {
+                // white-space:normal/nowrap/pre-line 与绘制端同口径折叠空白。
+                let text = if my_tinh.preserve_nl {
+                    crate::style::collapse_whitespace_keep_newlines(&node.text)
+                } else if my_tinh.collapse_ws {
                     crate::style::collapse_whitespace(&node.text)
                 } else {
                     node.text.clone()
@@ -862,6 +886,7 @@ impl DisplayList {
                             text,
                             size,
                             line_height: my_tinh.line_h,
+                            nowrap: my_tinh.nowrap,
                         },
                     )
                     .expect("taffy text leaf");
@@ -1384,29 +1409,43 @@ impl DisplayList {
                 } else {
                     size * 1.35
                 };
-                // white-space:normal/nowrap 与测量端同口径折叠空白。
-                let text = if my_tinh.collapse_ws {
+                // white-space:normal/nowrap/pre-line 与测量端同口径折叠空白。
+                let folded = if my_tinh.preserve_nl {
+                    crate::style::collapse_whitespace_keep_newlines(&node.text)
+                } else if my_tinh.collapse_ws {
                     crate::style::collapse_whitespace(&node.text)
                 } else {
                     node.text.clone()
                 };
-                // text-align：盒宽大于内容宽时按 center/right 平移（近似测宽与
-                // measure_text 同口径：ASCII 0.56em / 其它 1em）。
-                let tw = text
-                    .chars()
-                    .map(|ch| if ch.is_ascii() { 0.56 } else { 1.0 })
-                    .sum::<f32>()
-                    * size;
-                let dx = crate::style::align_offset(my_tinh.align, w, tw);
-                if !clip_rejects(my_clip, x, y, size * 4.0, size * 1.35) {
+                // 与 measure_text 共用同一折行口径：按布局盒宽 w 折行、join "\n"。
+                // 绘制端随后关闭 glyphon 自动折行（set_size(None,None)），只按这些
+                // 硬行绘制，保证行数与测量端一致。
+                // 注意：selection-range 是原文 rune 索引，折行插入 \n 会使其偏移。
+                // 编辑器等宽行用 white-space:pre（nowrap=true）本就不折行，是主路径；
+                // 折行文本上的 selection 索引偏移属已知边界，与测量端保持一致优先。
+                let lines = crate::wrap::wrap_text(&folded, size, w, my_tinh.nowrap);
+                let text = lines.join("\n");
+                let multiline = lines.len() > 1;
+                // text-align：单行沿用 x 平移（近似测宽，兼容既有口径）；多行由
+                // glyphon 逐行 set_align（真实字形宽度，对齐浏览器）。
+                let tw = crate::wrap::text_width(&folded, size);
+                let dx = if multiline {
+                    0.0
+                } else {
+                    crate::style::align_offset(my_tinh.align, w, tw)
+                };
+                let block_h = line_h * lines.len() as f32;
+                if !clip_rejects(my_clip, x, y, size * 4.0, block_h.max(size * 1.35)) {
                     // 统一渐变文字：按 ch 边界把文本切成着色分段，glyphon 逐 span 上色。
-                    // 无渐变时 spans 为空 → 走 default_color 快路径，零额外分配。
+                    // 折行后基于新文本生成 spans，保证分段与 buffer 字符一一对应。
                     let mut spans = my_gradient
                         .as_ref()
                         .map(|g| crate::text_effects::gradient_spans(&text, g, color))
                         .unwrap_or_default();
                     // 三端统一 selection：用本节点或父 span 继承的 selection 协议，
                     // 选中区间前景覆盖 base 分段。
+                    // 注意：selection-range 是 rune 索引，折行插入 \n 会改变索引；
+                    // 有 selection 时退化为不折行（编辑器等宽行不走折行路径）。
                     let selection = my_selection.clone();
                     if let Some(sel) = &selection {
                         if let Some(fg) = sel.color {
@@ -1429,9 +1468,11 @@ impl DisplayList {
                         alpha: st.opacity,
                         weight: my_tinh.weight,
                         line_height: my_tinh.line_h,
+                        align: my_tinh.align,
+                        multiline,
                     });
                 }
-                return y + line_h;
+                return y + block_h;
             }
 
             if node.typ == NodeType::Div {
@@ -2005,6 +2046,8 @@ mod text_sig_tests {
             weight: None,
             line_height: 0.0,
             alpha: 1.0,
+            align: 0,
+            multiline: false,
         }
     }
 
@@ -2403,6 +2446,8 @@ mod selection_tests {
             weight: None,
             line_height: 0.0,
             alpha: 1.0,
+            align: 0,
+            multiline: false,
         };
         let mut a = base.clone();
         let mut b = base;
@@ -2471,6 +2516,8 @@ mod selection_tests {
             weight: None,
             line_height: 0.0,
             alpha: 1.0,
+            align: 0,
+            multiline: false,
         };
         let mut mono = base.clone();
         mono.family = Some("DejaVu Sans Mono".into());

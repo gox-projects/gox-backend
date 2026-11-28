@@ -445,9 +445,23 @@ pub fn collapse_whitespace(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// pre-line 折叠语义：行内连续空白折叠成单空格、去行首尾，但保留 `\n` 硬换行。
+/// （normal/nowrap 会连 \n 一起折叠；pre-line 必须保留，否则多行结构丢失。）
+pub fn collapse_whitespace_keep_newlines(text: &str) -> String {
+    text.split('\n')
+        .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// 报告 white-space 值是否启用空白折叠。
 pub fn white_space_collapses(v: &str) -> bool {
-    matches!(v.trim().to_ascii_lowercase().as_str(), "normal" | "nowrap")
+    matches!(v.trim().to_ascii_lowercase().as_str(), "normal" | "nowrap" | "pre-line")
+}
+
+/// 报告 white-space 值是否禁止自动折行（nowrap / pre 不折，仍按显式 \n）。
+pub fn white_space_nowrap(v: &str) -> bool {
+    matches!(v.trim().to_ascii_lowercase().as_str(), "nowrap" | "pre")
 }
 
 /// 从 props 解析字重：font-weight（CSS 标准）优先，weight（仓库历史约定）兜底。
@@ -2265,9 +2279,19 @@ mod parity_tests {
         assert_eq!(collapse_whitespace("  a \t b\nc  "), "a b c");
         assert!(white_space_collapses("normal"));
         assert!(white_space_collapses("NOWRAP"));
+        assert!(white_space_collapses("pre-line"));
         assert!(!white_space_collapses(""));
         assert!(!white_space_collapses("pre"));
         assert!(!white_space_collapses("pre-wrap"));
+        // pre-line：行内折叠、保留 \n 硬换行
+        assert_eq!(
+            collapse_whitespace_keep_newlines("  a \t b\n  c   d  "),
+            "a b\nc d"
+        );
+        assert!(white_space_nowrap("nowrap"));
+        assert!(white_space_nowrap("PRE"));
+        assert!(!white_space_nowrap("normal"));
+        assert!(!white_space_nowrap("pre-wrap"));
     }
 
     #[test]
