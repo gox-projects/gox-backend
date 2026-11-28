@@ -95,5 +95,44 @@ func TestStickyBottomSticks(t *testing.T) {
 	}
 }
 
+// stickyParentTree：滚动容器 vp(高 60) 内有一个 wrapper(高 40)，sticky 位于
+// wrapper 内自然 y=20、高 20、top=10；后面垫一个高块保证容器可滚动。
+// CSS 语义：sticky 的吸附上界是父包含块(wrapper)的底边，而不是滚动视口底边，
+// 因此滚动到 wrapper 末尾时 sticky 必须随 wrapper 一起离开，不能永远钉在视口顶。
+func stickyParentTree(scrollTop float32) (*gxscene.Node, *gxscene.Node) {
+	vp := elemNode("div", map[string]any{
+		"width": 200, "height": 60, "overflow": "scroll", "scroll-top": scrollTop,
+	})
+	stickyNode := elemNode("div", map[string]any{
+		"width": 200, "height": 20, "position": "sticky", "top": 10,
+	}, textNode("S", nil))
+	wrapper := elemNode("div", map[string]any{"width": 200, "height": 40},
+		elemNode("div", map[string]any{"width": 200, "height": 20}),
+		stickyNode,
+	)
+	vp.Children = append(vp.Children, wrapper,
+		elemNode("div", map[string]any{"width": 200, "height": 160}))
+	return vp, stickyNode
+}
+
+func TestStickyConstrainedByParentBlock(t *testing.T) {
+	for _, tc := range []struct {
+		scrollTop float32
+		want      float32
+		desc      string
+	}{
+		{0, 20, "未滚动：自然位置 y=20（未到吸附阈值 10）"},
+		{15, 5, "部分滚动：吸附到 10 会超出 wrapper 底(25-20=5)，被夹到 5"},
+		{40, -20, "滚过 wrapper：sticky 随父块离开视口，y=-20"},
+	} {
+		vp, stickyNode := stickyParentTree(tc.scrollTop)
+		cache := computeLayout(vp, 800, 600, fixedMeasure2)
+		got := cache[stickyNode].Y
+		if !near(got, tc.want, 2) {
+			t.Errorf("%s: scrollTop=%.0f sticky y=%.1f want ≈%.1f", tc.desc, tc.scrollTop, got, tc.want)
+		}
+	}
+}
+
 // 确保 gxscene 导入被使用（elemNode/textNode 已在其它测试用到，这里显式引用类型）
 var _ *gxscene.Node

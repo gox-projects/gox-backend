@@ -348,8 +348,11 @@ func computeLayout(root *gxscene.Node, availW, availH float32, measure fontMeasu
 	// Yoga 的 LayoutLeft/Top 是相对父节点的坐标；painter 需要画布绝对坐标。
 	// 递归累加父偏移换算成绝对坐标。overflow 容器：其子树坐标减去 scroll 偏移，
 	// 并把容器矩形作为裁剪矩形向下传递（绘制 clip 与命中共用）。
-	var walk func(scene *gxscene.Node, yn *yoga.Node, ox, oy float32, clip layoutBox)
-	walk = func(scene *gxscene.Node, yn *yoga.Node, ox, oy float32, clip layoutBox) {
+	// cb 是 sticky 的"父包含块"矩形（CSS Positioned Layout）：直接父元素的内容
+	// 盒，随滚动一起移动；对 overflow 容器取其滚动内容底，这样粘性元素滚到父块
+	// 末尾时会随父块离开，而不是无限钉在视口。HasClip=false（根）表示无约束。
+	var walk func(scene *gxscene.Node, yn *yoga.Node, ox, oy float32, clip layoutBox, cb layoutBox)
+	walk = func(scene *gxscene.Node, yn *yoga.Node, ox, oy float32, clip layoutBox, cb layoutBox) {
 		if scene == nil || yn == nil {
 			return
 		}
@@ -370,6 +373,8 @@ func computeLayout(root *gxscene.Node, availW, availH float32, measure fontMeasu
 		// 视口内：top/bottom/left/right（inset，NaN=auto 表示该边不吸附）。
 		// 这样既不改变 Yoga 的尺寸计算，也不影响兄弟节点布局。
 		if s.position == positionSticky && clip.HasClip {
+			// CSS Positioned Layout：sticky 先按 inset 吸附到视口，再被直接父
+			// 包含块夹住（不能超出父块内容区）。±1e12 表示该边没有 inset/约束。
 			loY, hiY := float32(-1e12), float32(1e12)
 			if !isNaN(s.inset[0]) { // top：吸附到视口顶部 + 偏移
 				loY = clip.Y + s.inset[0]
@@ -377,8 +382,23 @@ func computeLayout(root *gxscene.Node, availW, availH float32, measure fontMeasu
 			if !isNaN(s.inset[2]) { // bottom：吸附到视口底部 - 偏移 - 自身高
 				hiY = clip.Y + clip.H - s.inset[2] - box.H
 			}
+			if cb.HasClip { // 父包含块：元素顶 ∈ [cb 顶, cb 底 - 自身高]
+				if cb.Y > loY {
+					loY = cb.Y
+				}
+				if cb.Y+cb.H-box.H < hiY {
+					hiY = cb.Y + cb.H - box.H
+				}
+			}
 			if loY > hiY {
-				loY = hiY // 视口装不下时以 bottom 为准，避免来回跳
+				if cb.HasClip { // 约束冲突时以父包含块为硬边界
+					loY, hiY = cb.Y, cb.Y+cb.H-box.H
+					if loY > hiY {
+						loY = hiY
+					}
+				} else {
+					loY = hiY // 无父块约束时维持旧的"视口装不下以 bottom 为准"
+				}
 			}
 			if box.Y < loY {
 				box.Y = loY
@@ -389,11 +409,26 @@ func computeLayout(root *gxscene.Node, availW, availH float32, measure fontMeasu
 			if !isNaN(s.inset[3]) { // left
 				loX = clip.X + s.inset[3]
 			}
-			if !isNaN(s.inset[1]) { // right
+			if !isNaN(s.inset[1]) { // right：吸附到视口右侧 - 偏移 - 自身宽
 				hiX = clip.X + clip.W - s.inset[1] - box.W
 			}
+			if cb.HasClip {
+				if cb.X > loX {
+					loX = cb.X
+				}
+				if cb.X+cb.W-box.W < hiX {
+					hiX = cb.X + cb.W - box.W
+				}
+			}
 			if loX > hiX {
-				loX = hiX
+				if cb.HasClip {
+					loX, hiX = cb.X, cb.X+cb.W-box.W
+					if loX > hiX {
+						loX = hiX
+					}
+				} else {
+					loX = hiX
+				}
 			}
 			if box.X < loX {
 				box.X = loX
@@ -418,15 +453,36 @@ func computeLayout(root *gxscene.Node, availW, availH float32, measure fontMeasu
 		}
 		cache[scene] = box
 
+		// 本节点作为直接父，是子节点 sticky 的包含块：普通父用自身内容盒；
+		// overflow 容器改用滚动内容高度（随 scrollTop 移动），使 sticky 滚到
+		// 父块末尾时随父块离开视口，而不是无限吸附。
+		childCB := layoutBox{X: box.X, Y: box.Y, W: box.W, H: box.H, HasClip: true}
+		if scene.Type == gxscene.NodeDiv && s.overflow != overflowVisible {
+			var contentBottom float32
+			for i := range scene.Children {
+				ch := yn.ChildAt(i)
+				if ch == nil {
+					continue
+				}
+				if b := ch.LayoutTop() + ch.LayoutHeight(); b > contentBottom {
+					contentBottom = b
+				}
+			}
+			childCB.H = contentBottom - s.scrollTop
+			if childCB.H < 0 {
+				childCB.H = 0
+			}
+		}
+
 		// 文本节点在 buildYogaTree 里没有建 yoga 子节点，跳过其 children。
 		if scene.Type == gxscene.NodeText {
 			return
 		}
 		for i, c := range scene.Children {
-			walk(c, yn.ChildAt(i), childOx, childOy, childClip)
+			walk(c, yn.ChildAt(i), childOx, childOy, childClip, childCB)
 		}
 	}
-	walk(root, yn, 0, 0, layoutBox{})
+	walk(root, yn, 0, 0, layoutBox{}, layoutBox{})
 
 	// 第二遍：浮层定位。主树里浮层已设 absolute（不占流），但 Yoga 给它们的
 	// 坐标是相对父节点的初始值，不符合"贴锚点"语义。这里重新按锚点矩形计算：

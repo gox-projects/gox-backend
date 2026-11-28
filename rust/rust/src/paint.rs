@@ -628,9 +628,26 @@ pub(crate) fn child_clip_of(
 /// parent_clip 是继承来的裁剪矩形，恰好就是 sticky 要吸附的滚动视口；无
 /// overflow 祖先时退化为 relative（不吸附）。调用方必须让 emit 缓存签名
 /// 也走本函数，否则签名不含 sticky 偏移、命中旧槽会画在未吸附的位置。
+/// 无父包含块约束的入口（保留给既有单元测试与纯视口场景）。
 fn sticky_adjust(
     st: &crate::style::Style,
     parent_clip: ClipRect,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+) -> (f32, f32) {
+    sticky_adjust_cb(st, parent_clip, None, x, y, w, h)
+}
+
+/// CSS Positioned Layout：sticky 先按 inset 吸附到最近 overflow 视口，再被
+/// 直接父包含块 cb 夹住（元素不得超出父块内容区）。cb 为 None 时退化为仅视口
+/// 吸附。cb 是随滚动移动后的父内容盒（overflow 容器取滚动内容底），因此 sticky
+/// 滚到父块末尾会随父块离开视口，而不是无限钉在视口边缘。
+fn sticky_adjust_cb(
+    st: &crate::style::Style,
+    parent_clip: ClipRect,
+    cb: ClipRect,
     x: f32,
     y: f32,
     w: f32,
@@ -649,15 +666,38 @@ fn sticky_adjust(
     // 垂直：top 吸附到视口顶 + 偏移；bottom 吸附到视口底 - 偏移 - 自身高。
     let mut lo_y = if inset[0].is_nan() { f32::NEG_INFINITY } else { cy + inset[0] };
     let mut hi_y = if inset[2].is_nan() { f32::INFINITY } else { cy + ch - inset[2] - h };
+    if let Some((bx, by, bw, bh)) = cb {
+        // 父包含块：元素顶 ∈ [父顶, 父底 - 自身高]。
+        if by > lo_y { lo_y = by; }
+        if by + bh - h < hi_y { hi_y = by + bh - h; }
+    }
     if lo_y > hi_y {
-        lo_y = hi_y; // 视口装不下时以 bottom 为准，避免来回跳
+        if let Some((_bx, by, _bw, bh)) = cb {
+            // 约束冲突：以父块为硬边界（Skia 端同口径）。
+            lo_y = by;
+            hi_y = by + bh - h;
+            if lo_y > hi_y { lo_y = hi_y; }
+        } else {
+            lo_y = hi_y; // 视口装不下时以 bottom 为准，避免来回跳
+        }
     }
     ny = ny.max(lo_y).min(hi_y);
     // 水平：left 吸附到视口左 + 偏移；right 吸附到视口右 - 偏移 - 自身宽。
     let mut lo_x = if inset[3].is_nan() { f32::NEG_INFINITY } else { cx + inset[3] };
     let mut hi_x = if inset[1].is_nan() { f32::INFINITY } else { cx + cw - inset[1] - w };
+    if let Some((bx, by, bw, bh)) = cb {
+        if bx > lo_x { lo_x = bx; }
+        if bx + bw - w < hi_x { hi_x = bx + bw - w; }
+        let _ = (by, bh);
+    }
     if lo_x > hi_x {
-        lo_x = hi_x;
+        if let Some((bx, _by, bw, _bh)) = cb {
+            lo_x = bx;
+            hi_x = bx + bw - w;
+            if lo_x > hi_x { lo_x = hi_x; }
+        } else {
+            lo_x = hi_x;
+        }
     }
     nx = nx.max(lo_x).min(hi_x);
     (nx, ny)
@@ -1164,6 +1204,7 @@ impl DisplayList {
                 ctx: &BuildCtx,
                 inh: u64,
                 parent_clip: ClipRect,
+                cb: ClipRect,
                 ox: f32,
                 oy: f32,
                 sigs: &mut std::collections::HashMap<taffy::NodeId, (u64, bool)>,
@@ -1198,7 +1239,7 @@ impl DisplayList {
                 let h = lay.size.height;
                 // 与 emit 同口径应用 sticky 吸附，否则签名不含 sticky 偏移、
                 // 命中旧槽会画在未吸附位置（滚动时表头不跟随）。
-                let (x, y) = sticky_adjust(&st, parent_clip, x0, y0, w, h);
+                let (x, y) = sticky_adjust_cb(&st, parent_clip, cb, x0, y0, w, h);
                 let my_clip =
                     if node.typ == NodeType::Div && st_cl != crate::style::Overflow::Visible {
                         clip_intersect(parent_clip, Some((x, y, w, h)))
@@ -1223,12 +1264,27 @@ impl DisplayList {
                 flat_children(node, &mut kids);
                 let child_ox = x - st_sl.0;
                 let child_oy = y - st_sl.1;
+                // 本节点作为直接父的内容盒：overflow 容器取滚动内容底（随
+                // scrollTop 移动），其余节点用自身矩形。签名与 emit 同口径。
+                let child_cb: ClipRect = if node.typ == NodeType::Div
+                    && st_cl != crate::style::Overflow::Visible
+                {
+                    let mut content_bottom = 0.0f32;
+                    for (i, _) in kids.iter().enumerate() {
+                        let ct = ctx.taffy.child_at_index(tnode, i).expect("taffy child");
+                        let lay = ctx.taffy.layout(ct).expect("taffy layout");
+                        content_bottom = content_bottom.max(lay.location.y + lay.size.height);
+                    }
+                    Some((x, y, w, (content_bottom - st_sl.1).max(0.0)))
+                } else {
+                    Some((x, y, w, h))
+                };
                 // 孩子签名先算（组合需要），返回值聚合成孩子列表哈希。
                 let mut kid_h = std::collections::hash_map::DefaultHasher::new();
                 for (i, c) in kids.iter().enumerate() {
                     let ct = ctx.taffy.child_at_index(tnode, i).expect("taffy child");
                     let (cs, cv) =
-                        render_sig(c, ct, ctx, inh_child, my_clip, child_ox, child_oy, sigs);
+                        render_sig(c, ct, ctx, inh_child, my_clip, child_cb, child_ox, child_oy, sigs);
                     cs.hash(&mut kid_h);
                     has_video |= cv;
                 }
@@ -1263,7 +1319,8 @@ impl DisplayList {
                 sigs.insert(tnode, (sig, has_video));
                 (sig, has_video)
             }
-            let (sig, has_video) = render_sig(root, *root_node, &ctx, 0, None, 0.0, 0.0, &mut sigs);
+            let (sig, has_video) =
+                render_sig(root, *root_node, &ctx, 0, None, None, 0.0, 0.0, &mut sigs);
             debug_assert!(sigs.contains_key(root_node) && sigs.len() >= 1);
             let _ = (sig, has_video);
             sigs
@@ -1398,6 +1455,7 @@ impl DisplayList {
             avail_h: f32,
             skip_overlays: bool,
             parent_clip: ClipRect,
+            cb: ClipRect,
             inherited_gradient: Option<crate::text_effects::LinearGradient>,
             inherited_selection: Option<SelectionDraw>,
             inherited_family: Option<String>,
@@ -1456,9 +1514,9 @@ impl DisplayList {
                 w = avail_w;
                 h = avail_h; // 遮罩覆盖整个画布
             }
-            // sticky：把滚动后的自然位置 clamp 到最近 overflow 祖先视口。
+            // sticky：先按 inset 吸附到 overflow 视口，再被父包含块夹住。
             let st = crate::style::parse_style(node);
-            let (x, y) = sticky_adjust(&st, parent_clip, rx, ry, w, h);
+            let (x, y) = sticky_adjust_cb(&st, parent_clip, cb, rx, ry, w, h);
 
             // 回流实测尺寸：按稳定 node.id 上报最终布局宽高。虚拟列表等组件
             // 按 item 根节点 ID 订阅，据此修正 offsets 与锚定（对齐 virtua）。
@@ -1655,12 +1713,27 @@ impl DisplayList {
                 v.sort_by_key(|&(_, c)| crate::style::parse_style(c).z_index);
                 v
             };
+            // 本节点作为直接父的内容盒：overflow 容器取滚动内容底（随 scrollTop
+            // 移动），其余节点用自身矩形。与 render_sig 的 child_cb 同口径。
+            let child_cb: ClipRect = if node.typ == NodeType::Div
+                && st.overflow != crate::style::Overflow::Visible
+            {
+                let mut content_bottom = 0.0f32;
+                for (i, _) in kids.iter().enumerate() {
+                    let ct = ctx.taffy.child_at_index(tnode, i).expect("taffy child");
+                    let lay = ctx.taffy.layout(ct).expect("taffy layout");
+                    content_bottom = content_bottom.max(lay.location.y + lay.size.height);
+                }
+                Some((x, y, w, (content_bottom - st.scroll_top).max(0.0)))
+            } else {
+                Some((x, y, w, h))
+            };
             for &(orig_i, c) in ordered.iter() {
                 let child_tnode = ctx
                     .taffy
                     .child_at_index(tnode, orig_i)
                     .expect("taffy child");
-                let cb = emit(
+                let child_bottom = emit(
                     c,
                     child_tnode,
                     ctx,
@@ -1674,6 +1747,7 @@ impl DisplayList {
                     avail_h,
                     skip_overlays,
                     my_clip,
+                    child_cb,
                     my_gradient.clone(),
                     my_selection.clone(),
                     my_family.clone(),
@@ -1681,8 +1755,8 @@ impl DisplayList {
                     emit_sigs,
                     &mut *ecache,
                 );
-                if cb > subtree_bottom {
-                    subtree_bottom = cb;
+                if child_bottom > subtree_bottom {
+                    subtree_bottom = child_bottom;
                 }
             }
 
@@ -1749,6 +1823,7 @@ impl DisplayList {
             None,
             None,
             None,
+            None,
             TextInherit::default(),
             &emit_sig_map,
             &mut cache.emit,
@@ -1768,6 +1843,7 @@ impl DisplayList {
                 avail_w,
                 avail_h,
                 false,
+                None,
                 None,
                 None,
                 None,
@@ -1795,6 +1871,7 @@ impl DisplayList {
                     avail_w,
                     avail_h,
                     false,
+                    None,
                     None,
                     None,
                     None,
@@ -2719,5 +2796,103 @@ mod sticky_tests {
         // scrollTop=0：自然 y=40，吸附线 10 → 保持 40。
         let y = sticky_shape_y(0.0);
         assert!((y - 40.0).abs() < 1.0, "未滚动 sticky 应保持 y≈40, got {}", y);
+    }
+
+    #[test]
+    fn sticky_parent_block_clamps_sticky_offset() {
+        // 视口顶吸附线=10；父块滚动后顶 -15、高 40，自身高 20 → 顶最多 5。
+        let st = sticky_style(10.0);
+        let (_, y) = sticky_adjust_cb(
+            &st,
+            Some((0.0, 0.0, 100.0, 60.0)),
+            Some((0.0, -15.0, 100.0, 40.0)),
+            5.0,
+            10.0,
+            50.0,
+            20.0,
+        );
+        assert!((y - 5.0).abs() < 0.01, "吸附到 10 会超出父块底，应被夹到 5, got {}", y);
+    }
+
+    /// 端到端：滚动容器 vp(高 60) 内 wrapper(高 40)，sticky 在 wrapper 内
+    /// 自然 y=20、高 20、top=10。scrollTop=40 时 wrapper 滚出视口，sticky
+    /// 必须随父块离开（y≈-20），而不是钉在视口顶 y=10。
+    fn sticky_parent_scene(scroll_top: f32) -> crate::scene::SceneNode {
+        fn div(
+            id: &str,
+            nid: u64,
+            props: Vec<(&str, String)>,
+            children: Vec<crate::scene::SceneNode>,
+        ) -> crate::scene::SceneNode {
+            crate::scene::SceneNode {
+                typ: NodeType::Div,
+                kind: "div".into(),
+                id: id.into(),
+                nid,
+                text: String::new(),
+                props: props.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
+                events: vec![],
+                children,
+            }
+        }
+        let sticky = div(
+            "sticky",
+            3002,
+            vec![
+                ("width", "100".into()),
+                ("height", "20".into()),
+                ("position", "sticky".into()),
+                ("top", "10".into()),
+                ("bg", "#ff0000".into()),
+            ],
+            vec![],
+        );
+        let wrapper = div(
+            "wrapper",
+            3001,
+            vec![("width", "100".into()), ("height", "40".into())],
+            vec![
+                div("lead", 3003, vec![("width", "100".into()), ("height", "20".into())], vec![]),
+                sticky,
+            ],
+        );
+        let filler = div(
+            "filler",
+            3004,
+            vec![("width", "100".into()), ("height", "160".into())],
+            vec![],
+        );
+        div(
+            "vp",
+            3000,
+            vec![
+                ("width", "100".into()),
+                ("height", "60".into()),
+                ("overflow", "scroll".into()),
+                ("scroll-top", format!("{}", scroll_top)),
+            ],
+            vec![wrapper, filler],
+        )
+    }
+
+    #[test]
+    fn from_scene_sticky_constrained_by_parent_block() {
+        let dl = DisplayList::from_scene(
+            &sticky_parent_scene(40.0),
+            800.0,
+            600.0,
+            &mut crate::layout::LayoutCache::new(),
+        );
+        let shapes: Vec<&ShapeDraw> = dl
+            .shapes
+            .iter()
+            .filter(|s| s.bg_present && s.bg == (255, 0, 0))
+            .collect();
+        assert_eq!(shapes.len(), 1, "应只有一个红色 sticky shape");
+        assert!(
+            (shapes[0].y - (-20.0)).abs() < 1.0,
+            "sticky 应随父块离开视口 y≈-20, got {}",
+            shapes[0].y
+        );
     }
 }
