@@ -54,6 +54,20 @@ pub struct QuadGpu {
     textures: HashMap<u32, (wgpu::Texture, wgpu::BindGroup, u64, f32, f32, f32)>,
     quad_cap: usize,
     tex_cap: usize,
+    /// 每帧实例构建的临时缓冲，跨帧复用避免高刷下的反复堆分配
+    /// （quad_inst/tex_inst/渐变表各可达数十 KB，batches/grad_index 每帧 new）。
+    scratch: DrawScratch,
+}
+
+/// draw() 实例构建阶段的跨帧复用缓冲。draw 在 render 线程持锁串行执行，
+/// 无并发访问，可安全复用；每帧只 clear 容量保留。
+#[derive(Default)]
+struct DrawScratch {
+    quad_inst: Vec<f32>,
+    tex_inst: Vec<f32>,
+    batches: Vec<Batch>,
+    grad_table: Vec<f32>,
+    grad_index: HashMap<u64, u32>,
 }
 
 impl QuadGpu {
@@ -218,6 +232,7 @@ impl QuadGpu {
             textures: HashMap::new(),
             quad_cap: 0,
             tex_cap: 0,
+            scratch: DrawScratch::default(),
         }
     }
 
@@ -297,12 +312,24 @@ impl QuadGpu {
         self.queue.write_buffer(&self.screen_buf, 0, bytes_of(&[w, h, 0.0, 0.0]));
 
         // ---- 构建实例数据与批次表（单遍，保文档序）----
-        let mut grad_table = vec![0f32; GRAD_TABLE_FLOATS];
-        let mut grad_index: HashMap<u64, u32> = HashMap::new();
+        // 临时缓冲跨帧复用：每帧只 clear 长度、保留堆容量。渐变表不再每帧
+        // 分配+清零 16KB——write_grad 覆盖本帧引用的槽位，shader 仅按 instance
+        // 里的 gi 索引读取，未引用槽位是死数据，不清零也安全。
+        let DrawScratch {
+            ref mut quad_inst,
+            ref mut tex_inst,
+            ref mut batches,
+            ref mut grad_table,
+            ref mut grad_index,
+        } = self.scratch;
+        quad_inst.clear();
+        tex_inst.clear();
+        batches.clear();
+        grad_index.clear();
+        if grad_table.is_empty() {
+            grad_table.resize(GRAD_TABLE_FLOATS, 0.0);
+        }
         let mut grad_count = 0usize;
-        let mut quad_inst: Vec<f32> = Vec::new();
-        let mut tex_inst: Vec<f32> = Vec::new();
-        let mut batches: Vec<Batch> = Vec::new();
 
         let mut cur: Option<Batch> = None;
         let flush = |cur: &mut Option<Batch>, batches: &mut Vec<Batch>| {
@@ -326,7 +353,7 @@ impl QuadGpu {
                                 *x
                             } else if grad_count < MAX_GRADIENTS {
                                 let idx = grad_count as u32;
-                                write_grad(&mut grad_table, grad_count, g);
+                                write_grad(grad_table, grad_count, g);
                                 grad_index.insert(key, idx);
                                 grad_count += 1;
                                 idx
@@ -342,7 +369,7 @@ impl QuadGpu {
                         !b.is_tex && b.tex_id == 0 && same_clip(b.clip, clip)
                     }).unwrap_or(false);
                     if !same_batch {
-                        flush(&mut cur, &mut batches);
+                        flush(&mut cur, batches);
                         let start = (quad_inst.len() / INST_FLOATS) as u32;
                         cur = Some(Batch { clip, is_tex: false, tex_id: 0, start, count: 0 });
                     }
@@ -364,7 +391,7 @@ impl QuadGpu {
                         b.is_tex && b.tex_id == t.id && same_clip(b.clip, clip)
                     }).unwrap_or(false);
                     if !same_batch {
-                        flush(&mut cur, &mut batches);
+                        flush(&mut cur, batches);
                         let start = (tex_inst.len() / INST_FLOATS) as u32;
                         cur = Some(Batch { clip, is_tex: true, tex_id: t.id, start, count: 0 });
                     }
@@ -388,7 +415,7 @@ impl QuadGpu {
                 }
             }
         }
-        flush(&mut cur, &mut batches);
+        flush(&mut cur, batches);
 
         // ---- 上传缓冲（不足则扩容重建）----
         if quad_inst.len() > self.quad_cap {
@@ -400,16 +427,22 @@ impl QuadGpu {
             self.tex_buf = empty_buffer(&self.device, self.tex_cap * 4);
         }
         if !quad_inst.is_empty() {
-            self.queue.write_buffer(&self.quad_buf, 0, bytes_of(&quad_inst));
+            self.queue.write_buffer(&self.quad_buf, 0, bytes_of(quad_inst.as_slice()));
         }
         if !tex_inst.is_empty() {
-            self.queue.write_buffer(&self.tex_buf, 0, bytes_of(&tex_inst));
+            self.queue.write_buffer(&self.tex_buf, 0, bytes_of(tex_inst.as_slice()));
         }
-        self.queue.write_buffer(&self.grad_buf, 0, bytes_of(&grad_table));
+        // 大多数帧没有渐变：跳过 16KB 的 write_buffer 上传。GPU 缓冲里残留
+        // 上一帧的渐变数据是死数据——本帧所有 quad 的 gi=u32::MAX，shader 不读。
+        // 首次有渐变时这段会正常写入。
+        if grad_count > 0 {
+            self.queue
+                .write_buffer(&self.grad_buf, 0, bytes_of(grad_table.as_slice()));
+        }
 
         // ---- 按文档序重放批次 ----
         let mut last_clip: Option<[f32; 4]> = None;
-        for b in &batches {
+        for b in batches.iter() {
             if last_clip.map(|c| !same_clip(c, b.clip)).unwrap_or(true) {
                 last_clip = Some(b.clip);
                 set_scissor(pass, b.clip, frame.w, frame.h);
@@ -964,5 +997,213 @@ mod tests {
         drop(data);
         buf.unmap();
         assert!(px[0] > 200 && px[1] < 50 && px[2] < 50, "quad 应为红色，实际 {:?}", px);
+    }
+
+    /// GPU draw 的 CPU 编码成本基线（离屏 pass，含实例构建 + write_buffer + 批次重放）。
+    /// 用 200 quad（典型 UI 帧量级）+ 一张纹理，测量每帧提交前的 CPU 侧开销——
+    /// 这部分与 GPU 执行速度无关，对真机高刷同样成立。
+    /// release: cargo test --release --features gpu --lib bench_gpu_draw_cpu -- --ignored --nocapture
+    #[test]
+    #[ignore = "release benchmark"]
+    fn bench_gpu_draw_cpu() {
+        let Some((device, queue)) = pollster::block_on(device_or_skip()) else { return };
+        let mut gpu = QuadGpu::new(device.clone(), queue.clone(), wgpu::TextureFormat::Rgba8Unorm);
+
+        let mut f = GpuFrame::new(1200, 800, [255.0, 255.0, 255.0, 255.0]);
+        for i in 0..200 {
+            let x = (i % 20) as f32 * 60.0;
+            let y = (i / 20) as f32 * 80.0;
+            f.quad([x, y, 50.0, 70.0], [0.0, 0.0, 1200.0, 800.0], [240.0, 240.0, 240.0, 255.0], 4.0, 0.0);
+        }
+        f.uploads.push(TexUpload {
+            id: 1, key: 1, w: 8, h: 8,
+            data: std::sync::Arc::new(vec![255u8; 8 * 8 * 4]),
+            premul: true,
+        });
+        f.tex([10.0, 10.0, 32.0, 32.0], [0.0, 0.0, 1200.0, 800.0], 1, [0.0, 0.0, 8.0, 8.0], 0.0, 1.0);
+        gpu.sync_textures(&f); // 预热纹理缓存，测量时不再触发上传
+
+        let tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d { width: 1200, height: 800, depth_or_array_layers: 1 },
+            mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+
+        let n = 2_000;
+        // 预热
+        for _ in 0..20 {
+            let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view, resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None,
+            });
+            gpu.draw(&mut pass, &f);
+        }
+        let t = std::time::Instant::now();
+        for _ in 0..n {
+            let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view, resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None,
+            });
+            gpu.draw(&mut pass, &f);
+        }
+        let per_frame = t.elapsed().as_secs_f64() * 1e6 / n as f64;
+        println!("BENCH gpu draw CPU encode (200 quad+1 tex): {:.2} us/frame", per_frame);
+
+        // A/B 对照：测量"每帧新建+清零+写 16KB 渐变表"这段被砍掉的纯成本。
+        // 与 draw 整体噪声无关，是确定的每帧收益。
+        let n2 = 20_000;
+        let t = std::time::Instant::now();
+        let mut sink = 0usize;
+        for _ in 0..n2 {
+            let table = vec![0f32; GRAD_TABLE_FLOATS];
+            queue.write_buffer(&gpu.grad_buf, 0, bytes_of(&table));
+            sink += table.len();
+        }
+        let old_cost = t.elapsed().as_secs_f64() * 1e6 / n2 as f64;
+        println!("BENCH grad table old per-frame cost (alloc+zero+16KB write): {:.2} us (sink={})", old_cost, sink);
+    }
+
+    /// 有渐变帧的 CPU 编码基准：确认 scratch 复用不使渐变帧退化。
+    #[test]
+    #[ignore = "release benchmark"]
+    fn bench_gpu_draw_cpu_with_gradients() {
+        let Some((device, queue)) = pollster::block_on(device_or_skip()) else { return };
+        let mut gpu = QuadGpu::new(device.clone(), queue.clone(), wgpu::TextureFormat::Rgba8Unorm);
+        let mut f = GpuFrame::new(1200, 800, [255.0, 255.0, 255.0, 255.0]);
+        for i in 0..200 {
+            let x = (i % 20) as f32 * 60.0;
+            let y = (i / 20) as f32 * 80.0;
+            // 每 4 个里 1 个渐变（共 50 个不同渐变，压实 grad 表但不超过 64）
+            if i % 4 == 0 {
+                f.gradient([x, y, 50.0, 70.0], [0.0, 0.0, 1200.0, 800.0], 0.0, Grad {
+                    dx: 1.0, dy: 0.0,
+                    stops: vec![[0.0, 255.0, 0.0, 0.0, 255.0], [1.0, 0.0, 0.0, 255.0, 255.0]],
+                });
+            } else {
+                f.quad([x, y, 50.0, 70.0], [0.0, 0.0, 1200.0, 800.0], [240.0, 240.0, 240.0, 255.0], 0.0, 0.0);
+            }
+        }
+        let tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d { width: 1200, height: 800, depth_or_array_layers: 1 },
+            mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let n = 2_000;
+        let t = std::time::Instant::now();
+        for _ in 0..n {
+            let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view, resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None,
+            });
+            gpu.draw(&mut pass, &f);
+        }
+        let per_frame = t.elapsed().as_secs_f64() * 1e6 / n as f64;
+        println!("BENCH gpu draw CPU encode (200 quad, 50 gradients): {:.2} us/frame", per_frame);
+    }
+
+    /// 回归：渐变帧后紧跟无渐变帧，跳写 grad buffer 不得污染纯色 quad。
+    /// shader 以 dir != 0 判渐变分支，无渐变 quad 不读 grad table；本测试固化
+    /// 该契约（scratch 缓冲跨帧复用、渐变表不清零的前提下仍正确）。
+    #[test]
+    fn grad_skip_upload_does_not_pollute_next_solid_frame() {
+        let Some((device, queue)) = pollster::block_on(device_or_skip()) else { return };
+        let mut gpu = QuadGpu::new(device.clone(), queue.clone(), wgpu::TextureFormat::Rgba8Unorm);
+
+        let tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d { width: 64, height: 64, depth_or_array_layers: 1 },
+            mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+
+        let draw_and_read = |gpu: &mut QuadGpu, f: &GpuFrame| -> [u8; 4] {
+            let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+            {
+                let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: None,
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &view, resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None,
+                });
+                gpu.draw(&mut pass, f);
+            }
+            let row_bytes = 64 * 4;
+            let buf = device.create_buffer(&wgpu::BufferDescriptor {
+                label: None, size: (row_bytes * 64) as u64,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            enc.copy_texture_to_buffer(
+                wgpu::ImageCopyTexture { texture: &tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                wgpu::ImageCopyBuffer { buffer: &buf, layout: wgpu::ImageDataLayout { offset: 0, bytes_per_row: Some(row_bytes), rows_per_image: Some(64) } },
+                wgpu::Extent3d { width: 64, height: 64, depth_or_array_layers: 1 },
+            );
+            queue.submit(Some(enc.finish()));
+            let slice = buf.slice(..);
+            slice.map_async(wgpu::MapMode::Read, |_| {});
+            device.poll(wgpu::PollType::Wait);
+            let data = slice.get_mapped_range();
+            let off = (32 * row_bytes + 32 * 4) as usize;
+            let px = [data[off], data[off+1], data[off+2], data[off+3]];
+            drop(data);
+            buf.unmap();
+            px
+        };
+
+        // 第一帧：红→蓝渐变，写入 grad buffer 槽位 0
+        let mut f1 = GpuFrame::new(64, 64, [0.0, 0.0, 0.0, 255.0]);
+        f1.gradient([0.0, 0.0, 64.0, 64.0], [0.0, 0.0, 0.0, 0.0], 0.0, Grad {
+            dx: 1.0, dy: 0.0,
+            stops: vec![[0.0, 255.0, 0.0, 0.0, 255.0], [1.0, 0.0, 0.0, 255.0, 255.0]],
+        });
+        draw_and_read(&mut gpu, &f1); // 渐变帧：grad_count>0，写 buffer
+
+        // 第二帧：纯绿 quad，dir=(0,0)，grad_count=0 跳写。
+        // 即使 grad buffer 残留渐变数据，也不应影响纯色 quad。
+        let mut f2 = GpuFrame::new(64, 64, [0.0, 0.0, 0.0, 255.0]);
+        f2.quad([0.0, 0.0, 64.0, 64.0], [0.0, 0.0, 0.0, 0.0], [0.0, 255.0, 0.0, 255.0], 0.0, 0.0);
+        let px = draw_and_read(&mut gpu, &f2);
+        assert!(px[1] > 200 && px[0] < 50 && px[2] < 50,
+            "跳写渐变 buffer 后纯色帧应仍为绿色，实际 {:?}", px);
     }
 }
