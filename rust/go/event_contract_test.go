@@ -4,6 +4,7 @@ package rustbackend
 // 与 Skia/Web 端口径一致，业务 handler 只读 SyntheticEvent 即可跨后端复用。
 
 import (
+	"math"
 	"testing"
 
 	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
@@ -111,5 +112,54 @@ func TestInputEventV2Fields(t *testing.T) {
 	touches, changed := se.TouchPoints()
 	if len(touches) != 1 || touches[0].Force != 0.8 || touches[0].TargetID != "5" || len(changed) != 1 {
 		t.Fatalf("touch 字段错误: (%v,%v)", touches, changed)
+	}
+}
+
+func TestInputEventFullFields(t *testing.T) {
+	// 拖放
+	ev := InputEvent{Kind: "drag", Event: "onDrop", DataTransfer: `{"text":"x"}`}
+	se := ev.EventContext(testNode()).Synthetic
+	if se.DataTransfer() != `{"text":"x"}` {
+		t.Errorf("DataTransfer=%q", se.DataTransfer())
+	}
+	// 动画 / 过渡
+	ev = InputEvent{Kind: "animation", Event: "onAnimationEnd", AnimationName: "fade",
+		ElapsedTime: 1.5, PseudoElement: "::before"}
+	se = ev.EventContext(testNode()).Synthetic
+	if n, el, p := se.AnimationInfo(); n != "fade" || math.Abs(el-1.5) > 1e-5 || p != "::before" {
+		t.Errorf("AnimationInfo=(%q,%v,%q)", n, el, p)
+	}
+	ev = InputEvent{Kind: "transition", Event: "onTransitionEnd", PropertyName: "opacity", ElapsedTime: 0.3}
+	se = ev.EventContext(testNode()).Synthetic
+	if p, el, _ := se.TransitionInfo(); p != "opacity" || math.Abs(el-0.3) > 1e-5 {
+		t.Errorf("TransitionInfo=(%q,%v)", p, el)
+	}
+	// 生命周期
+	ev = InputEvent{Kind: "lifecycle", Event: "onVisibilityChange", VisibilityState: "hidden"}
+	se = ev.EventContext(testNode()).Synthetic
+	if se.VisibilityState() != "hidden" || se.IsPersisted() {
+		t.Errorf("Visibility/Persisted=%q %v", se.VisibilityState(), se.IsPersisted())
+	}
+	ev = InputEvent{Kind: "lifecycle", Event: "onPageShow", Persisted: true}
+	se = ev.EventContext(testNode()).Synthetic
+	if !se.IsPersisted() {
+		t.Errorf("Persisted 未映射")
+	}
+	// 媒体
+	ev = InputEvent{Kind: "media", Event: "onTimeUpdate", CurrentTime: 12, Duration: 100, Volume: 0.7, Muted: true}
+	se = ev.EventContext(testNode()).Synthetic
+	if c, d, v := se.MediaState(); c != 12 || d != 100 || math.Abs(v-0.7) > 1e-5 || !se.IsMuted() {
+		t.Errorf("MediaState=(%v,%v,%v) muted=%v", c, d, v, se.IsMuted())
+	}
+	// 剪贴板 / 合成输入
+	ev = InputEvent{Kind: "clipboard", Event: "onPaste", ClipboardData: "hello"}
+	se = ev.EventContext(testNode()).Synthetic
+	if se.ClipboardData() != "hello" {
+		t.Errorf("ClipboardData=%q", se.ClipboardData())
+	}
+	ev = InputEvent{Kind: "composition", Event: "onCompositionUpdate", CompositionData: "你好"}
+	se = ev.EventContext(testNode()).Synthetic
+	if se.CompositionData() != "你好" {
+		t.Errorf("CompositionData=%q", se.CompositionData())
 	}
 }

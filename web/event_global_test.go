@@ -106,3 +106,47 @@ func TestFireEventScrollFields(t *testing.T) {
 		Name: "onScroll", NodeID: node.ID, ScrollTop: 10, ScrollLeft: 2,
 	})
 }
+
+func TestGlobalLifecycleDispatch(t *testing.T) {
+	// 文档生命周期事件（visibilitychange/pageshow）也应通过全局链路派发字段。
+	cases := []struct {
+		name   string
+		native string
+		f      FiredEvent
+		check  func(ctx gxscene.EventContext) bool
+	}{
+		{"visibilitychange", "onVisibilityChange",
+			FiredEvent{Name: "visibilitychange", VisibilityState: "hidden"},
+			func(ctx gxscene.EventContext) bool { return ctx.Synthetic.VisibilityState() == "hidden" }},
+		{"pageshow", "onPageShow",
+			FiredEvent{Name: "pageshow", Persisted: true},
+			func(ctx gxscene.EventContext) bool { return ctx.Synthetic.IsPersisted() }},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			d := newMemDriver()
+			w := NewWithDriver(d)
+			if err := w.Open(gxapp.DefaultConfig()); err != nil {
+				t.Fatal(err)
+			}
+			defer w.Close()
+			fired := 0
+			root := mkDiv(1)
+			child := mkDiv(2)
+			child.Handlers = map[string]any{c.native: func(ctx gxscene.EventContext) {
+				fired++
+				if !c.check(ctx) {
+					t.Errorf("%s 字段错误", c.native)
+				}
+			}}
+			root.Children = []*gxscene.Node{child}
+			if err := w.Draw(root); err != nil {
+				t.Fatal(err)
+			}
+			d.FireGlobal(c.name, c.f)
+			if fired != 1 {
+				t.Fatalf("%s 应触发一次, fired=%d", c.native, fired)
+			}
+		})
+	}
+}

@@ -208,6 +208,103 @@ func (w *Window) BeforeInput(node *gxscene.Node, inputType, data, value string) 
 	})
 }
 
+// Drag 派发拖放事件族（onDragStart/onDrag/onDragEnd/onDragEnter/onDragLeave/onDragOver/onDrop）
+// 到 (x,y) 命中节点。data 为序列化的数据载荷（JSON 字符串）。
+func (w *Window) Drag(nativeName string, x, y float32, data string) bool {
+	node := w.HitTest(x, y)
+	if node == nil {
+		return false
+	}
+	return w.FireEvent(node, nativeName, float64(x), float64(y), nil, map[string]any{
+		gxscene.EventFieldDataTransfer: data,
+		gxscene.EventFieldTargetID:     nodeIDString(node),
+	})
+}
+
+// Animation 派发动画事件族（onAnimationStart/End/Iteration/Cancel）到节点。
+func (w *Window) Animation(node *gxscene.Node, nativeName, name string, elapsed float64, pseudo string) bool {
+	return w.FireEvent(node, nativeName, 0, 0, nil, map[string]any{
+		gxscene.EventFieldAnimationName: name,
+		gxscene.EventFieldElapsedTime:   elapsed,
+		gxscene.EventFieldPseudoElement: pseudo,
+		gxscene.EventFieldTargetID:      nodeIDString(node),
+	})
+}
+
+// Transition 派发过渡事件族（onTransitionRun/Start/End/Cancel）到节点。
+func (w *Window) Transition(node *gxscene.Node, nativeName, property string, elapsed float64, pseudo string) bool {
+	return w.FireEvent(node, nativeName, 0, 0, nil, map[string]any{
+		gxscene.EventFieldPropertyName:  property,
+		gxscene.EventFieldElapsedTime:   elapsed,
+		gxscene.EventFieldPseudoElement: pseudo,
+		gxscene.EventFieldTargetID:      nodeIDString(node),
+	})
+}
+
+// Composition 派发合成输入事件族（onCompositionStart/Update/End）到节点。
+func (w *Window) Composition(node *gxscene.Node, nativeName, data string) bool {
+	return w.FireEvent(node, nativeName, 0, 0, nil, map[string]any{
+		gxscene.EventFieldCompositionData: data,
+		gxscene.EventFieldTargetID:        nodeIDString(node),
+	})
+}
+
+// Clipboard 派发剪贴板事件族（onCopy/onCut/onPaste）到节点，text 为剪贴板文本。
+func (w *Window) Clipboard(node *gxscene.Node, nativeName, text string) bool {
+	return w.FireEvent(node, nativeName, 0, 0, nil, map[string]any{
+		gxscene.EventFieldClipboardData: text,
+		gxscene.EventFieldTargetID:      nodeIDString(node),
+	})
+}
+
+// Media 派发媒体事件族（onPlay/onPause/onTimeUpdate/...）到节点。
+func (w *Window) Media(node *gxscene.Node, nativeName string, current, duration, volume float64, muted bool) bool {
+	return w.FireEvent(node, nativeName, 0, 0, nil, map[string]any{
+		gxscene.EventFieldCurrentTime: current,
+		gxscene.EventFieldDuration:    duration,
+		gxscene.EventFieldVolume:      volume,
+		gxscene.EventFieldMuted:       muted,
+		gxscene.EventFieldTargetID:    nodeIDString(node),
+	})
+}
+
+// Lifecycle 派发文档生命周期事件（onLoad/onUnload/onVisibilityChange/...）到节点，
+// visibility 为可见性状态，persisted 为 bfcache 标记。
+func (w *Window) Lifecycle(node *gxscene.Node, nativeName, visibility string, persisted bool) bool {
+	return w.FireEvent(node, nativeName, 0, 0, nil, map[string]any{
+		gxscene.EventFieldVisibilityState: visibility,
+		gxscene.EventFieldPersisted:       persisted,
+		gxscene.EventFieldTargetID:        nodeIDString(node),
+	})
+}
+
+// GlobalEvent 派发任意全局事件（window/document 级）到整棵场景树中所有注册了对应
+// handler 的节点，返回收到事件的节点数。用于 onLoad/onVisibilityChange 等无具体
+// 命中目标的事件，与 Resize 的派发语义一致。
+func (w *Window) GlobalEvent(root *gxscene.Node, nativeName string, fields map[string]any) int {
+	count := 0
+	dispatchGlobalEvent(root, nativeName, fields, &count)
+	return count
+}
+
+// dispatchGlobalEvent 深度优先遍历，对注册 nativeName 的节点派发。
+func dispatchGlobalEvent(n *gxscene.Node, nativeName string, fields map[string]any, count *int) {
+	if n == nil {
+		return
+	}
+	if n.Handler(nativeName) != nil {
+		se := gxscene.NewSyntheticEvent(nativeName, n, nil)
+		for k, v := range fields {
+			se.SetData(k, v)
+		}
+		n.DispatchBubble(nativeName, gxscene.EventContext{Synthetic: se})
+		*count += 1
+	}
+	for _, c := range n.Children {
+		dispatchGlobalEvent(c, nativeName, fields, count)
+	}
+}
+
 // nodeIDString 把节点稳定 ID 转成字符串（事件字段统一用字符串形式）。
 func nodeIDString(n *gxscene.Node) string {
 	if n == nil {

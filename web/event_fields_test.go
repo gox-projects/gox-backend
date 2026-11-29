@@ -113,3 +113,69 @@ func TestInputAndChangeFields(t *testing.T) {
 			}
 		})
 }
+
+func TestFullEventFields(t *testing.T) {
+	// 拖放
+	fireEvent(t, "onDrop", "drop", FiredEvent{DataTransfer: `{"text":"x"}`},
+		func(ctx gxscene.EventContext) {
+			if ctx.Synthetic.DataTransfer() != `{"text":"x"}` {
+				t.Errorf("DataTransfer=%q", ctx.Synthetic.DataTransfer())
+			}
+		})
+	// 动画 / 过渡
+	fireEvent(t, "onAnimationEnd", "animationend", FiredEvent{
+		AnimationName: "fade", ElapsedTime: 1.5, PseudoElement: "::before"},
+		func(ctx gxscene.EventContext) {
+			if n, el, p := ctx.Synthetic.AnimationInfo(); n != "fade" || el != 1.5 || p != "::before" {
+				t.Errorf("AnimationInfo=(%q,%v,%q)", n, el, p)
+			}
+		})
+	fireEvent(t, "onTransitionEnd", "transitionend", FiredEvent{
+		PropertyName: "opacity", ElapsedTime: 0.3},
+		func(ctx gxscene.EventContext) {
+			if p, el, _ := ctx.Synthetic.TransitionInfo(); p != "opacity" || el != 0.3 {
+				t.Errorf("TransitionInfo=(%q,%v)", p, el)
+			}
+		})
+	// 媒体
+	fireEvent(t, "onTimeUpdate", "timeupdate", FiredEvent{
+		CurrentTime: 12, Duration: 100, Volume: 0.7, Muted: true},
+		func(ctx gxscene.EventContext) {
+			if c, d, v := ctx.Synthetic.MediaState(); c != 12 || d != 100 || v != 0.7 || !ctx.Synthetic.IsMuted() {
+				t.Errorf("MediaState=(%v,%v,%v) muted=%v", c, d, v, ctx.Synthetic.IsMuted())
+			}
+		})
+	// 剪贴板
+	fireEvent(t, "onPaste", "paste", FiredEvent{ClipboardData: "hello"},
+		func(ctx gxscene.EventContext) {
+			if ctx.Synthetic.ClipboardData() != "hello" {
+				t.Errorf("ClipboardData=%q", ctx.Synthetic.ClipboardData())
+			}
+		})
+	// 合成输入
+	fireEvent(t, "onCompositionUpdate", "compositionupdate", FiredEvent{CompositionData: "你好"},
+		func(ctx gxscene.EventContext) {
+			if ctx.Synthetic.CompositionData() != "你好" {
+				t.Errorf("CompositionData=%q", ctx.Synthetic.CompositionData())
+			}
+		})
+}
+
+func TestFullEventLowerCaseRegistration(t *testing.T) {
+	// 每个新事件族抽查一个，验证多词事件用全小写 DOM 名注册（否则浏览器监听不到）。
+	cases := []struct{ handler, dom string }{
+		{"onScrollEnd", "scrollend"},
+		{"onDragStart", "dragstart"},
+		{"onAnimationStart", "animationstart"},
+		{"onTransitionEnd", "transitionend"},
+		{"onCompositionStart", "compositionstart"},
+		{"onGotPointerCapture", "gotpointercapture"},
+		{"onLoadedMetadata", "loadedmetadata"},
+		{"onTimeUpdate", "timeupdate"},
+		{"onVisibilityChange", "visibilitychange"},
+		{"onBeforeUnload", "beforeunload"},
+	}
+	for _, c := range cases {
+		fireEvent(t, c.handler, c.dom, FiredEvent{}, func(ctx gxscene.EventContext) {})
+	}
+}

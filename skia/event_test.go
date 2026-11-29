@@ -3,6 +3,7 @@ package skia
 // Skia 事件派发回归：Click/Input/Scroll/Submit/Key/Resize 经统一合成事件冒泡。
 
 import (
+	"strings"
 	"testing"
 
 	gxapp "github.com/robertpanvip/gox-core/runtime/app"
@@ -256,5 +257,96 @@ func TestBeforeInputAndFocusEvent(t *testing.T) {
 	}
 	if last.RelatedTarget() != "42" {
 		t.Fatalf("relatedTarget 错误: %q", last.RelatedTarget())
+	}
+}
+
+// fullEventNode 构造一个注册了全部新增事件族 handler 的节点，捕获最后一次合成事件。
+func fullEventNode(last *gxscene.SyntheticEvent, log *[]string) *gxscene.Node {
+	n := elemNode("div", map[string]any{"width": 100, "height": 40})
+	record := func(ctx gxscene.EventContext) {
+		*last = *ctx.Synthetic
+		*log = append(*log, string(ctx.Synthetic.Type))
+	}
+	n.Handlers = map[string]any{
+		"onDragStart": record, "onDrop": record,
+		"onAnimationEnd": record, "onTransitionEnd": record,
+		"onCompositionUpdate": record, "onPaste": record,
+		"onTimeUpdate": record, "onVisibilityChange": record, "onLoad": record,
+	}
+	return n
+}
+
+func TestFullEventDispatch(t *testing.T) {
+	var last gxscene.SyntheticEvent
+	var log []string
+	node := fullEventNode(&last, &log)
+	w := NewWindow()
+	_ = w.Open(gxapp.WindowConfig{Width: 200, Height: 100})
+	defer w.Close()
+	if err := w.Draw(node); err != nil {
+		t.Fatal(err)
+	}
+
+	// 拖放（命中命中点在 0..100 内）
+	if !w.Drag("onDragStart", 10, 10, `{"text":"x"}`) {
+		t.Fatal("onDragStart 应派发")
+	}
+	if last.DataTransfer() != `{"text":"x"}` {
+		t.Errorf("DataTransfer=%q", last.DataTransfer())
+	}
+	// 动画 / 过渡
+	if !w.Animation(node, "onAnimationEnd", "fade", 1.5, "::before") {
+		t.Fatal("onAnimationEnd 应派发")
+	}
+	if n, el, p := last.AnimationInfo(); n != "fade" || el != 1.5 || p != "::before" {
+		t.Errorf("AnimationInfo=(%q,%v,%q)", n, el, p)
+	}
+	if !w.Transition(node, "onTransitionEnd", "opacity", 0.3, "") {
+		t.Fatal("onTransitionEnd 应派发")
+	}
+	if p, el, _ := last.TransitionInfo(); p != "opacity" || el != 0.3 {
+		t.Errorf("TransitionInfo=(%q,%v)", p, el)
+	}
+	// 合成输入 / 剪贴板
+	if !w.Composition(node, "onCompositionUpdate", "你好") {
+		t.Fatal("onCompositionUpdate 应派发")
+	}
+	if last.CompositionData() != "你好" {
+		t.Errorf("CompositionData=%q", last.CompositionData())
+	}
+	if !w.Clipboard(node, "onPaste", "hello") {
+		t.Fatal("onPaste 应派发")
+	}
+	if last.ClipboardData() != "hello" {
+		t.Errorf("ClipboardData=%q", last.ClipboardData())
+	}
+	// 媒体
+	if !w.Media(node, "onTimeUpdate", 12, 100, 0.7, true) {
+		t.Fatal("onTimeUpdate 应派发")
+	}
+	if c, d, v := last.MediaState(); c != 12 || d != 100 || v != 0.7 || !last.IsMuted() {
+		t.Errorf("MediaState=(%v,%v,%v) muted=%v", c, d, v, last.IsMuted())
+	}
+	// 生命周期
+	if !w.Lifecycle(node, "onVisibilityChange", "hidden", false) {
+		t.Fatal("onVisibilityChange 应派发")
+	}
+	if last.VisibilityState() != "hidden" || last.IsPersisted() {
+		t.Errorf("VisibilityState=%q Persisted=%v", last.VisibilityState(), last.IsPersisted())
+	}
+	// 全局事件：整棵树派发
+	count := w.GlobalEvent(node, "onLoad", map[string]any{gxscene.EventFieldVisibilityState: "visible"})
+	if count != 1 {
+		t.Errorf("onLoad 全局派发节点数=%d want 1", count)
+	}
+}
+
+func TestFullEventLowercaseDomNames(t *testing.T) {
+	// StandardEvents 的事件经 DOMEventName 都应是全小写，浏览器才能监听。
+	for _, ev := range gxscene.StandardEvents {
+		want := strings.ToLower(string(ev))
+		if got := gxscene.Event(ev).DOMEventName(); got != want {
+			t.Errorf("%q.DOMEventName=%q want %q", ev, got, want)
+		}
 	}
 }

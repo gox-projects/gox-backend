@@ -89,6 +89,21 @@ type FiredEvent struct {
 	InputType      string               // beforeInput/input：输入类型
 	Data           string               // InputEvent.data
 	Checked        bool                 // change：复选框/单选选中态
+
+	// 全量事件扩展字段（对齐 gxscene.EventField* / SyntheticEvent getter）。
+	DataTransfer   string  // drag/drop：序列化数据（JSON 字符串）
+	AnimationName  string  // animation*：动画名
+	PropertyName   string  // transition*：过渡属性名
+	ElapsedTime    float64 // animation*/transition*：已运行秒数
+	PseudoElement  string  // animation*/transition*：伪元素名
+	VisibilityState string // visibilityChange："visible"/"hidden"
+	Persisted      bool    // pageShow/pageHide：是否来自 bfcache
+	CurrentTime    float64 // 媒体：当前时间
+	Duration       float64 // 媒体：总时长
+	Volume         float64 // 媒体：音量
+	Muted          bool    // 媒体：静音
+	ClipboardData  string  // copy/cut/paste：剪贴板文本
+	CompositionData string // composition*：正在组合的文本
 }
 
 var (

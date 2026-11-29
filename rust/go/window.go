@@ -184,6 +184,11 @@ func (w *Window) consumeEvents() {
 				Pressure: ev.Pressure, IsPrimary: ev.IsPrimary,
 				InputType: ev.InputType, Data: ev.Data, Checked: ev.Checked,
 				TouchesJSON: ev.TouchesJSON, ChangedTouchesJSON: ev.ChangedTouchesJSON,
+				DataTransfer: ev.DataTransfer, AnimationName: ev.AnimationName,
+				PropertyName: ev.PropertyName, ElapsedTime: ev.ElapsedTime, PseudoElement: ev.PseudoElement,
+				VisibilityState: ev.VisibilityState, Persisted: ev.Persisted,
+				CurrentTime: ev.CurrentTime, Duration: ev.Duration, Volume: ev.Volume, Muted: ev.Muted,
+				ClipboardData: ev.ClipboardData, CompositionData: ev.CompositionData,
 			})
 		}
 	}
@@ -560,6 +565,21 @@ type InputEvent struct {
 	// TouchesJSON / ChangedTouchesJSON 为触点 JSON 数组，EventContext 解析成 []gxscene.TouchPoint。
 	TouchesJSON        string
 	ChangedTouchesJSON string
+
+	// 全量事件扩展字段（对齐 gxscene.EventField*）。
+	DataTransfer    string  // drag/drop 序列化数据
+	AnimationName   string  // animation* 动画名
+	PropertyName    string  // transition* 过渡属性名
+	ElapsedTime     float32 // animation*/transition* 已运行秒数
+	PseudoElement   string  // animation*/transition* 伪元素
+	VisibilityState string  // visibilityChange 可见性状态
+	Persisted       bool    // pageShow/pageHide bfcache 标记
+	CurrentTime     float32 // 媒体当前时间
+	Duration        float32 // 媒体总时长
+	Volume          float32 // 媒体音量
+	Muted           bool    // 媒体静音
+	ClipboardData   string  // copy/cut/paste 剪贴板文本
+	CompositionData string  // composition* 组合文本
 }
 
 // EventContext 把 Rust 回投的 InputEvent 转成统一合成事件上下文，供业务一行派发到
@@ -626,6 +646,46 @@ func (ev InputEvent) EventContext(target *gxscene.Node) gxscene.EventContext {
 	if ev.TouchesJSON != "" || ev.ChangedTouchesJSON != "" {
 		se.SetData(gxscene.EventFieldTouches, parseTouchPoints(ev.TouchesJSON))
 		se.SetData(gxscene.EventFieldChangedTouches, parseTouchPoints(ev.ChangedTouchesJSON))
+	}
+	// 全量事件扩展字段（与 Skia/Web 同口径，只写有值的字段）。
+	if ev.DataTransfer != "" {
+		se.SetData(gxscene.EventFieldDataTransfer, ev.DataTransfer)
+	}
+	if ev.AnimationName != "" {
+		se.SetData(gxscene.EventFieldAnimationName, ev.AnimationName)
+	}
+	if ev.PropertyName != "" {
+		se.SetData(gxscene.EventFieldPropertyName, ev.PropertyName)
+	}
+	if ev.ElapsedTime != 0 {
+		se.SetData(gxscene.EventFieldElapsedTime, float64(ev.ElapsedTime))
+	}
+	if ev.PseudoElement != "" {
+		se.SetData(gxscene.EventFieldPseudoElement, ev.PseudoElement)
+	}
+	if ev.VisibilityState != "" {
+		se.SetData(gxscene.EventFieldVisibilityState, ev.VisibilityState)
+	}
+	if ev.Persisted {
+		se.SetData(gxscene.EventFieldPersisted, true)
+	}
+	if ev.CurrentTime != 0 {
+		se.SetData(gxscene.EventFieldCurrentTime, float64(ev.CurrentTime))
+	}
+	if ev.Duration != 0 {
+		se.SetData(gxscene.EventFieldDuration, float64(ev.Duration))
+	}
+	if ev.Volume != 0 {
+		se.SetData(gxscene.EventFieldVolume, float64(ev.Volume))
+	}
+	if ev.Muted {
+		se.SetData(gxscene.EventFieldMuted, true)
+	}
+	if ev.ClipboardData != "" {
+		se.SetData(gxscene.EventFieldClipboardData, ev.ClipboardData)
+	}
+	if ev.CompositionData != "" {
+		se.SetData(gxscene.EventFieldCompositionData, ev.CompositionData)
 	}
 	return gxscene.EventContext{Raw: ev, Synthetic: se}
 }

@@ -136,6 +136,42 @@ pub struct InputEvent {
     pub touches_json: String,
     #[serde(default)]
     pub changed_touches_json: String,
+
+    // ---- 全量事件扩展字段（对齐 gxscene.EventField*） ----
+    /// drag/drop：序列化数据载荷。
+    #[serde(default)]
+    pub data_transfer: String,
+    /// animation*：动画名。
+    #[serde(default)]
+    pub animation_name: String,
+    /// transition*：过渡属性名。
+    #[serde(default)]
+    pub property_name: String,
+    /// animation*/transition*：已运行秒数与伪元素。
+    #[serde(default)]
+    pub elapsed_time: f32,
+    #[serde(default)]
+    pub pseudo_element: String,
+    /// visibilityChange：可见性状态；pageShow/pageHide：bfcache 标记。
+    #[serde(default)]
+    pub visibility_state: String,
+    #[serde(default)]
+    pub persisted: bool,
+    /// 媒体：当前时间 / 总时长 / 音量 / 静音。
+    #[serde(default)]
+    pub current_time: f32,
+    #[serde(default)]
+    pub duration: f32,
+    #[serde(default)]
+    pub volume: f32,
+    #[serde(default)]
+    pub muted: bool,
+    /// copy/cut/paste：剪贴板文本。
+    #[serde(default)]
+    pub clipboard_data: String,
+    /// composition*：正在组合的文本。
+    #[serde(default)]
+    pub composition_data: String,
 }
 
 impl InputEvent {
@@ -285,6 +321,93 @@ impl InputEvent {
             ..Default::default()
         }
     }
+
+    /// 构造拖放事件族（onDragStart/onDrag/.../onDrop）。
+    pub fn drag(node_id: &str, native: &str, x: f32, y: f32, data: &str) -> Self {
+        Self {
+            kind: "drag".into(),
+            node_id: node_id.to_string(),
+            event: native.to_string(),
+            x, y,
+            data_transfer: data.to_string(),
+            ..Default::default()
+        }
+    }
+
+    /// 构造动画事件族（onAnimationStart/End/Iteration/Cancel）。
+    pub fn animation(node_id: &str, native: &str, name: &str, elapsed: f32, pseudo: &str) -> Self {
+        Self {
+            kind: "animation".into(),
+            node_id: node_id.to_string(),
+            event: native.to_string(),
+            animation_name: name.to_string(),
+            elapsed_time: elapsed,
+            pseudo_element: pseudo.to_string(),
+            ..Default::default()
+        }
+    }
+
+    /// 构造过渡事件族（onTransitionRun/Start/End/Cancel）。
+    pub fn transition(node_id: &str, native: &str, property: &str, elapsed: f32, pseudo: &str) -> Self {
+        Self {
+            kind: "transition".into(),
+            node_id: node_id.to_string(),
+            event: native.to_string(),
+            property_name: property.to_string(),
+            elapsed_time: elapsed,
+            pseudo_element: pseudo.to_string(),
+            ..Default::default()
+        }
+    }
+
+    /// 构造合成输入事件族（onCompositionStart/Update/End）。
+    pub fn composition(node_id: &str, native: &str, data: &str) -> Self {
+        Self {
+            kind: "composition".into(),
+            node_id: node_id.to_string(),
+            event: native.to_string(),
+            composition_data: data.to_string(),
+            ..Default::default()
+        }
+    }
+
+    /// 构造剪贴板事件族（onCopy/onCut/onPaste）。
+    pub fn clipboard(node_id: &str, native: &str, text: &str) -> Self {
+        Self {
+            kind: "clipboard".into(),
+            node_id: node_id.to_string(),
+            event: native.to_string(),
+            clipboard_data: text.to_string(),
+            ..Default::default()
+        }
+    }
+
+    /// 构造媒体事件族（onPlay/onPause/onTimeUpdate/...）。
+    pub fn media(node_id: &str, native: &str, current: f32, duration: f32, volume: f32, muted: bool) -> Self {
+        Self {
+            kind: "media".into(),
+            node_id: node_id.to_string(),
+            event: native.to_string(),
+            current_time: current,
+            duration,
+            volume,
+            muted,
+            ..Default::default()
+        }
+    }
+
+    /// 构造文档生命周期事件（onLoad/onUnload/onVisibilityChange/onPageShow/...）。
+    /// node_id 为空表示全局事件。
+    pub fn lifecycle(node_id: &str, native: &str, visibility: &str, persisted: bool) -> Self {
+        Self {
+            kind: "lifecycle".into(),
+            node_id: node_id.to_string(),
+            event: native.to_string(),
+            visibility_state: visibility.to_string(),
+            persisted,
+            ..Default::default()
+        }
+    }
 }
 
 #[cfg(test)]
@@ -332,5 +455,32 @@ mod tests {
         // 新字段都在 JSON 里（Go wire 按此反序列化）。
         let json = bi.to_json();
         assert!(json.contains("\"input_type\"") && json.contains("\"data\""), "{}", json);
+    }
+
+    #[test]
+    fn input_event_full_constructors() {
+        let dg = InputEvent::drag("f", "onDrop", 1.0, 2.0, "{\"text\":\"x\"}");
+        assert_eq!((dg.kind.as_str(), dg.data_transfer.as_str()), ("drag", "{\"text\":\"x\"}"));
+        let an = InputEvent::animation("f", "onAnimationEnd", "fade", 1.5, "::before");
+        assert_eq!((an.animation_name.as_str(), an.elapsed_time, an.pseudo_element.as_str()),
+                   ("fade", 1.5, "::before"));
+        let tr = InputEvent::transition("f", "onTransitionEnd", "opacity", 0.3, "");
+        assert_eq!((tr.property_name.as_str(), tr.elapsed_time), ("opacity", 0.3));
+        let co = InputEvent::composition("f", "onCompositionUpdate", "你好");
+        assert_eq!(co.composition_data.as_str(), "你好");
+        let cb = InputEvent::clipboard("f", "onPaste", "hello");
+        assert_eq!(cb.clipboard_data.as_str(), "hello");
+        let me = InputEvent::media("f", "onTimeUpdate", 12.0, 100.0, 0.7, true);
+        assert_eq!((me.current_time, me.duration, me.volume, me.muted), (12.0, 100.0, 0.7, true));
+        let li = InputEvent::lifecycle("", "onVisibilityChange", "hidden", false);
+        assert_eq!((li.visibility_state.as_str(), li.persisted), ("hidden", false));
+
+        // 所有新字段都带正确的 snake_case 键名序列化（Go wire 按此反序列化）。
+        let json = me.to_json();
+        for key in ["current_time", "duration", "volume", "muted"] {
+            assert!(json.contains(&format!("\"{}\"", key)), "missing {}: {}", key, json);
+        }
+        let json2 = an.to_json();
+        assert!(json2.contains("\"animation_name\"") && json2.contains("\"elapsed_time\""), "{}", json2);
     }
 }

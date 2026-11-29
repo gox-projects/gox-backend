@@ -426,8 +426,9 @@ func (d *jsDriver) Listen(e ElemID, event string, cb func(FiredEvent)) {
 	el.v.Call("addEventListener", event, fn)
 }
 
-// ListenGlobal 在 window 上注册全局事件（resize / scroll）。回调统一走
-// mapFiredEvent，补齐 width/height/scrollTop/scrollLeft 字段后交给后端回投。
+// ListenGlobal 在 window/document 上注册全局事件。resize/scroll 及文档生命周期
+// 事件（visibilitychange/load/unload/pageshow/pagehide/error 等）都走这里。
+// 回调补齐 width/height/scrollTop/scrollLeft/visibilityState 等字段后交给后端回投。
 func (d *jsDriver) ListenGlobal(name string, cb func(FiredEvent)) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -451,6 +452,18 @@ func (d *jsDriver) ListenGlobal(name string, cb func(FiredEvent)) {
 				}
 			}
 		}
+		// visibilitychange：从 document 读可见性状态。
+		if name == "visibilitychange" || name == "visibilityChange" {
+			if t := d.doc.Get("visibilityState"); t.Truthy() {
+				ev.VisibilityState = t.String()
+			}
+		}
+		// pageshow/pagehide：bfcache 持久态。
+		if name == "pageshow" || name == "pagehide" || name == "pageShow" || name == "pageHide" {
+			if len(args) > 0 && args[0].Get("persisted").Truthy() {
+				ev.Persisted = true
+			}
+		}
 		if len(args) > 0 && args[0].Truthy() {
 			ev.Raw = args[0]
 		}
@@ -458,7 +471,13 @@ func (d *jsDriver) ListenGlobal(name string, cb func(FiredEvent)) {
 		return nil
 	})
 	d.funcs = append(d.funcs, fn)
-	d.win.Call("addEventListener", name, fn)
+	// visibilitychange 只有 document 会触发，其余挂在 window（window 也能收到冒泡的
+	// load/error，但 visibilitychange 必须挂 document）。
+	target := d.win
+	if name == "visibilitychange" || name == "visibilityChange" {
+		target = d.doc
+	}
+	target.Call("addEventListener", name, fn)
 }
 
 func (d *jsDriver) Focus(e ElemID) {
@@ -635,6 +654,58 @@ func mapFiredEvent(name string, id gxscene.NodeID, args []js.Value, doc js.Value
 		}
 		if t := e.Get("data"); t.Truthy() {
 			ev.Data = t.String()
+		}
+		// 全量事件扩展字段。
+		// 拖放：dataTransfer 序列化为 JSON 字符串（getData("text/plain")）。
+		if t := e.Get("dataTransfer"); t.Truthy() {
+			if text := t.Call("getData", "text/plain"); text.Truthy() {
+				ev.DataTransfer = text.String()
+			}
+		}
+		// 剪贴板：clipboardData.getData("text/plain")。
+		if t := e.Get("clipboardData"); t.Truthy() {
+			if text := t.Call("getData", "text/plain"); text.Truthy() {
+				ev.ClipboardData = text.String()
+			}
+		}
+		// 动画 / 过渡：animationName / propertyName / elapsedTime / pseudoElement。
+		if t := e.Get("animationName"); t.Truthy() {
+			ev.AnimationName = t.String()
+		}
+		if t := e.Get("propertyName"); t.Truthy() {
+			ev.PropertyName = t.String()
+		}
+		if t := e.Get("elapsedTime"); t.Truthy() {
+			ev.ElapsedTime = t.Float()
+		}
+		if t := e.Get("pseudoElement"); t.Truthy() {
+			ev.PseudoElement = t.String()
+		}
+		// 合成输入：composition 事件用 data 承载正在组合的文本。
+		if gxscene.NormalizeEventName(name).Is(gxscene.EvCompositionStart) ||
+			gxscene.NormalizeEventName(name).Is(gxscene.EvCompositionUpdate) ||
+			gxscene.NormalizeEventName(name).Is(gxscene.EvCompositionEnd) {
+			if t := e.Get("data"); t.Truthy() {
+				ev.CompositionData = t.String()
+			}
+		}
+		// 可见性 / 页面持久态。
+		if t := e.Get("visibilityState"); t.Truthy() {
+			ev.VisibilityState = t.String()
+		}
+		ev.Persisted = e.Get("persisted").Truthy()
+		// 媒体：currentTime / duration / volume / muted（来自事件 target）。
+		if t := e.Get("target"); t.Truthy() {
+			if cur := t.Get("currentTime"); cur.Truthy() {
+				ev.CurrentTime = cur.Float()
+			}
+			if dur := t.Get("duration"); dur.Truthy() {
+				ev.Duration = dur.Float()
+			}
+			if vol := t.Get("volume"); vol.Truthy() {
+				ev.Volume = vol.Float()
+			}
+			ev.Muted = t.Get("muted").Truthy()
 		}
 		// 触摸：touches / changedTouches（TouchList → []TouchPoint）。
 		if t := e.Get("touches"); t.Truthy() {

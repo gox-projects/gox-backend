@@ -32,4 +32,18 @@ type inputEvent struct {
 	Checked     bool    `json:"checked"`
 	TouchesJSON        string `json:"touches_json"`
 	ChangedTouchesJSON string `json:"changed_touches_json"`
+
+	DataTransfer    string  `json:"data_transfer"`
+	AnimationName   string  `json:"animation_name"`
+	PropertyName    string  `json:"property_name"`
+	ElapsedTime     float32 `json:"elapsed_time"`
+	PseudoElement   string  `json:"pseudo_element"`
+	VisibilityState string  `json:"visibility_state"`
+	Persisted       bool    `json:"persisted"`
+	CurrentTime     float32 `json:"current_time"`
+	Duration        float32 `json:"duration"`
+	Volume          float32 `json:"volume"`
+	Muted           bool    `json:"muted"`
+	ClipboardData   string  `json:"clipboard_data"`
+	CompositionData string  `json:"composition_data"`
 }

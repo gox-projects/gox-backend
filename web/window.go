@@ -164,10 +164,27 @@ func (w *Window) Open(cfg gxapp.WindowConfig) error {
 		w.root = w.driver.Create("#root", gxscene.NoNode)
 		w.driver.Mount(w.root)
 	}
-	// 全局事件：window resize 与 document scroll 回投到场景树中注册了对应
-	// handler 的节点（onResize / onScroll），与 Skia/Rust 的全局派发语义一致。
-	w.driver.ListenGlobal("resize", func(f FiredEvent) { w.FireGlobalEvent("onResize", f) })
-	w.driver.ListenGlobal("scroll", func(f FiredEvent) { w.FireGlobalEvent("onScroll", f) })
+	// 全局事件：window resize、document scroll 以及文档生命周期事件统一回投到
+	// 场景树中注册了对应 handler 的节点，与 Skia/Rust 的全局派发语义一致。
+	// 这些事件不在具体元素上触发，挂在 window/document 上由 driver 注册。
+	globalEvents := []struct {
+		domName  string
+		gxNative string
+	}{
+		{"resize", "onResize"},
+		{"scroll", "onScroll"},
+		{"load", "onLoad"},
+		{"unload", "onUnload"},
+		{"beforeunload", "onBeforeUnload"},
+		{"visibilitychange", "onVisibilityChange"},
+		{"pageshow", "onPageShow"},
+		{"pagehide", "onPageHide"},
+		{"error", "onError"},
+	}
+	for _, ge := range globalEvents {
+		name, native := ge.domName, ge.gxNative
+		w.driver.ListenGlobal(name, func(f FiredEvent) { w.FireGlobalEvent(native, f) })
+	}
 	return nil
 }
 
@@ -400,6 +417,7 @@ func (w *Window) FireEvent(ev FiredEvent) bool {
 	if gxscene.NormalizeEventName(native).Is(gxscene.EvChange) {
 		se.SetData(gxscene.EventFieldChecked, ev.Checked)
 	}
+	writeFullEventFields(se, ev)
 	ctx := gxscene.EventContext{Raw: ev.Raw, Synthetic: se}
 	// 命中节点由镜像反查：Node 本身不在镜像里存指针，而是从当前场景树拿。
 	// 这里用一个轻量索引：mirrorNode 持有最新 *Node。
@@ -442,11 +460,57 @@ func dispatchGlobal(n *gxscene.Node, native string, f FiredEvent, count *int) {
 			se.SetData(gxscene.EventFieldWidth, f.Width)
 			se.SetData(gxscene.EventFieldHeight, f.Height)
 		}
+		writeFullEventFields(se, f)
 		n.DispatchBubble(native, gxscene.EventContext{Raw: f.Raw, Synthetic: se})
 		*count += 1
 	}
 	for _, c := range n.Children {
 		dispatchGlobal(c, native, f, count)
+	}
+}
+
+// writeFullEventFields 把 FiredEvent 的全量事件扩展字段写入合成事件的 Data，
+// 与具体派发路径无关（FireEvent / dispatchGlobal 共用）。只写有值的字段，避免
+// 零值污染 Data；bool 字段（Persisted/Muted）在 true 时才写，口径与后端一致。
+func writeFullEventFields(se *gxscene.SyntheticEvent, f FiredEvent) {
+	if f.DataTransfer != "" {
+		se.SetData(gxscene.EventFieldDataTransfer, f.DataTransfer)
+	}
+	if f.AnimationName != "" {
+		se.SetData(gxscene.EventFieldAnimationName, f.AnimationName)
+	}
+	if f.PropertyName != "" {
+		se.SetData(gxscene.EventFieldPropertyName, f.PropertyName)
+	}
+	if f.ElapsedTime != 0 {
+		se.SetData(gxscene.EventFieldElapsedTime, f.ElapsedTime)
+	}
+	if f.PseudoElement != "" {
+		se.SetData(gxscene.EventFieldPseudoElement, f.PseudoElement)
+	}
+	if f.VisibilityState != "" {
+		se.SetData(gxscene.EventFieldVisibilityState, f.VisibilityState)
+	}
+	if f.Persisted {
+		se.SetData(gxscene.EventFieldPersisted, true)
+	}
+	if f.CurrentTime != 0 {
+		se.SetData(gxscene.EventFieldCurrentTime, f.CurrentTime)
+	}
+	if f.Duration != 0 {
+		se.SetData(gxscene.EventFieldDuration, f.Duration)
+	}
+	if f.Volume != 0 {
+		se.SetData(gxscene.EventFieldVolume, f.Volume)
+	}
+	if f.Muted {
+		se.SetData(gxscene.EventFieldMuted, true)
+	}
+	if f.ClipboardData != "" {
+		se.SetData(gxscene.EventFieldClipboardData, f.ClipboardData)
+	}
+	if f.CompositionData != "" {
+		se.SetData(gxscene.EventFieldCompositionData, f.CompositionData)
 	}
 }
 
