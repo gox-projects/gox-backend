@@ -71,6 +71,24 @@ type FiredEvent struct {
 	Width      float64 // resize 事件：新视口尺寸
 	Height     float64
 	Raw        any // 平台原生对象，原样放进 SyntheticEvent.Raw
+
+	// 核心交互事件的扩展字段（对齐 gxscene.EventField* / SyntheticEvent getter）。
+	DeltaX, DeltaY float64 // wheel：滚动量
+	DeltaMode      int     // wheel：0=像素 1=行 2=页
+	Code           string  // 键盘物理键码（KeyboardEvent.code）
+	Repeat         bool    // 键盘长按重复
+	Detail         int     // 鼠标连击计数
+	Buttons        int     // 鼠标按键位掩码
+	RelatedTarget  string  // 焦点/移入移出的相关目标 ID
+	PointerID      int     // 指针 ID
+	PointerType    string  // "mouse"/"pen"/"touch"
+	Pressure       float64 // 指针压力 0..1
+	IsPrimary      bool    // 是否主指针
+	Touches        []gxscene.TouchPoint // touch：全部触点
+	ChangedTouches []gxscene.TouchPoint // touch：本次变化的触点
+	InputType      string               // beforeInput/input：输入类型
+	Data           string               // InputEvent.data
+	Checked        bool                 // change：复选框/单选选中态
 }
 
 var (

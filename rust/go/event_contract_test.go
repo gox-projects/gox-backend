@@ -65,3 +65,51 @@ func TestInputEventEventContextFallbackName(t *testing.T) {
 		t.Fatalf("兜底事件名错误: native=%q type=%v", ctx.Synthetic.NativeName, ctx.Synthetic.Type)
 	}
 }
+
+func TestInputEventV2Fields(t *testing.T) {
+	// wheel
+	ev := InputEvent{Kind: "wheel", Event: "onWheel", DeltaX: 10, DeltaY: -20, DeltaMode: 1}
+	se := ev.EventContext(testNode()).Synthetic
+	if dx, dy, mode := se.WheelDelta(); dx != 10 || dy != -20 || mode != 1 {
+		t.Fatalf("wheel 字段错误: (%v,%v,%d)", dx, dy, mode)
+	}
+	// keyboard
+	ev = InputEvent{Kind: "key", Event: "onKeyDown", Text: "a", Code: "KeyA", Repeat: true}
+	se = ev.EventContext(testNode()).Synthetic
+	if se.Key != "a" || se.KeyCode() != "KeyA" || !se.IsRepeat() {
+		t.Fatalf("keyboard 字段错误: key=%q code=%q repeat=%v", se.Key, se.KeyCode(), se.IsRepeat())
+	}
+	// pointer
+	ev = InputEvent{Kind: "pointer", Event: "onPointerDown", PointerID: 3, PointerType: "pen", Pressure: 0.7, IsPrimary: true}
+	se = ev.EventContext(testNode()).Synthetic
+	if id, typ, p, primary := se.PointerInfo(); id != 3 || typ != "pen" || p < 0.699 || p > 0.701 || !primary {
+		t.Fatalf("pointer 字段错误: (%d,%q,%v,%v)", id, typ, p, primary)
+	}
+	// mouse
+	ev = InputEvent{Kind: "mouse", Event: "onDblClick", Detail: 2, Buttons: 0, RelatedTarget: "9"}
+	se = ev.EventContext(testNode()).Synthetic
+	if detail, _ := se.MouseInfo(); detail != 2 || se.RelatedTarget() != "9" {
+		t.Fatalf("mouse 字段错误: detail=%d related=%q", detail, se.RelatedTarget())
+	}
+	// beforeInput
+	ev = InputEvent{Kind: "input", Event: "onBeforeInput", InputType: "insertText", Data: "x", Value: "abc"}
+	se = ev.EventContext(testNode()).Synthetic
+	if se.InputType() != "insertText" || se.InputData() != "x" || se.Value() != "abc" {
+		t.Fatalf("beforeInput 字段错误: type=%q data=%q value=%q", se.InputType(), se.InputData(), se.Value())
+	}
+	// change checked
+	ev = InputEvent{Kind: "input", Event: "onChange", Checked: true}
+	se = ev.EventContext(testNode()).Synthetic
+	if !se.IsChecked() {
+		t.Fatal("change checked 未映射")
+	}
+	// touch（JSON 解析）
+	ev = InputEvent{Kind: "touch", Event: "onTouchStart",
+		TouchesJSON: `[{"id":1,"x":10,"y":20,"force":0.8,"targetId":"5"}]`,
+		ChangedTouchesJSON: `[{"id":1,"x":10,"y":20}]`}
+	se = ev.EventContext(testNode()).Synthetic
+	touches, changed := se.TouchPoints()
+	if len(touches) != 1 || touches[0].Force != 0.8 || touches[0].TargetID != "5" || len(changed) != 1 {
+		t.Fatalf("touch 字段错误: (%v,%v)", touches, changed)
+	}
+}

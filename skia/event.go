@@ -120,6 +120,94 @@ func dispatchResize(n *gxscene.Node, fields map[string]any, count *int) {
 	}
 }
 
+// Wheel 派发滚轮事件（onWheel）到 (x,y) 命中节点。
+// deltaMode: 0=像素 1=行 2=页（与 DOM WheelEvent.deltaMode 一致）。
+func (w *Window) Wheel(x, y float32, deltaX, deltaY float64, deltaMode int) bool {
+	node := w.HitTest(x, y)
+	if node == nil {
+		return false
+	}
+	return w.FireEvent(node, "onWheel", float64(x), float64(y), nil, map[string]any{
+		gxscene.EventFieldDeltaX:    deltaX,
+		gxscene.EventFieldDeltaY:    deltaY,
+		gxscene.EventFieldDeltaMode: float64(deltaMode),
+		gxscene.EventFieldTargetID:  nodeIDString(node),
+	})
+}
+
+// DblClick 在 (x,y) 命中节点并派发 onDblClick（detail=2 表示双击）。
+func (w *Window) DblClick(x, y float32) bool {
+	node := w.HitTest(x, y)
+	if node == nil {
+		return false
+	}
+	return w.FireEvent(node, "onDblClick", float64(x), float64(y), nil, map[string]any{
+		gxscene.EventFieldDetail:   2.0,
+		gxscene.EventFieldTargetID: nodeIDString(node),
+	})
+}
+
+// ContextMenu 在 (x,y) 命中节点并派发 onContextMenu（右键）。
+func (w *Window) ContextMenu(x, y float32) bool {
+	node := w.HitTest(x, y)
+	if node == nil {
+		return false
+	}
+	return w.FireEvent(node, "onContextMenu", float64(x), float64(y), nil, map[string]any{
+		gxscene.EventFieldButtons:  2.0, // 右键位
+		gxscene.EventFieldTargetID: nodeIDString(node),
+	})
+}
+
+// Pointer 派发指针事件（onPointerDown/Up/Move/Enter/Leave/Cancel）到 (x,y) 命中节点。
+func (w *Window) Pointer(nativeName string, x, y float32, id int, typ string, pressure float64, isPrimary bool, button int) bool {
+	node := w.HitTest(x, y)
+	if node == nil {
+		return false
+	}
+	se := gxscene.NewSyntheticEvent(nativeName, node, nil)
+	se.X, se.Y = float64(x), float64(y)
+	se.Button = button
+	se.SetData(gxscene.EventFieldPointerID, float64(id))
+	se.SetData(gxscene.EventFieldPointerType, typ)
+	se.SetData(gxscene.EventFieldPressure, pressure)
+	se.SetData(gxscene.EventFieldIsPrimary, isPrimary)
+	se.SetData(gxscene.EventFieldTargetID, nodeIDString(node))
+	return node.DispatchBubble(nativeName, gxscene.EventContext{Synthetic: se})
+}
+
+// FocusEvent 派发焦点事件（onFocus/onBlur/onFocusIn/onFocusOut），relatedID 为相关目标节点 ID。
+// 注意与 window.go 的窗口聚焦管理 Focus(NodeID) 区分，故命名 FocusEvent。
+func (w *Window) FocusEvent(nativeName string, node *gxscene.Node, relatedID string) bool {
+	return w.FireEvent(node, nativeName, 0, 0, nil, map[string]any{
+		gxscene.EventFieldRelatedTarget: relatedID,
+		gxscene.EventFieldTargetID:      nodeIDString(node),
+	})
+}
+
+// Touch 派发触摸事件（onTouchStart/Move/End/Cancel）到 (x,y) 命中节点。
+func (w *Window) Touch(nativeName string, x, y float32, touches, changed []gxscene.TouchPoint) bool {
+	node := w.HitTest(x, y)
+	if node == nil {
+		return false
+	}
+	return w.FireEvent(node, nativeName, float64(x), float64(y), nil, map[string]any{
+		gxscene.EventFieldTouches:        touches,
+		gxscene.EventFieldChangedTouches: changed,
+		gxscene.EventFieldTargetID:       nodeIDString(node),
+	})
+}
+
+// BeforeInput 派发输入前事件（onBeforeInput），携带输入类型与插入文本。
+func (w *Window) BeforeInput(node *gxscene.Node, inputType, data, value string) bool {
+	return w.FireEvent(node, "onBeforeInput", 0, 0, nil, map[string]any{
+		gxscene.EventFieldInputType: inputType,
+		gxscene.EventFieldInputData: data,
+		gxscene.EventFieldValue:    value,
+		gxscene.EventFieldTargetID:  nodeIDString(node),
+	})
+}
+
 // nodeIDString 把节点稳定 ID 转成字符串（事件字段统一用字符串形式）。
 func nodeIDString(n *gxscene.Node) string {
 	if n == nil {

@@ -152,6 +152,10 @@ func (d *jsDriver) Create(kind string, id gxscene.NodeID) ElemID {
 			// 之后 GX 的 cursor 样式属性（isStyleKey）仍可覆盖此默认值。
 			v.Get("style").Call("setProperty", "cursor", "pointer")
 		}
+		// 打上稳定节点 ID，供 relatedTarget / 调试从 DOM 元素反查场景节点。
+		if id != gxscene.NoNode {
+			v.Call("setAttribute", "data-gx-id", id.String())
+		}
 	}
 	e := &jsElem{id: d.next, nodeID: id, v: v, kind: kind, listeners: map[string]js.Func{}}
 	d.elements[e.id] = e
@@ -589,10 +593,64 @@ func mapFiredEvent(name string, id gxscene.NodeID, args []js.Value, doc js.Value
 			ev.Key = t.String()
 		}
 		ev.Mods = readMods(e)
+		// 键盘：物理键码与长按重复。
+		if t := e.Get("code"); t.Truthy() {
+			ev.Code = t.String()
+		}
+		ev.Repeat = e.Get("repeat").Truthy()
+		// 鼠标：连击计数、按键位掩码、相关目标。
+		if t := e.Get("detail"); t.Truthy() {
+			ev.Detail = t.Int()
+		}
+		if t := e.Get("buttons"); t.Truthy() {
+			ev.Buttons = t.Int()
+		}
+		if t := e.Get("relatedTarget"); t.Truthy() {
+			ev.RelatedTarget = nodeIDOfTarget(t)
+		}
+		// 滚轮：deltaX/deltaY/deltaMode。
+		if t := e.Get("deltaX"); t.Truthy() {
+			ev.DeltaX = t.Float()
+		}
+		if t := e.Get("deltaY"); t.Truthy() {
+			ev.DeltaY = t.Float()
+		}
+		if t := e.Get("deltaMode"); t.Truthy() {
+			ev.DeltaMode = t.Int()
+		}
+		// 指针：ID / 类型 / 压力 / 主指针。
+		if t := e.Get("pointerId"); t.Truthy() {
+			ev.PointerID = t.Int()
+		}
+		if t := e.Get("pointerType"); t.Truthy() {
+			ev.PointerType = t.String()
+		}
+		if t := e.Get("pressure"); t.Truthy() {
+			ev.Pressure = t.Float()
+		}
+		ev.IsPrimary = e.Get("isPrimary").Truthy()
+		// 输入类型与插入文本。
+		if t := e.Get("inputType"); t.Truthy() {
+			ev.InputType = t.String()
+		}
+		if t := e.Get("data"); t.Truthy() {
+			ev.Data = t.String()
+		}
+		// 触摸：touches / changedTouches（TouchList → []TouchPoint）。
+		if t := e.Get("touches"); t.Truthy() {
+			ev.Touches = readTouches(t)
+		}
+		if t := e.Get("changedTouches"); t.Truthy() {
+			ev.ChangedTouches = readTouches(t)
+		}
 		target := e.Get("target")
 		if target.Truthy() {
 			if t := target.Get("value"); t.Truthy() {
 				ev.Value = t.String()
+			}
+			// checkbox/radio 选中态。
+			if t := target.Get("checked"); t.Truthy() {
+				ev.Checked = t.Bool()
 			}
 			// scroll：从滚动目标（元素或 document）读偏移。
 			if t := target.Get("scrollTop"); t.Truthy() {
@@ -612,6 +670,73 @@ func mapFiredEvent(name string, id gxscene.NodeID, args []js.Value, doc js.Value
 		ev.Raw = e
 	}
 	return ev
+}
+
+// nodeIDOfTarget 从 DOM target（或其最近的 [data-gx-id] 祖先）读出 gx 节点 ID 字符串。
+// 未标注时返回空串——relatedTarget 属于可选字段，缺失不报错。
+func nodeIDOfTarget(t js.Value) string {
+	if !t.Truthy() {
+		return ""
+	}
+	cur := t
+	for i := 0; i < 6 && cur.Truthy(); i++ {
+		if id := cur.Get("dataset").Get("gxId"); id.Truthy() {
+			return id.String()
+		}
+		if id := cur.Get("getAttribute"); id.Truthy() {
+			v := cur.Call("getAttribute", "data-gx-id")
+			if v.Truthy() {
+				return v.String()
+			}
+		}
+		cur = cur.Get("parentElement")
+	}
+	return ""
+}
+
+// readTouches 把浏览器 TouchList 转成统一的 []gxscene.TouchPoint。
+func readTouches(list js.Value) []gxscene.TouchPoint {
+	n := list.Get("length").Int()
+	if n <= 0 {
+		return nil
+	}
+	out := make([]gxscene.TouchPoint, 0, n)
+	for i := 0; i < n; i++ {
+		t := list.Call("item", i)
+		if !t.Truthy() {
+			continue
+		}
+		p := gxscene.TouchPoint{}
+		if v := t.Get("identifier"); v.Truthy() {
+			p.ID = v.Float()
+		}
+		if v := t.Get("clientX"); v.Truthy() {
+			p.X = v.Float()
+		}
+		if v := t.Get("clientY"); v.Truthy() {
+			p.Y = v.Float()
+		}
+		if v := t.Get("pageX"); v.Truthy() {
+			p.PageX = v.Float()
+		}
+		if v := t.Get("pageY"); v.Truthy() {
+			p.PageY = v.Float()
+		}
+		if v := t.Get("radiusX"); v.Truthy() {
+			p.RadiusX = v.Float()
+		}
+		if v := t.Get("radiusY"); v.Truthy() {
+			p.RadiusY = v.Float()
+		}
+		if v := t.Get("force"); v.Truthy() {
+			p.Force = v.Float()
+		}
+		if v := t.Get("target"); v.Truthy() {
+			p.TargetID = nodeIDOfTarget(v)
+		}
+		out = append(out, p)
+	}
+	return out
 }
 
 func readMods(e js.Value) uint8 {

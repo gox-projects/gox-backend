@@ -363,6 +363,43 @@ func (w *Window) FireEvent(ev FiredEvent) bool {
 		se.SetData(gxscene.EventFieldWidth, ev.Width)
 		se.SetData(gxscene.EventFieldHeight, ev.Height)
 	}
+	// 核心交互事件扩展字段：按事件族写入，数值统一 float64、bool 原样、触点 []TouchPoint。
+	if ev.DeltaX != 0 || ev.DeltaY != 0 || ev.DeltaMode != 0 {
+		se.SetData(gxscene.EventFieldDeltaX, ev.DeltaX)
+		se.SetData(gxscene.EventFieldDeltaY, ev.DeltaY)
+		se.SetData(gxscene.EventFieldDeltaMode, float64(ev.DeltaMode))
+	}
+	if ev.Code != "" {
+		se.SetData(gxscene.EventFieldCode, ev.Code)
+	}
+	if ev.Repeat {
+		se.SetData(gxscene.EventFieldRepeat, true)
+	}
+	if ev.Detail != 0 || ev.Buttons != 0 {
+		se.SetData(gxscene.EventFieldDetail, float64(ev.Detail))
+		se.SetData(gxscene.EventFieldButtons, float64(ev.Buttons))
+	}
+	if ev.RelatedTarget != "" {
+		se.SetData(gxscene.EventFieldRelatedTarget, ev.RelatedTarget)
+	}
+	if ev.PointerID != 0 || ev.PointerType != "" || ev.Pressure != 0 || ev.IsPrimary {
+		se.SetData(gxscene.EventFieldPointerID, float64(ev.PointerID))
+		se.SetData(gxscene.EventFieldPointerType, ev.PointerType)
+		se.SetData(gxscene.EventFieldPressure, ev.Pressure)
+		se.SetData(gxscene.EventFieldIsPrimary, ev.IsPrimary)
+	}
+	if ev.Touches != nil || ev.ChangedTouches != nil {
+		se.SetData(gxscene.EventFieldTouches, ev.Touches)
+		se.SetData(gxscene.EventFieldChangedTouches, ev.ChangedTouches)
+	}
+	if ev.InputType != "" || ev.Data != "" {
+		se.SetData(gxscene.EventFieldInputType, ev.InputType)
+		se.SetData(gxscene.EventFieldInputData, ev.Data)
+	}
+	// checked 为 bool，false 也是合法值——用 Name 判定是否是 change 事件后无条件写入。
+	if gxscene.NormalizeEventName(native).Is(gxscene.EvChange) {
+		se.SetData(gxscene.EventFieldChecked, ev.Checked)
+	}
 	ctx := gxscene.EventContext{Raw: ev.Raw, Synthetic: se}
 	// 命中节点由镜像反查：Node 本身不在镜像里存指针，而是从当前场景树拿。
 	// 这里用一个轻量索引：mirrorNode 持有最新 *Node。
@@ -541,7 +578,10 @@ func (w *Window) registerLocked(m *mirrorNode) {
 // attachHandlerLocked 为节点注册一个事件监听。闭包捕获 NodeID 与原生事件名，
 // 回调时走 FireEvent 统一回投路径。
 func (w *Window) attachHandlerLocked(m *mirrorNode, ev, native string) {
-	if _, ok := m.handlers[ev]; ok {
+	// ev 为驼峰规范化名（如 mouseEnter），浏览器 addEventListener 只认全小写
+	// DOM 名（mouseenter）——必须转 DOMEventName，否则新事件根本不会触发。
+	domName := gxscene.Event(ev).DOMEventName()
+	if _, ok := m.handlers[domName]; ok {
 		return
 	}
 	id := m.id
@@ -550,8 +590,8 @@ func (w *Window) attachHandlerLocked(m *mirrorNode, ev, native string) {
 		f.NodeID = id
 		w.FireEvent(f)
 	}
-	m.handlers[ev] = cb
-	w.driver.Listen(m.elem, ev, cb)
+	m.handlers[domName] = cb
+	w.driver.Listen(m.elem, domName, cb)
 }
 
 // destroyTreeLocked 递归销毁一棵子树在 DOM 侧的镜像与元素。透明 #frag 无独立元素，

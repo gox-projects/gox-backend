@@ -157,3 +157,104 @@ func TestBubbleStopPropagation(t *testing.T) {
 		t.Fatalf("StopPropagation 应阻止父 handler: order=%v", order)
 	}
 }
+
+func TestWheelDispatch(t *testing.T) {
+	var last gxscene.SyntheticEvent
+	node := elemNode("div", map[string]any{"width": 100, "height": 40})
+	node.Handlers = map[string]any{
+		"onWheel": func(ctx gxscene.EventContext) { last = *ctx.Synthetic },
+	}
+	w := NewWindow()
+	_ = w.Open(gxapp.WindowConfig{Width: 200, Height: 100})
+	defer w.Close()
+	_ = w.Draw(node)
+	if !w.Wheel(10, 10, 15, -30, 1) {
+		t.Fatal("onWheel 应派发")
+	}
+	dx, dy, mode := last.WheelDelta()
+	if dx != 15 || dy != -30 || mode != 1 {
+		t.Fatalf("wheel 字段错误: (%v,%v,%d)", dx, dy, mode)
+	}
+}
+
+func TestPointerDispatch(t *testing.T) {
+	var last gxscene.SyntheticEvent
+	node := elemNode("div", map[string]any{"width": 100, "height": 40})
+	node.Handlers = map[string]any{
+		"onPointerDown": func(ctx gxscene.EventContext) { last = *ctx.Synthetic },
+	}
+	w := NewWindow()
+	_ = w.Open(gxapp.WindowConfig{Width: 200, Height: 100})
+	defer w.Close()
+	_ = w.Draw(node)
+	if !w.Pointer("onPointerDown", 10, 10, 3, "pen", 0.7, true, 1) {
+		t.Fatal("onPointerDown 应派发")
+	}
+	id, typ, p, primary := last.PointerInfo()
+	if id != 3 || typ != "pen" || p != 0.7 || !primary || last.Button != 1 {
+		t.Fatalf("pointer 字段错误: (%d,%q,%v,%v) button=%d", id, typ, p, primary, last.Button)
+	}
+}
+
+func TestTouchDispatch(t *testing.T) {
+	var last gxscene.SyntheticEvent
+	node := elemNode("div", map[string]any{"width": 100, "height": 40})
+	node.Handlers = map[string]any{
+		"onTouchStart": func(ctx gxscene.EventContext) { last = *ctx.Synthetic },
+	}
+	w := NewWindow()
+	_ = w.Open(gxapp.WindowConfig{Width: 200, Height: 100})
+	defer w.Close()
+	_ = w.Draw(node)
+	touches := []gxscene.TouchPoint{{ID: 1, X: 10, Y: 20, Force: 0.8}}
+	if !w.Touch("onTouchStart", 10, 10, touches, touches) {
+		t.Fatal("onTouchStart 应派发")
+	}
+	gotT, gotC := last.TouchPoints()
+	if len(gotT) != 1 || gotT[0].Force != 0.8 || len(gotC) != 1 {
+		t.Fatalf("touch 字段错误: (%v,%v)", gotT, gotC)
+	}
+}
+
+func TestDblClickAndContextMenu(t *testing.T) {
+	var detail, buttons int
+	node := elemNode("div", map[string]any{"width": 100, "height": 40})
+	node.Handlers = map[string]any{
+		"onDblClick":    func(ctx gxscene.EventContext) { detail, _ = ctx.Synthetic.MouseInfo() },
+		"onContextMenu": func(ctx gxscene.EventContext) { _, buttons = ctx.Synthetic.MouseInfo() },
+	}
+	w := NewWindow()
+	_ = w.Open(gxapp.WindowConfig{Width: 200, Height: 100})
+	defer w.Close()
+	_ = w.Draw(node)
+	if !w.DblClick(10, 10) || detail != 2 {
+		t.Fatalf("dblclick detail 错误: %v", detail)
+	}
+	if !w.ContextMenu(10, 10) || buttons != 2 {
+		t.Fatalf("contextmenu buttons 错误: %v", buttons)
+	}
+}
+
+func TestBeforeInputAndFocusEvent(t *testing.T) {
+	var last gxscene.SyntheticEvent
+	node := elemNode("div", map[string]any{"width": 100, "height": 40})
+	node.Handlers = map[string]any{
+		"onBeforeInput": func(ctx gxscene.EventContext) { last = *ctx.Synthetic },
+		"onFocusIn":     func(ctx gxscene.EventContext) { last = *ctx.Synthetic },
+	}
+	w := NewWindow()
+	_ = w.Open(gxapp.WindowConfig{Width: 200, Height: 100})
+	defer w.Close()
+	if !w.BeforeInput(node, "insertText", "x", "abc") {
+		t.Fatal("onBeforeInput 应派发")
+	}
+	if last.InputType() != "insertText" || last.InputData() != "x" || last.Value() != "abc" {
+		t.Fatalf("beforeinput 字段错误: type=%q data=%q value=%q", last.InputType(), last.InputData(), last.Value())
+	}
+	if !w.FocusEvent("onFocusIn", node, "42") {
+		t.Fatal("onFocusIn 应派发")
+	}
+	if last.RelatedTarget() != "42" {
+		t.Fatalf("relatedTarget 错误: %q", last.RelatedTarget())
+	}
+}

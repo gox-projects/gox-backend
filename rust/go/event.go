@@ -14,4 +14,22 @@ type inputEvent struct {
 	ScrollLeft float32 `json:"scroll_left"`
 	Width      float32 `json:"width"`
 	Height     float32 `json:"height"`
+
+	DeltaX    float32 `json:"delta_x"`
+	DeltaY    float32 `json:"delta_y"`
+	DeltaMode int     `json:"delta_mode"`
+	Code      string  `json:"code"`
+	Repeat    bool    `json:"repeat"`
+	Detail    int     `json:"detail"`
+	Buttons   int     `json:"buttons"`
+	RelatedTarget string `json:"related_target"`
+	PointerID   int     `json:"pointer_id"`
+	PointerType string  `json:"pointer_type"`
+	Pressure    float32 `json:"pressure"`
+	IsPrimary   bool    `json:"is_primary"`
+	InputType   string  `json:"input_type"`
+	Data        string  `json:"data"`
+	Checked     bool    `json:"checked"`
+	TouchesJSON        string `json:"touches_json"`
+	ChangedTouchesJSON string `json:"changed_touches_json"`
 }

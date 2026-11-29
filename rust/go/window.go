@@ -178,6 +178,12 @@ func (w *Window) consumeEvents() {
 				Text: ev.Text, X: ev.X, Y: ev.Y, Mods: ev.Mods,
 				Value: ev.Value, ScrollTop: ev.ScrollTop, ScrollLeft: ev.ScrollLeft,
 				Width: ev.Width, Height: ev.Height,
+				DeltaX: ev.DeltaX, DeltaY: ev.DeltaY, DeltaMode: ev.DeltaMode,
+				Code: ev.Code, Repeat: ev.Repeat, Detail: ev.Detail, Buttons: ev.Buttons,
+				RelatedTarget: ev.RelatedTarget, PointerID: ev.PointerID, PointerType: ev.PointerType,
+				Pressure: ev.Pressure, IsPrimary: ev.IsPrimary,
+				InputType: ev.InputType, Data: ev.Data, Checked: ev.Checked,
+				TouchesJSON: ev.TouchesJSON, ChangedTouchesJSON: ev.ChangedTouchesJSON,
 			})
 		}
 	}
@@ -535,6 +541,25 @@ type InputEvent struct {
 	ScrollLeft float32 // onScroll 水平偏移
 	Width      float32 // onResize 视口宽
 	Height     float32 // onResize 视口高
+
+	DeltaX    float32 // onWheel 水平滚动量
+	DeltaY    float32 // onWheel 垂直滚动量
+	DeltaMode int     // onWheel 单位：0=像素 1=行 2=页
+	Code      string  // 键盘物理键码
+	Repeat    bool    // 键盘长按重复
+	Detail    int     // 鼠标连击计数
+	Buttons   int     // 鼠标按键位掩码
+	RelatedTarget string // 焦点/移入移出相关目标 ID
+	PointerID     int     // 指针 ID
+	PointerType   string  // "mouse"/"pen"/"touch"
+	Pressure      float32 // 指针压力 0..1
+	IsPrimary     bool    // 是否主指针
+	InputType     string  // beforeInput 输入类型
+	Data          string  // beforeInput 插入文本
+	Checked       bool    // change 选中态
+	// TouchesJSON / ChangedTouchesJSON 为触点 JSON 数组，EventContext 解析成 []gxscene.TouchPoint。
+	TouchesJSON        string
+	ChangedTouchesJSON string
 }
 
 // EventContext 把 Rust 回投的 InputEvent 转成统一合成事件上下文，供业务一行派发到
@@ -552,6 +577,9 @@ func (ev InputEvent) EventContext(target *gxscene.Node) gxscene.EventContext {
 	}
 	se := gxscene.NewSyntheticEvent(native, target, ev)
 	se.X, se.Y = float64(ev.X), float64(ev.Y)
+	if ev.Kind == "key" {
+		se.Key = ev.Text // key 类事件：Text 存键名；IME 类事件 Text 是输入文本，不填 Key
+	}
 	if ev.Value != "" {
 		se.SetData(gxscene.EventFieldValue, ev.Value)
 	}
@@ -563,7 +591,75 @@ func (ev InputEvent) EventContext(target *gxscene.Node) gxscene.EventContext {
 		se.SetData(gxscene.EventFieldWidth, float64(ev.Width))
 		se.SetData(gxscene.EventFieldHeight, float64(ev.Height))
 	}
+	// 核心交互事件扩展字段（与 Skia/Web 同口径）。
+	if ev.DeltaX != 0 || ev.DeltaY != 0 || ev.DeltaMode != 0 {
+		se.SetData(gxscene.EventFieldDeltaX, float64(ev.DeltaX))
+		se.SetData(gxscene.EventFieldDeltaY, float64(ev.DeltaY))
+		se.SetData(gxscene.EventFieldDeltaMode, float64(ev.DeltaMode))
+	}
+	if ev.Code != "" {
+		se.SetData(gxscene.EventFieldCode, ev.Code)
+	}
+	if ev.Repeat {
+		se.SetData(gxscene.EventFieldRepeat, true)
+	}
+	if ev.Detail != 0 || ev.Buttons != 0 {
+		se.SetData(gxscene.EventFieldDetail, float64(ev.Detail))
+		se.SetData(gxscene.EventFieldButtons, float64(ev.Buttons))
+	}
+	if ev.RelatedTarget != "" {
+		se.SetData(gxscene.EventFieldRelatedTarget, ev.RelatedTarget)
+	}
+	if ev.PointerID != 0 || ev.PointerType != "" || ev.Pressure != 0 || ev.IsPrimary {
+		se.SetData(gxscene.EventFieldPointerID, float64(ev.PointerID))
+		se.SetData(gxscene.EventFieldPointerType, ev.PointerType)
+		se.SetData(gxscene.EventFieldPressure, float64(ev.Pressure))
+		se.SetData(gxscene.EventFieldIsPrimary, ev.IsPrimary)
+	}
+	if ev.InputType != "" || ev.Data != "" {
+		se.SetData(gxscene.EventFieldInputType, ev.InputType)
+		se.SetData(gxscene.EventFieldInputData, ev.Data)
+	}
+	if gxscene.NormalizeEventName(native).Is(gxscene.EvChange) {
+		se.SetData(gxscene.EventFieldChecked, ev.Checked)
+	}
+	if ev.TouchesJSON != "" || ev.ChangedTouchesJSON != "" {
+		se.SetData(gxscene.EventFieldTouches, parseTouchPoints(ev.TouchesJSON))
+		se.SetData(gxscene.EventFieldChangedTouches, parseTouchPoints(ev.ChangedTouchesJSON))
+	}
 	return gxscene.EventContext{Raw: ev, Synthetic: se}
+}
+
+// touchWire 是 Rust 触点 JSON 元素（与 protocol::InputEvent.touches_json 约定）。
+type touchWire struct {
+	ID       float64 `json:"id"`
+	X        float64 `json:"x"`
+	Y        float64 `json:"y"`
+	PageX    float64 `json:"pageX"`
+	PageY    float64 `json:"pageY"`
+	RadiusX  float64 `json:"radiusX"`
+	RadiusY  float64 `json:"radiusY"`
+	Force    float64 `json:"force"`
+	TargetID string  `json:"targetId"`
+}
+
+// parseTouchPoints 把触点 JSON 数组解析成统一结构；空串/坏 JSON 返回 nil（可选字段）。
+func parseTouchPoints(s string) []gxscene.TouchPoint {
+	if s == "" {
+		return nil
+	}
+	var wire []touchWire
+	if err := json.Unmarshal([]byte(s), &wire); err != nil {
+		return nil
+	}
+	out := make([]gxscene.TouchPoint, 0, len(wire))
+	for _, t := range wire {
+		out = append(out, gxscene.TouchPoint{
+			ID: t.ID, X: t.X, Y: t.Y, PageX: t.PageX, PageY: t.PageY,
+			RadiusX: t.RadiusX, RadiusY: t.RadiusY, Force: t.Force, TargetID: t.TargetID,
+		})
+	}
+	return out
 }
 
 // FrameClock 返回统一帧时钟（BACKEND_ARCHITECTURE_V2 阶段 1）：惰性创建。
