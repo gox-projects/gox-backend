@@ -173,24 +173,30 @@ func (w *Window) consumeEvents() {
 		fn := w.dispatcher
 		w.mu.Unlock()
 		if fn != nil {
-			fn(InputEvent{
-				Kind: ev.Kind, NodeID: ev.NodeID, Event: ev.Event,
-				Text: ev.Text, X: ev.X, Y: ev.Y, Mods: ev.Mods,
-				Value: ev.Value, ScrollTop: ev.ScrollTop, ScrollLeft: ev.ScrollLeft,
-				Width: ev.Width, Height: ev.Height,
-				DeltaX: ev.DeltaX, DeltaY: ev.DeltaY, DeltaMode: ev.DeltaMode,
-				Code: ev.Code, Repeat: ev.Repeat, Detail: ev.Detail, Buttons: ev.Buttons,
-				RelatedTarget: ev.RelatedTarget, PointerID: ev.PointerID, PointerType: ev.PointerType,
-				Pressure: ev.Pressure, IsPrimary: ev.IsPrimary,
-				InputType: ev.InputType, Data: ev.Data, Checked: ev.Checked,
-				TouchesJSON: ev.TouchesJSON, ChangedTouchesJSON: ev.ChangedTouchesJSON,
-				DataTransfer: ev.DataTransfer, AnimationName: ev.AnimationName,
-				PropertyName: ev.PropertyName, ElapsedTime: ev.ElapsedTime, PseudoElement: ev.PseudoElement,
-				VisibilityState: ev.VisibilityState, Persisted: ev.Persisted,
-				CurrentTime: ev.CurrentTime, Duration: ev.Duration, Volume: ev.Volume, Muted: ev.Muted,
-				ClipboardData: ev.ClipboardData, CompositionData: ev.CompositionData,
-			})
+			fn(ev.toPublic())
 		}
+	}
+}
+
+// toPublic 把 Rust wire 结构 inputEvent 转成对外的 InputEvent。
+// 提取为独立方法以便单测覆盖全字段拷贝（漏拷字段会导致事件字段静默丢失）。
+func (ev inputEvent) toPublic() InputEvent {
+	return InputEvent{
+		Kind: ev.Kind, NodeID: ev.NodeID, Event: ev.Event,
+		Text: ev.Text, X: ev.X, Y: ev.Y, Mods: ev.Mods,
+		Value: ev.Value, ScrollTop: ev.ScrollTop, ScrollLeft: ev.ScrollLeft,
+		Width: ev.Width, Height: ev.Height,
+		DeltaX: ev.DeltaX, DeltaY: ev.DeltaY, DeltaMode: ev.DeltaMode,
+		Code: ev.Code, Repeat: ev.Repeat, Detail: ev.Detail, Buttons: ev.Buttons,
+		RelatedTarget: ev.RelatedTarget, PointerID: ev.PointerID, PointerType: ev.PointerType,
+		Pressure: ev.Pressure, IsPrimary: ev.IsPrimary,
+		InputType: ev.InputType, Data: ev.Data, Checked: ev.Checked,
+		TouchesJSON: ev.TouchesJSON, ChangedTouchesJSON: ev.ChangedTouchesJSON,
+		DataTransfer: ev.DataTransfer, AnimationName: ev.AnimationName,
+		PropertyName: ev.PropertyName, ElapsedTime: ev.ElapsedTime, PseudoElement: ev.PseudoElement,
+		VisibilityState: ev.VisibilityState, Persisted: ev.Persisted,
+		CurrentTime: ev.CurrentTime, Duration: ev.Duration, Volume: ev.Volume, Muted: ev.Muted,
+		ClipboardData: ev.ClipboardData, CompositionData: ev.CompositionData,
 	}
 }
 

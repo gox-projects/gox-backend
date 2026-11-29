@@ -481,6 +481,20 @@ mod tests {
             assert!(json.contains(&format!("\"{}\"", key)), "missing {}: {}", key, json);
         }
         let json2 = an.to_json();
-        assert!(json2.contains("\"animation_name\"") && json2.contains("\"elapsed_time\""), "{}", json2);
+        assert!(json2.contains("\"animation_name\"") && json2.contains("\"elapsed_time\"")
+                && json2.contains("\"pseudo_element\""), "{}", json2);
+        // 过渡 / 拖放 / 生命周期 / 剪贴板 / 合成输入的键名也逐一验证。
+        let keys = [
+            (tr.to_json(), ["property_name", "elapsed_time"].as_slice()),
+            (dg.to_json(), ["data_transfer"].as_slice()),
+            (li.to_json(), ["visibility_state", "persisted"].as_slice()),
+            (cb.to_json(), ["clipboard_data"].as_slice()),
+            (co.to_json(), ["composition_data"].as_slice()),
+        ];
+        for (json, wanted) in keys {
+            for key in wanted {
+                assert!(json.contains(&format!("\"{}\"", key)), "missing {}: {}", key, json);
+            }
+        }
     }
 }

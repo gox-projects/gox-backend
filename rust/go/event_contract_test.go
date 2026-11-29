@@ -4,6 +4,7 @@ package rustbackend
 // 与 Skia/Web 端口径一致，业务 handler 只读 SyntheticEvent 即可跨后端复用。
 
 import (
+	"encoding/json"
 	"math"
 	"testing"
 
@@ -161,5 +162,54 @@ func TestInputEventFullFields(t *testing.T) {
 	se = ev.EventContext(testNode()).Synthetic
 	if se.CompositionData() != "你好" {
 		t.Errorf("CompositionData=%q", se.CompositionData())
+	}
+}
+
+// TestWireToPublicFullFields 覆盖 Rust→Go 的整条链路：Rust 序列化的 snake_case JSON
+// → inputEvent（wire）→ toPublic()（字段拷贝）→ InputEvent.EventContext()（合成事件）。
+// 这里刻意用真实 JSON 键名，任何一层漏拷或 json tag 拼错都会在这里暴露。
+func TestWireToPublicFullFields(t *testing.T) {
+	wireJSON := `{
+		"kind":"drag","event":"onDrop","data_transfer":"{\\\"text\\\":\\\"x\\\"}",
+		"animation_name":"fade","property_name":"opacity","elapsed_time":1.5,"pseudo_element":"::before",
+		"visibility_state":"hidden","persisted":true,
+		"current_time":12,"duration":100,"volume":0.7,"muted":true,
+		"clipboard_data":"hello","composition_data":"你好"
+	}`
+	var wire inputEvent
+	if err := json.Unmarshal([]byte(wireJSON), &wire); err != nil {
+		t.Fatalf("wire 反序列化失败: %v", err)
+	}
+	pub := wire.toPublic()
+
+	// 先断言 wire→对外拷贝无损（这是 consumeEvents 内联逻辑，之前无测试）。
+	if pub.DataTransfer != wire.DataTransfer || pub.AnimationName != wire.AnimationName ||
+		pub.PropertyName != wire.PropertyName || pub.ElapsedTime != wire.ElapsedTime ||
+		pub.PseudoElement != wire.PseudoElement || pub.VisibilityState != wire.VisibilityState ||
+		pub.Persisted != wire.Persisted || pub.CurrentTime != wire.CurrentTime ||
+		pub.Duration != wire.Duration || pub.Volume != wire.Volume || pub.Muted != wire.Muted ||
+		pub.ClipboardData != wire.ClipboardData || pub.CompositionData != wire.CompositionData {
+		t.Fatalf("toPublic 字段拷贝丢失: wire=%+v public=%+v", wire, pub)
+	}
+
+	// 再断言对外→合成事件映射正确（端到端）。
+	se := pub.EventContext(testNode()).Synthetic
+	if se.DataTransfer() != `{\"text\":\"x\"}` {
+		t.Errorf("DataTransfer=%q", se.DataTransfer())
+	}
+	if n, el, p := se.AnimationInfo(); n != "fade" || math.Abs(el-1.5) > 1e-5 || p != "::before" {
+		t.Errorf("AnimationInfo=(%q,%v,%q)", n, el, p)
+	}
+	if pr, el, _ := se.TransitionInfo(); pr != "opacity" || math.Abs(el-1.5) > 1e-5 {
+		t.Errorf("TransitionInfo=(%q,%v)", pr, el)
+	}
+	if se.VisibilityState() != "hidden" || !se.IsPersisted() {
+		t.Errorf("Visibility/Persisted=%q %v", se.VisibilityState(), se.IsPersisted())
+	}
+	if c, d, v := se.MediaState(); c != 12 || d != 100 || math.Abs(v-0.7) > 1e-5 || !se.IsMuted() {
+		t.Errorf("MediaState=(%v,%v,%v) muted=%v", c, d, v, se.IsMuted())
+	}
+	if se.ClipboardData() != "hello" || se.CompositionData() != "你好" {
+		t.Errorf("Clipboard/Composition=%q %q", se.ClipboardData(), se.CompositionData())
 	}
 }

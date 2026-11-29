@@ -107,6 +107,54 @@ func TestFireEventScrollFields(t *testing.T) {
 	})
 }
 
+// TestAllGlobalEventsRegistered 验证 Open 时注册了全部全局事件（9 个），
+// 且每个都能通过 FireGlobal 派发到注册了对应 handler 的节点。
+// 防止新增全局事件时漏注册，或只在部分事件上验证。
+func TestAllGlobalEventsRegistered(t *testing.T) {
+	d := newMemDriver()
+	w := NewWithDriver(d)
+	if err := w.Open(gxapp.DefaultConfig()); err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+
+	// 期望注册的 DOM 全局事件名 → GX 原生 handler 名。
+	want := []struct{ dom, native string }{
+		{"resize", "onResize"}, {"scroll", "onScroll"},
+		{"load", "onLoad"}, {"unload", "onUnload"}, {"beforeunload", "onBeforeUnload"},
+		{"visibilitychange", "onVisibilityChange"}, {"pageshow", "onPageShow"},
+		{"pagehide", "onPageHide"}, {"error", "onError"},
+	}
+	// 先检查注册清单齐全。
+	for _, e := range want {
+		if _, ok := d.globalListeners[e.dom]; !ok {
+			t.Errorf("全局事件 %q 未注册（Open 时漏了 ListenGlobal）", e.dom)
+		}
+	}
+
+	// 构造一棵树，每个节点注册一个事件 handler，逐一触发验证派发链路。
+	root := mkDiv(1)
+	handlers := map[string]any{}
+	fired := map[string]bool{}
+	for i, e := range want {
+		native, dom := e.native, e.dom
+		handlers[native] = func(ctx gxscene.EventContext) { fired[dom] = true }
+		_ = i
+	}
+	child := mkDiv(2)
+	child.Handlers = handlers
+	root.Children = []*gxscene.Node{child}
+	if err := w.Draw(root); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range want {
+		d.FireGlobal(e.dom, FiredEvent{Name: e.dom})
+		if !fired[e.dom] {
+			t.Errorf("全局事件 %q 派发失败：handler %q 未触发", e.dom, e.native)
+		}
+	}
+}
+
 func TestGlobalLifecycleDispatch(t *testing.T) {
 	// 文档生命周期事件（visibilitychange/pageshow）也应通过全局链路派发字段。
 	cases := []struct {
