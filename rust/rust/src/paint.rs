@@ -515,6 +515,7 @@ fn strikethrough_shape(x: f32, baseline_y: f32, width: f32, font_size: f32, colo
         shadow: None,
         clip,
         img: None,
+        bg_image: None,
         canvas: None,
         alpha,
         video: None,
