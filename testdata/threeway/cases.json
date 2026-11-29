@@ -1364,6 +1364,48 @@
           "value": "#cccccc"
         }
       ]
+    },
+    {
+      "name": "rn-split-shadow",
+      "_comment": "RN 拆分阴影 shadowColor/shadowOffset/shadowOpacity/shadowRadius（Shop-React-Native 卡片写法）。GX 静态 prop 只传字符串，offset 扁平化为 shadow-offset-x/y；三端合成到 box-shadow（Skia/Rust 单测 + Web rnShadowCSS 单测验证绘制）。",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "200",
+          "height": "40"
+        },
+        "children": [
+          {
+            "name": "card",
+            "kind": "div",
+            "props": {
+              "width": "200",
+              "height": "40",
+              "bg": "#ffffff",
+              "shadow-color": "gray",
+              "shadow-offset-x": "1.5",
+              "shadow-offset-y": "1",
+              "shadow-opacity": "0.5",
+              "shadow-radius": "2"
+            },
+            "children": []
+          }
+        ]
+      },
+      "expect": [
+        {
+          "kind": "style",
+          "name": "card",
+          "prop": "shadow-color",
+          "value": "gray"
+        },
+        {
+          "kind": "style",
+          "name": "card",
+          "prop": "shadow-opacity",
+          "value": "0.5"
+        }
+      ]
     }
   ]
 }

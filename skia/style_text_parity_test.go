@@ -430,3 +430,72 @@ func TestEdgeBorderPaint(t *testing.T) {
 		t.Errorf("DrawLog 应含 bottom 单边边框（细横条）, log=%v", w.DrawLog())
 	}
 }
+
+// TestRNShadowProps：RN 拆分阴影 shadowColor/shadowOffset/{x,y}/shadowOpacity/shadowRadius
+// （Shop-React-Native 卡片样式高频写法）。GX 三端只认统一 box-shadow，拆分写法被忽略 →
+// 卡片阴影消失。应合成到 boxShadow：offset=(x,y), blur=radius, color alpha=opacity。
+func TestRNShadowProps(t *testing.T) {
+	s := parseStyle(map[string]any{
+		"shadow-color":    "gray",
+		"shadow-offset-x": "1.5",
+		"shadow-offset-y": "1",
+		"shadow-opacity":  "0.5",
+		"shadow-radius":   "2",
+	})
+	if !s.hasShadow {
+		t.Fatal("拆分阴影应合成 hasShadow=true")
+	}
+	if s.shadow.offsetX != 1.5 || s.shadow.offsetY != 1 {
+		t.Errorf("offset 应为 (1.5, 1), got (%.1f, %.1f)", s.shadow.offsetX, s.shadow.offsetY)
+	}
+	if s.shadow.blur != 2 {
+		t.Errorf("blur 应等于 shadow-radius=2, got %.1f", s.shadow.blur)
+	}
+	// color alpha = opacity(0..1) → 0..255；gray = 0x808080
+	a := (s.shadow.color >> 24) & 0xff
+	if a < 120 || a > 135 {
+		t.Errorf("alpha 应≈128 (opacity 0.5), got %d (color=%#08x)", a, s.shadow.color)
+	}
+	// 统一 box-shadow 仍优先（显式 box-shadow 不被拆分覆盖）。
+	s2 := parseStyle(map[string]any{
+		"box-shadow":      "0 2px 4px 0 rgba(0,0,0,0.3)",
+		"shadow-color":    "red",
+		"shadow-offset-x": "5",
+	})
+	if s2.shadow.offsetX != 0 {
+		t.Errorf("显式 box-shadow 应优先, offsetX=%v", s2.shadow.offsetX)
+	}
+}
+
+// TestRNShadowPropsPaint：端到端验证拆分阴影进入绘制（shadow DrawOp）。
+func TestRNShadowPropsPaint(t *testing.T) {
+	tpl := gxscene.Template{Ops: []gxscene.Op{
+		{Code: gxscene.OpElem, Arg: "div"},
+		{Code: gxscene.OpAttr, Key: "width", Arg: "100"},
+		{Code: gxscene.OpAttr, Key: "height", Arg: "40"},
+		{Code: gxscene.OpAttr, Key: "bg", Arg: "#ffffff"},
+		{Code: gxscene.OpAttr, Key: "shadow-color", Arg: "gray"},
+		{Code: gxscene.OpAttr, Key: "shadow-offset-x", Arg: "1.5"},
+		{Code: gxscene.OpAttr, Key: "shadow-offset-y", Arg: "1"},
+		{Code: gxscene.OpAttr, Key: "shadow-opacity", Arg: "0.5"},
+		{Code: gxscene.OpClose},
+	}}
+	w := NewWindow()
+	app, err := gxapp.OpenWith(gxTestConfig(200, 100), w)
+	if err != nil {
+		t.Fatalf("OpenWith: %v", err)
+	}
+	defer app.Close()
+	if err := app.Render(func() any { return gxscene.Render(tpl) }); err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	found := false
+	for _, op := range w.DrawLog() {
+		if op.Kind == "shadow" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("DrawLog 应含 shadow 指令（拆分阴影合成）, log=%v", w.DrawLog())
+	}
+}

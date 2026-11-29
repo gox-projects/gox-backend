@@ -32,6 +32,9 @@ type memElem struct {
 	// animation / animation-keyframes 顺序不定，缓存后统一重算 CSS animation。
 	animValue  string
 	animFrames string
+	// RN 拆分阴影：五个属性到达顺序不定，缓存后统一合成 box-shadow。
+	shColor, shOX, shOY, shOpacity, shRadius string
+	explicitShadow                          bool // 显式 box-shadow 优先
 	parent   ElemID
 	children []ElemID
 	listeners map[string]func(FiredEvent)
@@ -177,7 +180,32 @@ func (d *memDriver) SetAttr(e ElemID, key, value string) {
 		}
 		return
 	}
+	// RN 拆分阴影：缓存后统一合成 box-shadow（与 js 驱动 / animation 同构）。
+	if isRNShadowKey(key) && !el.explicitShadow {
+		lk := strings.ToLower(strings.TrimSpace(key))
+		switch lk {
+		case "shadow-color":
+			el.shColor = value
+		case "shadow-offset-x":
+			el.shOX = value
+		case "shadow-offset-y":
+			el.shOY = value
+		case "shadow-opacity":
+			el.shOpacity = value
+		case "shadow-radius":
+			el.shRadius = value
+		}
+		if css := rnShadowCSS(el.shColor, el.shOX, el.shOY, el.shOpacity, el.shRadius); css != "" {
+			el.styles["box-shadow"] = css
+		} else {
+			delete(el.styles, "box-shadow")
+		}
+		return
+	}
 	if isStyleKey(key) {
+		if strings.EqualFold(key, "box-shadow") {
+			el.explicitShadow = value != ""
+		}
 		if value == "" {
 			delete(el.styles, key)
 		} else {

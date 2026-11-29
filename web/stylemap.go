@@ -512,6 +512,77 @@ func hexByte(s string) int {
 	return int(v)
 }
 
+// rnShadowKeys 是 RN 拆分阴影属性（GX kebab 形式）。Web 浏览器不认这些属性，
+// 需由驱动缓存后合成 box-shadow（与 Skia/Rust 的 rnShadowFromProps 同口径）。
+var rnShadowKeys = map[string]bool{
+	"shadow-color": true, "shadow-offset-x": true, "shadow-offset-y": true,
+	"shadow-opacity": true, "shadow-radius": true,
+}
+
+// isRNShadowKey 报告 key 是否为 RN 拆分阴影属性。
+func isRNShadowKey(key string) bool {
+	return rnShadowKeys[strings.ToLower(strings.TrimSpace(key))]
+}
+
+// rnShadowCSS 把 RN 拆分阴影的 5 个值（均可为空串=未设置）合成为 CSS box-shadow。
+// 语义对齐 React Native：shadowColor→颜色，shadowOpacity(0..1)→alpha，
+// shadow-offset-x/y→offset，shadowRadius→blur，spread=0。
+// 返回空串表示未声明阴影（无 offset 且无 radius）。结果经 expandBoxShadow 展开成
+// 与 Skia/Rust 一致的 24 层，保证三端观感相同。
+func rnShadowCSS(color, ox, oy, opacity, radius string) string {
+	ox = strings.TrimSpace(ox)
+	oy = strings.TrimSpace(oy)
+	radius = strings.TrimSpace(radius)
+	if ox == "" && oy == "" && radius == "" {
+		return ""
+	}
+	num := func(v string) float64 {
+		f, _ := strconv.ParseFloat(strings.TrimSuffix(strings.TrimSpace(v), "px"), 64)
+		return f
+	}
+	// RN shadowColor 支持命名色（gray/black/white...），Web parseShadowColor 只认
+	// #/rgb，先补一层常见命名色映射，与 Skia namedColors / Rust 同口径。
+	if named, ok := shadowNamedColor(strings.ToLower(strings.TrimSpace(color))); ok {
+		color = named
+	}
+	r, g, b, a := parseShadowColor(color) // 未设色时返回兜底黑
+	if op := strings.TrimSpace(opacity); op != "" {
+		if f, err := strconv.ParseFloat(op, 64); err == nil {
+			a = int(f * 255)
+			if a < 0 {
+				a = 0
+			} else if a > 255 {
+				a = 255
+			}
+		}
+	}
+	// 用 #rrggbbaa（无逗号）——parseShadowToken 遇逗号会当成"已多层"跳过展开。
+	token := fmt.Sprintf("%gpx %gpx %gpx 0px #%02x%02x%02x%02x",
+		num(ox), num(oy), num(radius), r, g, b, a)
+	return expandBoxShadow(token)
+}
+
+// shadowNamedColor 把常见 CSS/RN 命名色转成 #rrggbb（对齐 Skia namedColors）。
+func shadowNamedColor(s string) (string, bool) {
+	switch s {
+	case "black":
+		return "#000000", true
+	case "white":
+		return "#ffffff", true
+	case "gray", "grey":
+		return "#808080", true
+	case "red":
+		return "#ff0000", true
+	case "green":
+		return "#008000", true
+	case "blue":
+		return "#0000ff", true
+	case "transparent":
+		return "#00000000", true
+	}
+	return "", false
+}
+
 // cssValue 把样式值规整为 CSS 值：纯数字的长度属性补 px；盒模型简写属性支持
 // 1~4 值逐边补单位；box-shadow 展开为 24 层以对齐 Skia/Rust；颜色/关键字原样。
 func cssValue(key, v string) string {

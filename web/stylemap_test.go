@@ -4,6 +4,9 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	gxapp "github.com/robertpanvip/gox-core/runtime/app"
+	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
 )
 
 func TestSelectionVars(t *testing.T) {
@@ -395,5 +398,69 @@ func TestBackgroundImagePropertiesPassthrough(t *testing.T) {
 		if got := cssValue(tc.key, tc.value); got != tc.want {
 			t.Errorf("cssValue(%q,%q)=%q want %q", tc.key, tc.value, got, tc.want)
 		}
+	}
+}
+
+// TestRNShadowCSS：RN 拆分阴影合成 box-shadow（Web 浏览器不认拆分属性）。
+// 五值任意顺序到达都应合成同一结果；opacity 0.5 → alpha≈128；无 offset/radius → 空。
+func TestRNShadowCSS(t *testing.T) {
+	got := rnShadowCSS("gray", "1.5", "1", "0.5", "2")
+	if got == "" || !strings.Contains(got, "rgba(") {
+		t.Fatalf("应合成 box-shadow 多层 rgba, got %q", got)
+	}
+	// 24 层展开（与 Skia/Rust 一致）
+	if layers := strings.Count(got, "rgba("); layers != 24 {
+		t.Errorf("应展开 24 层, got %d: %q", layers, got)
+	}
+	// 命名色 gray → rgb(128,128,128)，opacity 0.5 → baseA=128（非默认 90）
+	if !strings.Contains(got, "rgba(128,128,128,") {
+		t.Errorf("shadowColor:gray + opacity:0.5 应得 rgba(128,128,128,..), got %q", got)
+	}
+	// 无任何 offset/radius → 无阴影
+	if got := rnShadowCSS("gray", "", "", "", ""); got != "" {
+		t.Errorf("无 offset/radius 应返回空, got %q", got)
+	}
+	// 仅 radius（RN 常见 shadowRadius 单独）也应合成
+	if got := rnShadowCSS("", "", "", "", "3"); got == "" {
+		t.Error("仅 shadow-radius 也应合成阴影")
+	}
+}
+
+// TestRNShadowSetAttr：mem 驱动逐属性到达（乱序）后合成 box-shadow 写入 styles。
+func TestRNShadowSetAttr(t *testing.T) {
+	d := newMemDriver()
+	w := NewWithDriver(d)
+	if err := w.Open(gxapp.DefaultConfig()); err != nil {
+		t.Fatal(err)
+	}
+	id := d.Create("div", gxscene.NodeID(1))
+	// 乱序到达：radius → color → opacity → offset-y → offset-x
+	d.SetAttr(id, "shadow-radius", "2")
+	d.SetAttr(id, "shadow-color", "gray")
+	d.SetAttr(id, "shadow-opacity", "0.5")
+	d.SetAttr(id, "shadow-offset-y", "1")
+	d.SetAttr(id, "shadow-offset-x", "1.5")
+	css, ok := d.elements[id].styles["box-shadow"]
+	if !ok || !strings.Contains(css, "rgba(") {
+		t.Errorf("合成 box-shadow 应写入 styles, got %q", css)
+	}
+}
+
+// TestRNShadowExplicitPriority：显式 box-shadow 到达后，拆分属性不应覆盖。
+func TestRNShadowExplicitPriority(t *testing.T) {
+	d := newMemDriver()
+	w := NewWithDriver(d)
+	if err := w.Open(gxapp.DefaultConfig()); err != nil {
+		t.Fatal(err)
+	}
+	id := d.Create("div", gxscene.NodeID(1))
+	d.SetAttr(id, "shadow-color", "gray")
+	d.SetAttr(id, "shadow-offset-x", "1.5")
+	d.SetAttr(id, "box-shadow", "0 2px 4px 0 rgba(0,0,0,0.3)")
+	before := d.elements[id].styles["box-shadow"]
+	d.SetAttr(id, "shadow-offset-y", "9") // 显式 box-shadow 之后的拆分应被忽略
+	after := d.elements[id].styles["box-shadow"]
+	if before != after {
+		t.Errorf("显式 box-shadow 应优先, before=%q after=%q", before, after)
 	}
 }

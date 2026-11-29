@@ -130,7 +130,12 @@ const (
 	propTransition = "transition"
 
 	// 阴影
-	propBoxShadow = "box-shadow"
+	propBoxShadow      = "box-shadow"
+	propShadowColor    = "shadow-color"
+	propShadowOffsetX  = "shadow-offset-x"
+	propShadowOffsetY  = "shadow-offset-y"
+	propShadowOpacity  = "shadow-opacity"
+	propShadowRadius   = "shadow-radius"
 )
 
 // flexDirection 是 flex 主轴方向。零值 column 兼容原有纵向布局。
@@ -554,8 +559,18 @@ func parseStyle(props map[string]any) style {
 	if v, ok := propString(props[propTransform]); ok {
 		s.transform = parseTransform(v)
 	}
+	hasBoxShadow := false
 	if v, ok := propString(props[propBoxShadow]); ok && strings.TrimSpace(v) != "" && !strings.EqualFold(strings.TrimSpace(v), "none") {
 		if sh, ok := parseBoxShadow(v); ok {
+			s.shadow, s.hasShadow = sh, true
+			hasBoxShadow = true
+		}
+	}
+	// RN 拆分阴影（Shop-React-Native 卡片写法）：shadowColor + shadowOffset{x,y} +
+	// shadowOpacity + shadowRadius。GX 静态 prop 只传字符串，offset 扁平化为
+	// shadow-offset-x/y。无显式 box-shadow 时合成到 boxShadow，复用三端绘制管线。
+	if !hasBoxShadow {
+		if sh, ok := rnShadowFromProps(props); ok {
 			s.shadow, s.hasShadow = sh, true
 		}
 	}
@@ -813,6 +828,50 @@ func parseBoxShadow(s string) (boxShadow, bool) {
 		if c, ok := parseColor(colorStr); ok {
 			sh.color = c
 		}
+	}
+	return sh, true
+}
+
+// rnShadowFromProps 把 RN 拆分阴影属性合成 boxShadow。
+// 语义对齐 React Native View shadow props：
+//   shadowColor → 颜色（含 alpha 基线）；shadowOpacity(0..1) → alpha；
+//   shadowOffset{x,y} → offsetX/Y；shadowRadius → blur。
+// 至少需要 offset 或 radius 之一才视为声明了阴影（RN 中 shadowOpacity 单独不给
+// 一般不显示阴影）。spread 恒为 0（RN 无 spread 概念）。
+func rnShadowFromProps(props map[string]any) (boxShadow, bool) {
+	ox, hasX := propNum(props[propShadowOffsetX])
+	oy, hasY := propNum(props[propShadowOffsetY])
+	radius, hasRadius := propNum(props[propShadowRadius])
+	opacity, hasOpacity := propNum(props[propShadowOpacity])
+	if !hasX && !hasY && !hasRadius {
+		return boxShadow{}, false
+	}
+	sh := boxShadow{}
+	if hasX {
+		sh.offsetX = float32(ox)
+	}
+	if hasY {
+		sh.offsetY = float32(oy)
+	}
+	if hasRadius {
+		sh.blur = float32(radius)
+	}
+	// 默认色：RN 默认 black；alpha 默认 1（有 shadowOpacity 时用它）。
+	sh.color = argb(255, 0, 0, 0)
+	if v, ok := propString(props[propShadowColor]); ok {
+		if c, ok := parseColor(v); ok {
+			sh.color = c
+		}
+	}
+	if hasOpacity {
+		a := int(opacity * 255)
+		if a < 0 {
+			a = 0
+		} else if a > 255 {
+			a = 255
+		}
+		// 保留原色 RGB，仅替换 alpha（对齐 RN shadowOpacity 与色分离语义）。
+		sh.color = argb(uint32(a), (sh.color>>16)&0xff, (sh.color>>8)&0xff, sh.color&0xff)
 	}
 	return sh, true
 }

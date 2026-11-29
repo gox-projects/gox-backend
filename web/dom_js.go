@@ -49,6 +49,9 @@ type jsElem struct {
 	// 统一重算 CSS animation，保证自定义关键帧与简写串正确组合。
 	animValue  string
 	animFrames string
+	// RN 拆分阴影：五个属性到达顺序不定，缓存后统一合成 box-shadow。
+	shColor, shOX, shOY, shOpacity, shRadius string
+	explicitShadow                          bool // 显式 box-shadow 优先，屏蔽拆分合成
 }
 
 func newJSDriver(root js.Value) *jsDriver {
@@ -353,7 +356,34 @@ func (d *jsDriver) SetAttr(e ElemID, key, value string) {
 		}
 		return
 	}
+	// RN 拆分阴影：五属性到达顺序不定，缓存后统一合成 box-shadow（对齐 animation 模式）。
+	// 与 Skia/Rust 同口径，无显式 box-shadow 时由拆分属性生成阴影。
+	if isRNShadowKey(key) && !el.explicitShadow {
+		lk := strings.ToLower(strings.TrimSpace(key))
+		switch lk {
+		case "shadow-color":
+			el.shColor = value
+		case "shadow-offset-x":
+			el.shOX = value
+		case "shadow-offset-y":
+			el.shOY = value
+		case "shadow-opacity":
+			el.shOpacity = value
+		case "shadow-radius":
+			el.shRadius = value
+		}
+		style := el.v.Get("style")
+		if css := rnShadowCSS(el.shColor, el.shOX, el.shOY, el.shOpacity, el.shRadius); css != "" {
+			style.Call("setProperty", "box-shadow", css)
+		} else {
+			style.Call("removeProperty", "box-shadow")
+		}
+		return
+	}
 	if isStyleKey(key) && !strings.HasPrefix(key, "&:") && !strings.HasPrefix(key, "$:") {
+		if strings.EqualFold(key, "box-shadow") {
+			el.explicitShadow = value != ""
+		}
 		style := el.v.Get("style")
 		if value == "" {
 			style.Call("removeProperty", cssName(key))

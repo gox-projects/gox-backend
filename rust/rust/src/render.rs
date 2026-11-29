@@ -1828,6 +1828,35 @@ mod parity_tests {
         assert!(e[0].1 == 0.0 && e[1].1 == 0.0 && e[3].1 == 0.0, "只应有底边, edges={:?}", e);
         assert_eq!(e[2].0, (204, 204, 204, 255), "底边色应为 #ccc, got {:?}", e[2].0);
     }
+
+    #[test]
+    fn rn_shadow_props() {
+        // RN 拆分阴影 shadowColor/Offset/Opacity/Radius（Shop-React-Native 卡片写法）→ 合成 BoxShadow。
+        // 修复前 GX 只认 box-shadow，拆分属性被忽略，shadow=None（无阴影）。
+        let root = div(
+            "card",
+            &[
+                ("width", "100"), ("height", "40"), ("bg", "#ffffff"),
+                ("shadow-color", "gray"), ("shadow-offset-x", "1.5"), ("shadow-offset-y", "1"),
+                ("shadow-opacity", "0.5"), ("shadow-radius", "2"),
+            ],
+            vec![],
+        );
+        let dl =
+            DisplayList::from_scene(&root, 300.0, 100.0, &mut crate::layout::LayoutCache::new());
+        let sh = dl.shapes.iter().find_map(|s| s.shadow.as_ref());
+        let sh = sh.expect("拆分阴影应合成 shadow, shapes={:?}");
+        assert!((sh.offset_x - 1.5).abs() < 0.01, "offset_x 应为 1.5, got {}", sh.offset_x);
+        assert!((sh.offset_y - 1.0).abs() < 0.01, "offset_y 应为 1, got {}", sh.offset_y);
+        assert!((sh.blur - 2.0).abs() < 0.01, "blur 应等于 shadow-radius=2, got {}", sh.blur);
+        // gray = (128,128,128)，opacity 0.5 → alpha≈128
+        assert!(sh.color.3 >= 120 && sh.color.3 <= 135, "alpha 应≈128, got {}", sh.color.3);
+        // 显式 box-shadow 优先，不被拆分覆盖
+        let root2 = div("card", &[("box-shadow", "0 2px 4px 0 rgba(0,0,0,0.3)"), ("shadow-offset-x", "5")], vec![]);
+        let dl2 = DisplayList::from_scene(&root2, 300.0, 100.0, &mut crate::layout::LayoutCache::new());
+        let sh2 = dl2.shapes.iter().find_map(|s| s.shadow.as_ref()).unwrap();
+        assert!(sh2.offset_x == 0.0, "显式 box-shadow 应优先, offset_x={}", sh2.offset_x);
+    }
 }
 
 // ---------------------------------------------------------------------------

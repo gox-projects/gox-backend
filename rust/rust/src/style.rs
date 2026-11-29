@@ -544,9 +544,19 @@ pub fn parse_style(n: &SceneNode) -> Style {
     if let Some(v) = prop(n, "transform") {
         s.transform = parse_transform(v);
     }
+    let mut has_box_shadow = false;
     if let Some(v) = prop(n, "box-shadow") {
         if !v.trim().is_empty() && !v.trim().eq_ignore_ascii_case("none") {
             s.shadow = parse_box_shadow(v);
+            has_box_shadow = s.shadow.is_some();
+        }
+    }
+    // RN 拆分阴影（shadowColor/shadowOffset{x,y}/shadowOpacity/shadowRadius）：
+    // GX 静态 prop 只传字符串，offset 扁平化为 shadow-offset-x/y。无显式 box-shadow
+    // 时合成到 BoxShadow，复用现有绘制管线（与 Skia rnShadowFromProps 同口径）。
+    if !has_box_shadow {
+        if let Some(sh) = rn_shadow_from_node(n) {
+            s.shadow = Some(sh);
         }
     }
     if let Some(v) = prop(n, "transition") {
@@ -601,6 +611,33 @@ pub fn parse_transform(s: &str) -> Transform {
 }
 
 /// 解析 "offsetX offsetY blur spread color"；spread/color 可省略。
+/// 把 RN 拆分阴影属性合成 BoxShadow（对齐 React Native View shadow props）：
+/// shadowColor → 颜色，shadowOpacity(0..1) → alpha，shadow-offset-x/y → offset，
+/// shadowRadius → blur，spread 恒 0（RN 无 spread 概念）。
+/// 至少声明 offset 或 radius 之一才生效。
+fn rn_shadow_from_node(n: &crate::scene::SceneNode) -> Option<BoxShadow> {
+    let ox = prop(n, "shadow-offset-x").and_then(num);
+    let oy = prop(n, "shadow-offset-y").and_then(num);
+    let radius = prop(n, "shadow-radius").and_then(num);
+    let opacity = prop(n, "shadow-opacity").and_then(num);
+    if ox.is_none() && oy.is_none() && radius.is_none() {
+        return None;
+    }
+    let mut color = prop(n, "shadow-color")
+        .and_then(parse_color_rgba)
+        .unwrap_or((0, 0, 0, 255)); // RN 默认黑色
+    if let Some(op) = opacity {
+        color.3 = (op.clamp(0.0, 1.0) * 255.0) as u8;
+    }
+    Some(BoxShadow {
+        offset_x: ox.unwrap_or(0.0),
+        offset_y: oy.unwrap_or(0.0),
+        blur: radius.unwrap_or(0.0),
+        spread: 0.0,
+        color,
+    })
+}
+
 pub fn parse_box_shadow(s: &str) -> Option<BoxShadow> {
     let fields: Vec<&str> = s.split_whitespace().collect();
     if fields.len() < 2 {
