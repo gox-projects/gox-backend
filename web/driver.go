@@ -41,6 +41,9 @@ type Driver interface {
 	// Listen 为元素注册事件监听。event 是规范化事件名（click/input/...，无 on 前缀）。
 	// 回调 fired 由浏览器/测试触发，携带合成事件字段；后端据此构造 SyntheticEvent 回投。
 	Listen(e ElemID, event string, cb func(fired FiredEvent))
+	// ListenGlobal 注册 window 级全局事件（resize / scroll）。js 驱动用
+	// window.addEventListener；mem 驱动记录回调供测试手动触发。
+	ListenGlobal(name string, cb func(fired FiredEvent))
 	// Focus 让元素获得焦点。
 	Focus(e ElemID)
 	// Rect 读取元素最近一次布局矩形，ok=false 表示无布局（未挂载/隐藏）。
@@ -56,14 +59,18 @@ type Driver interface {
 // FiredEvent 是浏览器事件回投到 Go 的统一载荷。字段与 gxscene.SyntheticEvent 对齐，
 // 驱动只负责把平台原生事件映射进来，后端核心据此构造合成事件。
 type FiredEvent struct {
-	Name   string // 规范化事件名（click/input/keydown/...）
-	NodeID gxscene.NodeID
-	X, Y   float64
-	Button int
-	Key    string
-	Mods   uint8 // gxscene.Modifier 位掩码
-	Value  string // input/textarea 的当前值
-	Raw    any   // 平台原生对象，原样放进 SyntheticEvent.Raw
+	Name       string // 规范化事件名（click/input/keydown/...）
+	NodeID     gxscene.NodeID
+	X, Y       float64
+	Button     int
+	Key        string
+	Mods       uint8 // gxscene.Modifier 位掩码
+	Value      string // input/textarea 的当前值
+	ScrollTop  float64 // scroll 事件：元素/文档滚动偏移
+	ScrollLeft float64
+	Width      float64 // resize 事件：新视口尺寸
+	Height     float64
+	Raw        any // 平台原生对象，原样放进 SyntheticEvent.Raw
 }
 
 var (

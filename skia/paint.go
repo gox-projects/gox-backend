@@ -456,6 +456,11 @@ func (p *painter) paintElement(n *gxscene.Node, box layoutBox) {
 			}
 			paint.Delete()
 		}
+		// 背景图：background-image:url(...) 画在纯色背景之上、渐变之下。
+		// size/position/repeat 由 parseBackgroundImage 解析（与 Rust/Web 同口径）。
+		if s.bgImage.src != "" {
+			paintBackgroundImage(p, box, s.bgImage, s.radius, s.opacity)
+		}
 		// 通用 CSS 渐变背景：所有 div 的 bg=linear-gradient(...) 都在此绘制。
 		// 带 gradient-text 标记的节点（编辑器代码行）例外——它们的渐变映射到文字，
 		// 不在背景绘制，交由下方着色逻辑处理。

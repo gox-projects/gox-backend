@@ -17,6 +17,7 @@ type memDriver struct {
 	elements map[ElemID]*memElem
 	root    ElemID
 	events  []memFired // 已触发事件记录（观测面）
+	globalListeners map[string]func(FiredEvent) // window 级事件回调（测试触发）
 }
 
 type memElem struct {
@@ -46,7 +47,7 @@ type memFired struct {
 }
 
 func newMemDriver() *memDriver {
-	d := &memDriver{elements: map[ElemID]*memElem{}}
+	d := &memDriver{elements: map[ElemID]*memElem{}, globalListeners: map[string]func(FiredEvent){}}
 	d.root = d.Create("#root", 0)
 	return d
 }
@@ -216,6 +217,26 @@ func (d *memDriver) Listen(e ElemID, event string, cb func(FiredEvent)) {
 	defer d.mu.Unlock()
 	if el := d.elements[e]; el != nil {
 		el.listeners[event] = cb
+	}
+}
+
+// ListenGlobal 记录 window 级事件回调（测试用）。
+func (d *memDriver) ListenGlobal(name string, cb func(FiredEvent)) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.globalListeners == nil {
+		d.globalListeners = map[string]func(FiredEvent){}
+	}
+	d.globalListeners[name] = cb
+}
+
+// FireGlobal 触发一个 window 级事件（测试辅助）。
+func (d *memDriver) FireGlobal(name string, ev FiredEvent) {
+	d.mu.Lock()
+	cb := d.globalListeners[name]
+	d.mu.Unlock()
+	if cb != nil {
+		cb(ev)
 	}
 }
 

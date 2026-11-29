@@ -478,6 +478,13 @@ pub(crate) struct ShapeDraw {
     pub(crate) clip: ClipRect,
     /// img 原语：解码后的图片 + object-fit；None 表示普通矩形。
     pub(crate) img: Option<(std::sync::Arc<tiny_skia::Pixmap>, ObjectFit)>,
+    /// CSS 背景图：解码后的 pixmap + size/position/repeat 参数；None 表示无背景图。
+    pub(crate) bg_image: Option<(
+        std::sync::Arc<tiny_skia::Pixmap>,
+        crate::background::BgSize,
+        crate::background::BgPosition,
+        crate::background::BgRepeat,
+    )>,
     /// canvas 原语：命令式绘制指令；None 表示普通节点。
     pub(crate) canvas: Option<std::sync::Arc<Vec<crate::canvas::CanvasOp>>>,
     /// opacity（含声明式动画采样后的值）用于背景 alpha，1.0 为不透明。
@@ -1646,6 +1653,20 @@ impl DisplayList {
                     } else {
                         None
                     };
+                    // CSS 背景图：background-image 的 src 解码按 src 缓存（image.rs），
+                    // 与 <img> 共用解码器；size/position/repeat 已在 st.bg_image 解析。
+                    let bg_image = if st.bg_image.src.is_empty() {
+                        None
+                    } else {
+                        crate::image::load(&st.bg_image.src).map(|pix| {
+                            (
+                                std::sync::Arc::new(pix),
+                                st.bg_image.size,
+                                st.bg_image.pos,
+                                st.bg_image.repeat,
+                            )
+                        })
+                    };
                     // canvas 原语：解析 Props["canvas-ops"]（runtime/canvas 协议）。
                     let canvas = if node.kind.eq_ignore_ascii_case("canvas") {
                         let ops = crate::canvas::decode(p("canvas-ops").unwrap_or(""));
@@ -1678,6 +1699,7 @@ impl DisplayList {
                         shadow: st.shadow.clone(),
                         clip: my_clip,
                         img,
+                        bg_image,
                         canvas,
                         alpha: st.opacity * bg_alpha,
                         video: video_frame,
@@ -2907,5 +2929,57 @@ mod sticky_tests {
             "sticky 应随父块离开视口 y≈-20, got {}",
             shapes[0].y
         );
+    }
+}
+
+#[cfg(test)]
+mod background_tests {
+    use super::*;
+    use crate::binprotocol::NodeType;
+
+    const RED_PNG: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEUlEQVR4nGP4z8DwH4QZYAwAR8oH+WdZbrcAAAAASUVORK5CYII=";
+
+    fn bg_scene() -> crate::scene::SceneNode {
+        crate::scene::SceneNode {
+            typ: NodeType::Div,
+            kind: "div".into(),
+            id: "bg".into(),
+            nid: 4001,
+            text: String::new(),
+            props: [
+                ("width".to_string(), "200".to_string()),
+                ("height".to_string(), "100".to_string()),
+                ("background-image".to_string(), format!("url({})", RED_PNG)),
+                ("background-size".to_string(), "cover".to_string()),
+                ("background-position".to_string(), "center".to_string()),
+                ("background-repeat".to_string(), "no-repeat".to_string()),
+            ].into_iter().collect(),
+            events: vec![],
+            children: vec![],
+        }
+    }
+
+    #[test]
+    fn from_scene_decodes_background_image() {
+        let dl = DisplayList::from_scene(
+            &bg_scene(), 800.0, 600.0, &mut crate::layout::LayoutCache::new(),
+        );
+        assert_eq!(dl.shapes.len(), 1, "应生成一个 shape");
+        let bg = &dl.shapes[0].bg_image;
+        assert!(bg.is_some(), "应解码出背景图");
+        let (_, sz, pos, rep) = bg.as_ref().unwrap();
+        assert_eq!(*sz, crate::background::BgSize { kind: crate::background::BgSizeKind::Cover, w: 0.0, h: 0.0 });
+        assert_eq!(pos.x.v, 0.5, "center → 50%");
+        assert_eq!(*rep, crate::background::BgRepeat::None);
+    }
+
+    #[test]
+    fn from_scene_bad_src_has_no_background() {
+        let mut scene = bg_scene();
+        scene.props.insert("background-image".into(), "data:image/png;base64,bm90LWFuLWltYWdl".into());
+        let dl = DisplayList::from_scene(
+            &scene, 800.0, 600.0, &mut crate::layout::LayoutCache::new(),
+        );
+        assert!(dl.shapes[0].bg_image.is_none(), "坏 src 不应有背景图");
     }
 }

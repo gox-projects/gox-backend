@@ -13,6 +13,7 @@ package rustbackend
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 	"unsafe"
@@ -175,6 +176,8 @@ func (w *Window) consumeEvents() {
 			fn(InputEvent{
 				Kind: ev.Kind, NodeID: ev.NodeID, Event: ev.Event,
 				Text: ev.Text, X: ev.X, Y: ev.Y, Mods: ev.Mods,
+				Value: ev.Value, ScrollTop: ev.ScrollTop, ScrollLeft: ev.ScrollLeft,
+				Width: ev.Width, Height: ev.Height,
 			})
 		}
 	}
@@ -520,13 +523,47 @@ func (w *Window) Focus(id gxscene.NodeID) {
 
 // InputEvent 是导出给业务的事件类型。
 type InputEvent struct {
-	Kind   string // "click" / "pointer_down" / "pointer_up" / "pointer_move" / "wheel" / "key" / "ime_preedit" / "ime_commit" / "focus" / "backspace" / "ime_enabled"
-	NodeID string
-	Event  string  // click: 事件名；pointer: "left"；key: "down"/"repeat"
-	Text   string  // ime 文本 / key: 键名（"Left"/"Home"/"a"…）
-	X      float32 // 点击/指针坐标；wheel: 行增量
-	Y      float32
-	Mods   string // 修饰键（key/pointer）：空串或 "ctrl+shift+alt+super" 的子串
+	Kind       string // "click" / "pointer_down" / "pointer_up" / "pointer_move" / "wheel" / "key" / "ime_preedit" / "ime_commit" / "focus" / "backspace" / "ime_enabled" / "scroll" / "submit" / "input" / "resize"
+	NodeID     string
+	Event      string  // click: 事件名；pointer: "left"；key: "down"/"repeat"
+	Text       string  // ime 文本 / key: 键名（"Left"/"Home"/"a"…）
+	X          float32 // 点击/指针坐标；wheel: 行增量
+	Y          float32
+	Mods       string  // 修饰键（key/pointer）：空串或 "ctrl+shift+alt+super" 的子串
+	Value      string  // onInput/onChange 控件值
+	ScrollTop  float32 // onScroll 垂直偏移
+	ScrollLeft float32 // onScroll 水平偏移
+	Width      float32 // onResize 视口宽
+	Height     float32 // onResize 视口高
+}
+
+// EventContext 把 Rust 回投的 InputEvent 转成统一合成事件上下文，供业务一行派发到
+// 场景树（node.DispatchBubble(ev.Event, ctx)）。字段按 gxscene.EventField* 约定填入，
+// 与 Skia/Web 端口径一致，业务 handler 只读 SyntheticEvent 即可跨后端复用。
+func (ev InputEvent) EventContext(target *gxscene.Node) gxscene.EventContext {
+	native := ev.Event
+	if native == "" {
+		// 兜底：click → onClick（首字母大写，NormalizeEventName 才会去 on 前缀）。
+		k := ev.Kind
+		if k == "" {
+			k = "click"
+		}
+		native = "on" + strings.ToUpper(k[:1]) + k[1:]
+	}
+	se := gxscene.NewSyntheticEvent(native, target, ev)
+	se.X, se.Y = float64(ev.X), float64(ev.Y)
+	if ev.Value != "" {
+		se.SetData(gxscene.EventFieldValue, ev.Value)
+	}
+	if ev.Kind == "scroll" || ev.Kind == "wheel" {
+		se.SetData(gxscene.EventFieldScrollTop, float64(ev.ScrollTop))
+		se.SetData(gxscene.EventFieldScrollLeft, float64(ev.ScrollLeft))
+	}
+	if ev.Kind == "resize" {
+		se.SetData(gxscene.EventFieldWidth, float64(ev.Width))
+		se.SetData(gxscene.EventFieldHeight, float64(ev.Height))
+	}
+	return gxscene.EventContext{Raw: ev, Synthetic: se}
 }
 
 // FrameClock 返回统一帧时钟（BACKEND_ARCHITECTURE_V2 阶段 1）：惰性创建。

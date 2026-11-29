@@ -504,6 +504,51 @@ impl Renderer {
                     f.gradient([rx, ry, rw, rh], clip, s.radius, grad);
                 }
             }
+            // CSS 背景图：background-image + size/position/repeat。画在纯色/渐变
+            // 背景之上、img 原语之下。纹理按源指针跨帧常驻，与 img 共用上传通道。
+            if let Some((pix, sz, pos, repeat)) = &s.bg_image {
+                let iw = pix.width() as f32;
+                let ih = pix.height() as f32;
+                let (tw, th) = crate::background::tile_size(*sz, rw, rh, iw, ih);
+                if tw > 0.0 && th > 0.0 {
+                    let ox = crate::background::origin(pos.x, rw, tw);
+                    let oy = crate::background::origin(pos.y, rh, th);
+                    let (x0, x1, y0, y1) = match repeat {
+                        crate::background::BgRepeat::None => (0, 0, 0, 0),
+                        crate::background::BgRepeat::X => {
+                            let (a, b) = crate::background::tile_range(ox, tw, rw);
+                            (a, b, 0, 0)
+                        }
+                        crate::background::BgRepeat::Y => {
+                            let (a, b) = crate::background::tile_range(oy, th, rh);
+                            (0, 0, a, b)
+                        }
+                        crate::background::BgRepeat::Tile => {
+                            let (a, b) = crate::background::tile_range(ox, tw, rw);
+                            let (c, d) = crate::background::tile_range(oy, th, rh);
+                            (a, b, c, d)
+                        }
+                    };
+                    let logical = std::sync::Arc::as_ptr(pix) as u64;
+                    let id = self.ensure_tex(
+                        &mut f, logical, logical, pix.width(), pix.height(), true,
+                        std::sync::Arc::new(pix.data().to_vec()), true,
+                    );
+                    let uv = [0.0, 0.0, iw, ih];
+                    let a = (s.alpha.clamp(0.0, 1.0) * 255.0) as f32;
+                    for xi in x0..=x1 {
+                        for yi in y0..=y1 {
+                            let dst = [
+                                rx + ox + xi as f32 * tw,
+                                ry + oy + yi as f32 * th,
+                                tw,
+                                th,
+                            ];
+                            f.tex(dst, clip, id, uv, s.radius, a);
+                        }
+                    }
+                }
+            }
             // img 原语：解码按 src 缓存（image.rs），纹理按源指针跨帧常驻，
             // 只上传一次（旧管线每帧全屏上传，此处为净收益）。
             if let Some((pix, fit)) = &s.img {
@@ -951,6 +996,7 @@ impl Renderer {
                 x,
                 y,
                 mods: String::new(),
+                ..Default::default()
             })
     }
 
@@ -1181,6 +1227,7 @@ impl Renderer {
                 x,
                 y,
                 mods: String::new(),
+                ..Default::default()
             })
     }
 
@@ -2091,6 +2138,7 @@ fn region_rects(
         let painted = sh.bg_present
             || sh.bg_gradient.is_some()
             || sh.img.is_some()
+            || sh.bg_image.is_some()
             || sh.canvas.is_some()
             || sh.video.is_some()
             || sh.border.is_some();
@@ -2123,6 +2171,7 @@ mod region_tests {
             shadow: None,
             clip: ClipRect::default(),
             img: None,
+            bg_image: None,
             canvas: None,
             alpha: 1.0,
             video: None,
@@ -2139,6 +2188,7 @@ mod region_tests {
             shadow: None,
             clip: ClipRect::default(),
             img: None,
+            bg_image: None,
             canvas: None,
             alpha: 1.0,
             video: None,
@@ -2155,6 +2205,7 @@ mod region_tests {
             shadow: None,
             clip: ClipRect::default(),
             img: None,
+            bg_image: None,
             canvas: None,
             alpha: 0.0,
             video: None,

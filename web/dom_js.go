@@ -422,6 +422,41 @@ func (d *jsDriver) Listen(e ElemID, event string, cb func(FiredEvent)) {
 	el.v.Call("addEventListener", event, fn)
 }
 
+// ListenGlobal 在 window 上注册全局事件（resize / scroll）。回调统一走
+// mapFiredEvent，补齐 width/height/scrollTop/scrollLeft 字段后交给后端回投。
+func (d *jsDriver) ListenGlobal(name string, cb func(FiredEvent)) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	fn := js.FuncOf(func(this js.Value, args []js.Value) any {
+		ev := FiredEvent{Name: name, NodeID: 0}
+		// resize：从 window 读视口尺寸；scroll：从 documentElement 读偏移。
+		if name == "resize" {
+			if t := d.win.Get("innerWidth"); t.Truthy() {
+				ev.Width = t.Float()
+			}
+			if t := d.win.Get("innerHeight"); t.Truthy() {
+				ev.Height = t.Float()
+			}
+		} else if name == "scroll" {
+			if de := d.doc.Get("documentElement"); de.Truthy() {
+				if t := de.Get("scrollTop"); t.Truthy() {
+					ev.ScrollTop = t.Float()
+				}
+				if t := de.Get("scrollLeft"); t.Truthy() {
+					ev.ScrollLeft = t.Float()
+				}
+			}
+		}
+		if len(args) > 0 && args[0].Truthy() {
+			ev.Raw = args[0]
+		}
+		cb(ev)
+		return nil
+	})
+	d.funcs = append(d.funcs, fn)
+	d.win.Call("addEventListener", name, fn)
+}
+
 func (d *jsDriver) Focus(e ElemID) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -558,6 +593,20 @@ func mapFiredEvent(name string, id gxscene.NodeID, args []js.Value, doc js.Value
 		if target.Truthy() {
 			if t := target.Get("value"); t.Truthy() {
 				ev.Value = t.String()
+			}
+			// scroll：从滚动目标（元素或 document）读偏移。
+			if t := target.Get("scrollTop"); t.Truthy() {
+				ev.ScrollTop = t.Float()
+			}
+			if t := target.Get("scrollLeft"); t.Truthy() {
+				ev.ScrollLeft = t.Float()
+			}
+			// resize：window 事件 target 为 window，读新视口尺寸。
+			if t := target.Get("innerWidth"); t.Truthy() {
+				ev.Width = t.Float()
+			}
+			if t := target.Get("innerHeight"); t.Truthy() {
+				ev.Height = t.Float()
 			}
 		}
 		ev.Raw = e

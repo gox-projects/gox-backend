@@ -92,6 +92,8 @@ pub struct Style {
     pub transform: Transform,
     pub shadow: Option<BoxShadow>,
     pub transition: Vec<TransitionItem>,
+    /// CSS 背景图链路（background-image/size/position/repeat）。
+    pub bg_image: crate::background::BackgroundImage,
     /// 绘制层级（z-index）：不影响 Taffy 布局，emit 时按值稳定排序绘制/命中顺序。
     pub z_index: i32,
 }
@@ -107,6 +109,7 @@ impl Default for Style {
             transform: Transform::default(),
             shadow: None,
             transition: vec![],
+            bg_image: crate::background::BackgroundImage::default(),
             z_index: 0,
         }
     }
@@ -536,6 +539,7 @@ pub fn parse_style(n: &SceneNode) -> Style {
     if let Some(v) = prop(n, "z-index").and_then(num) {
         s.z_index = v as i32;
     }
+    s.bg_image = crate::background::parse_background_image(&n.props);
     s
 }
 

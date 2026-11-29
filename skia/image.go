@@ -8,6 +8,7 @@ package skia
 import (
 	"image"
 	"image/draw"
+	"math"
 	"strconv"
 	"strings"
 	"sync"
@@ -167,4 +168,146 @@ func paintImage(p *painter, n *gxscene.Node, box layoutBox, src string, s style)
 		p.canvas.Restore()
 	}
 	*p.log = append(*p.log, DrawOp{Kind: "image", Name: n.Kind, X: box.X, Y: box.Y, W: box.W, H: box.H})
+}
+
+// bgTileSize 按 background-size 计算单个平铺单元在容器 (bw,bh) 内的绘制尺寸。
+// 返回 (tw,th)；某个维度为 0 表示该维度用图片的原始像素尺寸（auto）。
+func bgTileSize(sz bgSize, bw, bh, iw, ih float32) (float32, float32) {
+	if iw <= 0 || ih <= 0 {
+		return 0, 0
+	}
+	switch sz.kind {
+	case bgSizeCover:
+		scale := maxF(bw/iw, bh/ih)
+		return iw * scale, ih * scale
+	case bgSizeContain:
+		scale := minF(bw/iw, bh/ih)
+		return iw * scale, ih * scale
+	case bgSizeLength:
+		tw, th := sz.w, sz.h
+		if th <= 0 { // 单值：高度按原图比例（auto）
+			if tw > 0 {
+				th = tw * ih / iw
+			} else {
+				tw, th = iw, ih
+			}
+		}
+		if tw <= 0 {
+			tw = iw
+		}
+		return tw, th
+	case bgSizePercent:
+		tw, th := bw*sz.w, bh*sz.h
+		if sz.h <= 0 { // 单值百分比：高度按比例
+			if sz.w > 0 {
+				th = tw * ih / iw
+			} else {
+				tw, th = iw, ih
+			}
+		}
+		return tw, th
+	default: // auto
+		return iw, ih
+	}
+}
+
+// bgOrigin 按 background-position 计算首个平铺单元的左上角偏移。
+// 百分比定位语义：offset = (容器尺寸 - 单元尺寸) × 百分比；长度定位直接用值。
+func bgOrigin(pos bgPosValue, container, tile float32) float32 {
+	if pos.unit == bgPosPct {
+		return (container - tile) * pos.v
+	}
+	return pos.v
+}
+
+// paintBackgroundImage 画 CSS 背景图（background-image + size/position/repeat）。
+// 画在纯色背景之上、渐变与内容之下；圆角裁剪到 box；opacity 作用于整体 alpha。
+func paintBackgroundImage(p *painter, box layoutBox, bi backgroundImage, radius, opacity float32) {
+	if bi.src == "" {
+		return
+	}
+	img, ok := loadSkImage(bi.src)
+	if !ok {
+		return
+	}
+	iw, ih := float32(img.Width()), float32(img.Height())
+	if iw <= 0 || ih <= 0 {
+		return
+	}
+	bw := box.W
+	bh := maxF(box.H, 1)
+	tw, th := bgTileSize(bi.size, bw, bh, iw, ih)
+	if tw <= 0 || th <= 0 {
+		return
+	}
+	ox := bgOrigin(bi.pos.x, bw, tw)
+	oy := bgOrigin(bi.pos.y, bh, th)
+
+	// 圆角裁剪路径（与 paintImage 同口径）。
+	r := radiusClamp(radius, bw, bh)
+	needClip := r > 0
+
+	// 计算平铺的起止下标。no-repeat 只画一个；repeat-x 仅水平平铺；repeat-y 仅垂直。
+	xFrom, xTo := 0, 0
+	yFrom, yTo := 0, 0
+	switch bi.repeat {
+	case bgRepeatNone:
+		xFrom, xTo, yFrom, yTo = 0, 0, 0, 0
+	case bgRepeatX:
+		xFrom, xTo = tileRange(ox, tw, bw)
+		yFrom, yTo = 0, 0
+	case bgRepeatY:
+		xFrom, xTo = 0, 0
+		yFrom, yTo = tileRange(oy, th, bh)
+	default: // tile 双轴
+		xFrom, xTo = tileRange(ox, tw, bw)
+		yFrom, yTo = tileRange(oy, th, bh)
+	}
+
+	if needClip {
+		p.canvas.Save()
+		path := sk.NewPath()
+		path.AddRoundRect1(sk.RectMakeXYWH(box.X, box.Y, bw, bh), r, r, sk.PathDirectionCW)
+		p.canvas.ClipPath(path, sk.ClipOpIntersect, true)
+	}
+	paint := sk.NewPaint()
+	paint.SetAntiAlias(true)
+	alpha := opacity
+	if alpha <= 0 || alpha > 1 {
+		alpha = 1
+	}
+	paint.SetAlpha(uint32(alpha * 255))
+	srcRect := sk.RectMakeWH(iw, ih)
+	sampling := sk.NewSamplingOptions()
+	for xi := xFrom; xi <= xTo; xi++ {
+		for yi := yFrom; yi <= yTo; yi++ {
+			dx := box.X + ox + float32(xi)*tw
+			dy := box.Y + oy + float32(yi)*th
+			dst := sk.RectMakeXYWH(dx, dy, tw, th)
+			p.canvas.DrawImageRect(img, srcRect, dst, sampling, paint, sk.CanvasSrcRectConstraintStrict)
+		}
+	}
+	paint.Delete()
+	if needClip {
+		p.canvas.Restore()
+	}
+	*p.log = append(*p.log, DrawOp{Kind: "bg-image", Name: "div", X: box.X, Y: box.Y, W: bw, H: bh})
+}
+
+// tileRange 返回覆盖容器所需的平铺下标区间（含负值，保证左上角有图可裁）。
+func tileRange(origin, tile, container float32) (int, int) {
+	if tile <= 0 {
+		return 0, 0
+	}
+	from := int(math.Floor(float64(-origin / tile)))
+	to := int(math.Ceil(float64((container - origin) / tile)))
+	// 防呆：限制平铺数量，避免 1px 图在超大容器上爆量绘制。
+	const maxTiles = 512
+	if from < -maxTiles {
+		from = -maxTiles
+	}
+	if to > maxTiles {
+		to = maxTiles
+	}
+	return from, to
 }

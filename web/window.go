@@ -30,6 +30,9 @@ type Window struct {
 	elems map[ElemID]*mirrorNode
 	root  ElemID
 
+	// sceneRoot 保存最近一帧的场景树根，供全局事件（onResize/onScroll）遍历派发。
+	sceneRoot *gxscene.Node
+
 	// 帧诊断（E2E 用）：最近一次 Present 的增量长度 / 全量标志 / 应用条数。
 	lastChangesLen int
 	lastFullSync   bool
@@ -161,6 +164,10 @@ func (w *Window) Open(cfg gxapp.WindowConfig) error {
 		w.root = w.driver.Create("#root", gxscene.NoNode)
 		w.driver.Mount(w.root)
 	}
+	// 全局事件：window resize 与 document scroll 回投到场景树中注册了对应
+	// handler 的节点（onResize / onScroll），与 Skia/Rust 的全局派发语义一致。
+	w.driver.ListenGlobal("resize", func(f FiredEvent) { w.FireGlobalEvent("onResize", f) })
+	w.driver.ListenGlobal("scroll", func(f FiredEvent) { w.FireGlobalEvent("onScroll", f) })
 	return nil
 }
 
@@ -175,6 +182,7 @@ func (w *Window) Draw(root *gxscene.Node) error {
 	if w.closed {
 		return errClosed
 	}
+	w.sceneRoot = root
 	w.rebuildLocked(root)
 	w.frames++
 	w.version++
@@ -245,6 +253,7 @@ func (w *Window) Present(frame *gxapp.Frame) error {
 	if frame == nil {
 		return fmt.Errorf("gxweb: frame 为 nil")
 	}
+	w.sceneRoot = frame.Root
 	if frame.FullSync || len(w.nodes) == 0 {
 		w.rebuildLocked(frame.Root)
 		w.lastChangesLen = len(frame.Changes)
@@ -344,10 +353,15 @@ func (w *Window) FireEvent(ev FiredEvent) bool {
 	se.Key = ev.Key
 	se.Mods = gxscene.Modifier(ev.Mods)
 	if ev.Value != "" {
-		if se.Data == nil {
-			se.Data = map[string]any{}
-		}
-		se.Data["value"] = ev.Value
+		se.SetData(gxscene.EventFieldValue, ev.Value)
+	}
+	if ev.ScrollTop != 0 || ev.ScrollLeft != 0 {
+		se.SetData(gxscene.EventFieldScrollTop, ev.ScrollTop)
+		se.SetData(gxscene.EventFieldScrollLeft, ev.ScrollLeft)
+	}
+	if ev.Width != 0 || ev.Height != 0 {
+		se.SetData(gxscene.EventFieldWidth, ev.Width)
+		se.SetData(gxscene.EventFieldHeight, ev.Height)
 	}
 	ctx := gxscene.EventContext{Raw: ev.Raw, Synthetic: se}
 	// 命中节点由镜像反查：Node 本身不在镜像里存指针，而是从当前场景树拿。
@@ -358,6 +372,45 @@ func (w *Window) FireEvent(ev FiredEvent) bool {
 	se.Target = m.node
 	se.CurrentTarget = m.node
 	return m.node.DispatchBubble(native, ctx)
+}
+
+// FireGlobalEvent 把 window 级全局事件（onResize / onScroll）回投到场景树：
+// 深度优先遍历，对所有注册了 native handler 的节点构造统一合成事件并冒泡派发。
+// 返回收到事件的节点数。与 Skia Window.Resize 同口径。
+func (w *Window) FireGlobalEvent(native string, f FiredEvent) int {
+	w.mu.Lock()
+	root := w.sceneRoot
+	w.mu.Unlock()
+	count := 0
+	dispatchGlobal(root, native, f, &count)
+	return count
+}
+
+// dispatchGlobal 递归遍历，对注册 native handler 的节点派发（含 X/Y/scroll/size 字段）。
+func dispatchGlobal(n *gxscene.Node, native string, f FiredEvent, count *int) {
+	if n == nil {
+		return
+	}
+	if n.Handler(native) != nil {
+		se := gxscene.NewSyntheticEvent(native, n, f.Raw)
+		se.X, se.Y = f.X, f.Y
+		if f.Value != "" {
+			se.SetData(gxscene.EventFieldValue, f.Value)
+		}
+		if f.ScrollTop != 0 || f.ScrollLeft != 0 {
+			se.SetData(gxscene.EventFieldScrollTop, f.ScrollTop)
+			se.SetData(gxscene.EventFieldScrollLeft, f.ScrollLeft)
+		}
+		if f.Width != 0 || f.Height != 0 {
+			se.SetData(gxscene.EventFieldWidth, f.Width)
+			se.SetData(gxscene.EventFieldHeight, f.Height)
+		}
+		n.DispatchBubble(native, gxscene.EventContext{Raw: f.Raw, Synthetic: se})
+		*count += 1
+	}
+	for _, c := range n.Children {
+		dispatchGlobal(c, native, f, count)
+	}
 }
 
 // ---- 内部：镜像重建与增量补丁 ----

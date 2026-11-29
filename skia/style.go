@@ -49,6 +49,11 @@ const (
 	propColor        = "color"
 	propBg           = "bg"
 	propBgAlt        = "background"
+	// 背景图链路（CSS 语义，三端一致）
+	propBgImage    = "background-image"
+	propBgSize     = "background-size"
+	propBgPosition = "background-position"
+	propBgRepeat   = "background-repeat"
 	propWidth        = "width"
 	propHeight       = "height"
 	propFontSize     = "font-size"
@@ -227,6 +232,7 @@ type style struct {
 	hasColor bool
 	bg       uint32 // ARGB
 	hasBg    bool
+	bgImage  backgroundImage // CSS background-image / size / position / repeat
 	width    float32
 	height   float32
 	widthPct  float32 // 百分比宽度（0..100），NaN 表示未设置；非 NaN 时优先于 width
@@ -323,6 +329,8 @@ func parseStyle(props map[string]any) style {
 			}
 		}
 	}
+	// 背景图链路：解析 url()/data URI 与 size/position/repeat，缺失时用 CSS 默认。
+	s.bgImage = parseBackgroundImage(props)
 	// width/height：数值或 px 为绝对值；"33.3%" 为父容器百分比（RN 井字棋格子写法）。
 	if v, ok := propPercent(props[propWidth]); ok {
 		s.widthPct = float32(v)

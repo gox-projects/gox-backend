@@ -370,3 +370,30 @@ func TestContractOutOfOrderOffsetsCSS(t *testing.T) {
 		}
 	}
 }
+
+func TestBackgroundImagePropertiesPassthrough(t *testing.T) {
+	// 4 个背景图属性必须被识别为内联样式键，否则会走 setAttribute 失效。
+	for _, k := range []string{"background-image", "background-size", "background-position", "background-repeat"} {
+		if !isStyleKey(k) {
+			t.Errorf("%q 应被识别为样式键", k)
+		}
+	}
+	// 属性名本身就是合法 CSS 名，cssName 应原样返回。
+	if got := cssName("background-image"); got != "background-image" {
+		t.Errorf("cssName(background-image)=%q", got)
+	}
+	// 值原样透传：url()/cover/百分比/关键字都不应被加 px。
+	for _, tc := range []struct{ key, value, want string }{
+		{"background-image", "url(a.png)", "url(a.png)"},
+		{"background-image", "data:image/png;base64,AAA", "data:image/png;base64,AAA"},
+		{"background-size", "cover", "cover"},
+		{"background-size", "50% 25%", "50% 25%"},
+		{"background-position", "center", "center"},
+		{"background-position", "0% 0%", "0% 0%"},
+		{"background-repeat", "no-repeat", "no-repeat"},
+	} {
+		if got := cssValue(tc.key, tc.value); got != tc.want {
+			t.Errorf("cssValue(%q,%q)=%q want %q", tc.key, tc.value, got, tc.want)
+		}
+	}
+}

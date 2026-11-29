@@ -55,7 +55,7 @@ pub struct SceneFrame {
 }
 
 /// Rust → Go 的事件消息（JSON），经事件回调传回 Go 侧 DispatchBubble。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct InputEvent {
     /// "click" / "pointer_down" / "pointer_up" / "pointer_move" / "wheel" /
     /// "key" / "ime_preedit" / "ime_commit" / "focus" / "blur" / "backspace"
@@ -78,10 +78,101 @@ pub struct InputEvent {
     /// 独立字段而非布尔位：翻译层按 contains 判断，可读性与跨语言序列化都更稳。
     #[serde(default)]
     pub mods: String,
+    /// 控件当前值（IME commit / onInput / onChange）。
+    #[serde(default)]
+    pub value: String,
+    /// 滚动偏移（onScroll / wheel）。
+    #[serde(default)]
+    pub scroll_top: f32,
+    #[serde(default)]
+    pub scroll_left: f32,
+    /// 视口尺寸（onResize）。
+    #[serde(default)]
+    pub width: f32,
+    #[serde(default)]
+    pub height: f32,
 }
 
 impl InputEvent {
     pub fn to_json(&self) -> String {
         serde_json::to_string(self).unwrap_or_default()
+    }
+
+    /// 构造 onScroll 事件（wheel / 滚动容器回投），event 名固定 "onScroll"。
+    pub fn scroll(node_id: &str, scroll_top: f32, scroll_left: f32) -> Self {
+        Self {
+            kind: "scroll".into(),
+            node_id: node_id.to_string(),
+            event: "onScroll".into(),
+            scroll_top,
+            scroll_left,
+            ..Default::default()
+        }
+    }
+
+    /// 构造 onResize 全局事件（node_id 为空，承载新视口尺寸）。
+    pub fn resize(width: f32, height: f32) -> Self {
+        Self {
+            kind: "resize".into(),
+            event: "onResize".into(),
+            width,
+            height,
+            ..Default::default()
+        }
+    }
+
+    /// 构造 onSubmit 表单提交事件。
+    pub fn submit(node_id: &str) -> Self {
+        Self {
+            kind: "submit".into(),
+            node_id: node_id.to_string(),
+            event: "onSubmit".into(),
+            ..Default::default()
+        }
+    }
+
+    /// 构造控件值变化事件（native 为 "onInput" / "onChange"）。
+    pub fn input(node_id: &str, native: &str, value: &str) -> Self {
+        Self {
+            kind: "input".into(),
+            node_id: node_id.to_string(),
+            event: native.to_string(),
+            value: value.to_string(),
+            ..Default::default()
+        }
+    }
+
+    /// 构造点击事件（命中节点 + 命中的 JSX 事件名）。
+    pub fn click(node_id: &str, native: &str, x: f32, y: f32) -> Self {
+        Self {
+            kind: "click".into(),
+            node_id: node_id.to_string(),
+            event: native.to_string(),
+            x,
+            y,
+            ..Default::default()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn input_event_constructors() {
+        let s = InputEvent::scroll("vp", 42.0, 7.0);
+        assert_eq!((s.kind.as_str(), s.event.as_str(), s.scroll_top, s.scroll_left),
+                   ("scroll", "onScroll", 42.0, 7.0));
+        let r = InputEvent::resize(800.0, 600.0);
+        assert_eq!((r.kind.as_str(), r.event.as_str(), r.width, r.height),
+                   ("resize", "onResize", 800.0, 600.0));
+        let sub = InputEvent::submit("form");
+        assert_eq!((sub.kind.as_str(), sub.event.as_str()), ("submit", "onSubmit"));
+        let inp = InputEvent::input("field", "onInput", "hello");
+        assert_eq!((inp.event.as_str(), inp.value.as_str()), ("onInput", "hello"));
+        // 新字段序列化后带正确键名（Go wire 结构按此反序列化）。
+        let json = s.to_json();
+        assert!(json.contains("\"scroll_top\"") && json.contains("\"scroll_left\""), "{}", json);
     }
 }

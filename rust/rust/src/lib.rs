@@ -20,6 +20,7 @@
 //!     Exit 后清空渲染器槽；内存由 gx_window_destroy 释放，消除 use-after-free。
 //!   - 重绘改为事件驱动：新帧/尺寸/交互状态/动画/视频才请求重绘，静止时停止。
 
+mod background;
 mod binprotocol;
 mod canvas;
 mod image;
@@ -1037,6 +1038,7 @@ impl winit::application::ApplicationHandler<GxEvent> for WinitApp {
                         x: 0.0,
                         y: 0.0,
                         mods: String::new(),
+                        ..Default::default()
                     };
                     fire(&self.cb, &self.cb_ctx, &ev.to_json());
                 }
@@ -1050,6 +1052,7 @@ impl winit::application::ApplicationHandler<GxEvent> for WinitApp {
                         x: 0.0,
                         y: 0.0,
                         mods: String::new(),
+                        ..Default::default()
                     };
                     fire(&self.cb, &self.cb_ctx, &ev.to_json());
                 }
@@ -1072,6 +1075,7 @@ impl winit::application::ApplicationHandler<GxEvent> for WinitApp {
                         x: 0.0,
                         y: 0.0,
                         mods: String::new(),
+                        ..Default::default()
                     };
                     fire(&self.cb, &self.cb_ctx, &ev.to_json());
                 }
@@ -1218,6 +1222,7 @@ impl winit::application::ApplicationHandler<GxEvent> for WinitApp {
                         x: 0.0,
                         y: 0.0,
                         mods: String::new(),
+                        ..Default::default()
                     };
                     fire(&self.cb, &self.cb_ctx, &ev.to_json());
                 }
@@ -1230,6 +1235,7 @@ impl winit::application::ApplicationHandler<GxEvent> for WinitApp {
                         x: 0.0,
                         y: 0.0,
                         mods: String::new(),
+                        ..Default::default()
                     };
                     fire(&self.cb, &self.cb_ctx, &ev.to_json());
                 }
@@ -1272,6 +1278,7 @@ impl winit::application::ApplicationHandler<GxEvent> for WinitApp {
                             // 翻译层按 mods 过滤，不带会回放字符破坏选区语义
                             // （Ctrl+A 全选 → ime 'a' 插入覆盖选区 → Ctrl+C 复制空）。
                             mods: mods_str(self.modifiers),
+                            ..Default::default()
                         };
                         fire(&self.cb, &self.cb_ctx, &ev.to_json());
                     }
@@ -1301,6 +1308,7 @@ fn input_json(
         x,
         y,
         mods: mods.into(),
+        ..Default::default()
     };
     ev.to_json()
 }

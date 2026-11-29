@@ -15,7 +15,9 @@ import (
 // 额外兼容少量常用键；伪状态子表 "&:x" 也归此列）。纯字符串判断，两驱动共享。
 func isStyleKey(key string) bool {
 	switch strings.ToLower(key) {
-	case "color", "bg", "background", "width", "height", "font-size", "font-family", "weight",
+	case "color", "bg", "background", "background-image", "background-size",
+		"background-position", "background-repeat",
+		"width", "height", "font-size", "font-family", "weight",
 		"padding", "border-radius", "border", "border-width", "opacity",
 		"flex-direction", "flex-wrap", "justify-content", "align-items", "align-content",
 		"gap", "row-gap", "column-gap", "position", "top", "right", "bottom", "left",
