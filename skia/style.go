@@ -59,6 +59,13 @@ const (
 	propFontSize     = "font-size"
 	propFontFamily   = "font-family"
 	propPadding      = "padding"
+	// 逐边 padding 与 RN 水平/垂直简写（paddingHorizontal/paddingVertical → kebab）。
+	propPaddingTop        = "padding-top"
+	propPaddingRight      = "padding-right"
+	propPaddingBottom     = "padding-bottom"
+	propPaddingLeft       = "padding-left"
+	propPaddingHorizontal = "padding-horizontal"
+	propPaddingVertical   = "padding-vertical"
 	propWeight       = "weight"
 	propRadius       = "border-radius"
 	propBorder       = "border"
@@ -379,6 +386,28 @@ func parseStyle(props map[string]any) style {
 			}
 			s.padding = edges(sides)
 		}
+	}
+	// 逐边 padding 与 RN 水平/垂直简写：级联顺序与 CSS/margin 一致，
+	// 简写先解析，再由 horizontal/vertical 覆盖左右/上下，最后逐边最高优先级。
+	// 这些属性过去被三端静默忽略（Style struct 与三端解析器都没有），导致
+	// Shop-React-Native 等 RN app 的 paddingHorizontal 布局完全失效。
+	if v, ok := propNum(props[propPaddingHorizontal]); ok && v >= 0 {
+		s.padding[1], s.padding[3] = float32(v), float32(v) // right, left
+	}
+	if v, ok := propNum(props[propPaddingVertical]); ok && v >= 0 {
+		s.padding[0], s.padding[2] = float32(v), float32(v) // top, bottom
+	}
+	if v, ok := propNum(props[propPaddingTop]); ok && v >= 0 {
+		s.padding[0] = float32(v)
+	}
+	if v, ok := propNum(props[propPaddingRight]); ok && v >= 0 {
+		s.padding[1] = float32(v)
+	}
+	if v, ok := propNum(props[propPaddingBottom]); ok && v >= 0 {
+		s.padding[2] = float32(v)
+	}
+	if v, ok := propNum(props[propPaddingLeft]); ok && v >= 0 {
+		s.padding[3] = float32(v)
 	}
 	// flex 简写（CSS / React Native Yoga 标准写法）：
 	//   flex:<number>  == flex-grow:<n> flex-shrink:1 flex-basis:0

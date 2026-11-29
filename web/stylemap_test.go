@@ -447,6 +447,48 @@ func TestRNShadowSetAttr(t *testing.T) {
 }
 
 // TestRNShadowExplicitPriority：显式 box-shadow 到达后，拆分属性不应覆盖。
+// TestPaddingEdgeSidesStyleKeys：逐边 padding 与 RN 水平/垂直简写必须被识别为
+// 内联样式键。Shop-React-Native FoodInfo.js 用 paddingHorizontal/paddingVertical，
+// 拆成 kebab 后是 padding-horizontal/vertical；另有 padding-left/right/top/bottom
+// 逐边写法。缺白名单会让这些键被静默丢弃 → Web 端内边距为 0（三端不一致）。
+func TestPaddingEdgeSidesStyleKeys(t *testing.T) {
+	for _, k := range []string{
+		"padding-left", "padding-right", "padding-top", "padding-bottom",
+		"padding-horizontal", "padding-vertical",
+	} {
+		if !isStyleKey(k) {
+			t.Errorf("isStyleKey(%q) 应为 true（逐边/RN 简写 padding 必须透传）", k)
+		}
+	}
+}
+
+// TestRNPaddingShorthandSetAttr：RN padding-horizontal/vertical 经 mem 驱动
+// 展开成浏览器认识的逐边 CSS 键（padding-left/right、padding-top/bottom）。
+func TestRNPaddingShorthandSetAttr(t *testing.T) {
+	d := newMemDriver()
+	w := NewWithDriver(d)
+	if err := w.Open(gxapp.DefaultConfig()); err != nil {
+		t.Fatal(err)
+	}
+	id := d.Create("div", gxscene.NodeID(1))
+	d.SetAttr(id, "padding-horizontal", "20")
+	d.SetAttr(id, "padding-vertical", "10")
+	st := d.elements[id].styles
+	for k, want := range map[string]string{
+		"padding-left": "20", "padding-right": "20",
+		"padding-top": "10", "padding-bottom": "10",
+	} {
+		if got := st[k]; got != want {
+			t.Errorf("styles[%q] = %q, want %q", k, got, want)
+		}
+	}
+	// 清空简写应同步删掉两条逐边。
+	d.SetAttr(id, "padding-horizontal", "")
+	if _, ok := d.elements[id].styles["padding-left"]; ok {
+		t.Error("清空 padding-horizontal 应删除 padding-left")
+	}
+}
+
 func TestRNShadowExplicitPriority(t *testing.T) {
 	d := newMemDriver()
 	w := NewWithDriver(d)

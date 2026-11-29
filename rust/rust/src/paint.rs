@@ -1002,7 +1002,7 @@ impl DisplayList {
 
             // padding：1~4 值 CSS 简写（与 Skia/Web 对齐）；负值无意义裁到 0。
             let zero = length(0.0);
-            let pad_rect: taffy::geometry::Rect<taffy::style::LengthPercentage> = p("padding")
+            let mut pad_rect: taffy::geometry::Rect<taffy::style::LengthPercentage> = p("padding")
                 .and_then(crate::style::parse_edges)
                 .map(|e| Rect {
                     top: length(e[0].max(0.0)),
@@ -1016,6 +1016,41 @@ impl DisplayList {
                     bottom: zero,
                     left: zero,
                 });
+            // padding 逐边 + RN 水平/垂直简写（paddingHorizontal/paddingVertical）：
+            // 级联顺序与 Skia/Web/margin 一致——padding 简写 → horizontal/vertical
+            // → 逐边最高优先级。过去三端都忽略这些键，RN app 内边距失效。
+            if let Some(v) = p("padding-horizontal").and_then(parse_px) {
+                if v >= 0.0 {
+                    let d = length(v);
+                    pad_rect.right = d;
+                    pad_rect.left = d;
+                }
+            }
+            if let Some(v) = p("padding-vertical").and_then(parse_px) {
+                if v >= 0.0 {
+                    let d = length(v);
+                    pad_rect.top = d;
+                    pad_rect.bottom = d;
+                }
+            }
+            for (key, edge) in [
+                ("padding-top", 0),
+                ("padding-right", 1),
+                ("padding-bottom", 2),
+                ("padding-left", 3),
+            ] {
+                if let Some(v) = p(key).and_then(parse_px) {
+                    if v >= 0.0 {
+                        let d = length(v);
+                        match edge {
+                            0 => pad_rect.top = d,
+                            1 => pad_rect.right = d,
+                            2 => pad_rect.bottom = d,
+                            _ => pad_rect.left = d,
+                        }
+                    }
+                }
+            }
             // margin：1~4 值简写 + 四边单独覆盖（CSS 级联顺序），负值裁到 0。
             // taffy 的 margin 是 Rect<LengthPercentageAuto>，与 padding 类型不同。
             let auto_zero = taffy::style_helpers::length(0.0);

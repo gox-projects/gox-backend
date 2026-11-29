@@ -18,7 +18,9 @@ func isStyleKey(key string) bool {
 	case "color", "bg", "background", "background-image", "background-size",
 		"background-position", "background-repeat",
 		"width", "height", "font-size", "font-family", "weight",
-		"padding", "border-radius", "border", "border-width", "border-color", "opacity",
+		"padding", "padding-top", "padding-right", "padding-bottom", "padding-left",
+		"padding-horizontal", "padding-vertical",
+		"border-radius", "border", "border-width", "border-color", "opacity",
 		"border-top-width", "border-right-width", "border-bottom-width", "border-left-width",
 		"border-top-color", "border-right-color", "border-bottom-color", "border-left-color",
 		"flex-direction", "flex-wrap", "justify-content", "align-items", "align-content",
@@ -316,6 +318,20 @@ func gradientTextEnabled(value string) bool {
 }
 
 // cssName 把 GX 样式名映射到 CSS 属性名。数值型长度由 cssValue 加 px。
+// expandRNPaddingShorthand 把 RN 的 padding-horizontal / padding-vertical 简写
+// 展开成浏览器认识的逐边键（CSS 无 padding-horizontal/vertical）。
+// 返回 nil 表示不是 RN 简写；空 value 也会展开，便于清空时同步删除两条逐边样式。
+// 与 Skia/Rust 的级联顺序一致：简写下层，逐边覆盖优先。
+func expandRNPaddingShorthand(key, value string) [][2]string {
+	switch strings.ToLower(strings.TrimSpace(key)) {
+	case "padding-horizontal":
+		return [][2]string{{"padding-left", value}, {"padding-right", value}}
+	case "padding-vertical":
+		return [][2]string{{"padding-top", value}, {"padding-bottom", value}}
+	}
+	return nil
+}
+
 func cssName(key string) string {
 	switch key {
 	case "bg":

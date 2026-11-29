@@ -380,6 +380,19 @@ func (d *jsDriver) SetAttr(e ElemID, key, value string) {
 		}
 		return
 	}
+	// RN paddingHorizontal/paddingVertical：CSS 无此属性，展开成逐边键 setting
+	// （与 mem 驱动同构；逐边键走下面的通用 isStyleKey 分支）。
+	if edges := expandRNPaddingShorthand(key, value); edges != nil {
+		style := el.v.Get("style")
+		for _, kv := range edges {
+			if kv[1] == "" {
+				style.Call("removeProperty", cssName(kv[0]))
+			} else {
+				style.Call("setProperty", cssName(kv[0]), cssValue(kv[0], kv[1]))
+			}
+		}
+		return
+	}
 	if isStyleKey(key) && !strings.HasPrefix(key, "&:") && !strings.HasPrefix(key, "$:") {
 		if strings.EqualFold(key, "box-shadow") {
 			el.explicitShadow = value != ""

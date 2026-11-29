@@ -202,6 +202,18 @@ func (d *memDriver) SetAttr(e ElemID, key, value string) {
 		}
 		return
 	}
+	// RN paddingHorizontal/paddingVertical：CSS 无此属性，展开成逐边键写入
+	// （与 js 驱动同构；逐边键自身不会再触发展开）。存原始值，与通用样式一致。
+	if edges := expandRNPaddingShorthand(key, value); edges != nil {
+		for _, kv := range edges {
+			if kv[1] == "" {
+				delete(el.styles, kv[0])
+			} else {
+				el.styles[kv[0]] = kv[1]
+			}
+		}
+		return
+	}
 	if isStyleKey(key) {
 		if strings.EqualFold(key, "box-shadow") {
 			el.explicitShadow = value != ""
