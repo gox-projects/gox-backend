@@ -54,6 +54,10 @@ pub struct GpuFrame {
     pub uploads: Vec<TexUpload>,
     /// 绘制图元，按文档序绘制（后画覆盖先画）。
     pub prims: Vec<Prim>,
+    /// 待应用的 transform:rotate 角度（度，顺时针）。由调用方在追加某节点的
+    /// 一组图元前设置，quad/tex/gradient 构造时读取并写入图元；默认 0。
+    /// 这样无需改所有 quad/tex 调用点，也不影响 C ABI 消费者（始终 0）。
+    pub pending_rotate: f32,
 }
 
 /// 纹理上传条目。`key` 由调用方给定（如源 Arc 指针 / 视频帧序号），
@@ -104,6 +108,8 @@ pub struct Quad {
     /// stroke_path 同几何）。
     pub border: f32,
     pub grad: Option<Grad>,
+    /// transform:rotate 角度（度）；shader 绕 rect 中心旋转。0=不旋转。
+    pub rotate: f32,
 }
 
 /// 线性渐变。stops 的 pos 已归一化 0..1 且单调不减（上层归一化），
@@ -128,11 +134,13 @@ pub struct Tex {
     pub radius: f32,
     /// 整体透明度 0..1。
     pub alpha: f32,
+    /// transform:rotate 角度（度）；shader 绕 rect 中心旋转。0=不旋转。
+    pub rotate: f32,
 }
 
 impl GpuFrame {
     pub fn new(w: u32, h: u32, clear: [f32; 4]) -> Self {
-        GpuFrame { w, h, clear, uploads: Vec::new(), prims: Vec::new() }
+        GpuFrame { w, h, clear, uploads: Vec::new(), prims: Vec::new(), pending_rotate: 0.0 }
     }
 
     /// 把全部图元几何从逻辑像素等比放大到物理像素（hiDPI）。
@@ -161,7 +169,7 @@ impl GpuFrame {
 
     /// 追加一条纯色圆角矩形。
     pub fn quad(&mut self, rect: [f32; 4], clip: [f32; 4], color: [f32; 4], radius: f32, border: f32) {
-        self.prims.push(Prim::Quad(Quad { rect, clip, color, radius, border, grad: None }));
+        self.prims.push(Prim::Quad(Quad { rect, clip, color, radius, border, grad: None, rotate: self.pending_rotate }));
     }
 
     /// 追加一条线性渐变圆角矩形。
@@ -171,12 +179,13 @@ impl GpuFrame {
             color: [255.0, 255.0, 255.0, 255.0],
             radius, border: 0.0,
             grad: Some(grad),
+            rotate: self.pending_rotate,
         }));
     }
 
     /// 追加一条纹理四边形。
     pub fn tex(&mut self, rect: [f32; 4], clip: [f32; 4], id: u32, uv: [f32; 4], radius: f32, alpha: f32) {
-        self.prims.push(Prim::Tex(Tex { rect, clip, id, uv, radius, alpha }));
+        self.prims.push(Prim::Tex(Tex { rect, clip, id, uv, radius, alpha, rotate: self.pending_rotate }));
     }
 }
 
@@ -265,5 +274,29 @@ mod tests {
         // 竖直渐变在 100x50 盒上：len = (100*0 + 50*1)/2 = 25。
         let len = gradient_line_len(100.0, 50.0, 0.0, -1.0);
         assert!((len - 25.0).abs() < 1e-6);
+    }
+
+    /// transform:rotate 必须被写进图元，供 WGSL 绕盒中心旋转。
+    #[test]
+    fn pending_rotate_flows_into_prims() {
+        let mut f = GpuFrame::new(64, 64, [0.0; 4]);
+        f.pending_rotate = 180.0;
+        f.quad([8.0, 8.0, 16.0, 16.0], [0.0; 4], [255.0, 0.0, 0.0, 255.0], 0.0, 0.0);
+        f.tex([8.0, 8.0, 16.0, 16.0], [0.0; 4], 1, [0.0, 0.0, 4.0, 4.0], 0.0, 1.0);
+        match &f.prims[0] {
+            Prim::Quad(q) => assert_eq!(q.rotate, 180.0, "quad 未携带 rotate"),
+            _ => panic!("expect quad"),
+        }
+        match &f.prims[1] {
+            Prim::Tex(t) => assert_eq!(t.rotate, 180.0, "tex 未携带 rotate"),
+            _ => panic!("expect tex"),
+        }
+        // 归零后新增图元不带旋转（避免泄漏到无 transform 的兄弟节点）。
+        f.pending_rotate = 0.0;
+        f.quad([0.0, 0.0, 1.0, 1.0], [0.0; 4], [0.0; 4], 0.0, 0.0);
+        match &f.prims[2] {
+            Prim::Quad(q) => assert_eq!(q.rotate, 0.0),
+            _ => panic!("expect quad"),
+        }
     }
 }

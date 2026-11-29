@@ -499,6 +499,8 @@ pub(crate) struct ShapeDraw {
     pub(crate) video: Option<std::sync::Arc<crate::video::VideoFrame>>,
     /// video 节点 ID（用于取帧）；普通节点为空。
     pub(crate) video_id: String,
+    /// transform:rotate 角度（度，顺时针；0=未旋转）。绘制时由 GPU/CPU 后端绕中心旋转。
+    pub(crate) rotate: f32,
 }
 
 /// text-decoration:line-through 的删除线矩形（覆盖文字内容宽度，x-height 中线）。
@@ -525,6 +527,7 @@ fn strikethrough_shape(x: f32, baseline_y: f32, width: f32, font_size: f32, colo
         alpha,
         video: None,
         video_id: String::new(),
+        rotate: 0.0,
     }
 }
 
@@ -1834,6 +1837,7 @@ impl DisplayList {
                         } else {
                             String::new()
                         },
+                        rotate: st.transform.rotate,
                     });
                 }
                 // pointer-events:none：节点自身不作为鼠标目标（仍绘制，后代照常

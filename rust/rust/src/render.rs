@@ -443,6 +443,10 @@ impl Renderer {
             if s.w <= 0.0 || s.h <= 0.0 {
                 continue;
             }
+            // transform:rotate：本节点所有图元（背景/阴影/渐变/边框/图片）绕盒中心旋转。
+            // pending_rotate 由 quad/tex/gradient 构造时读取；每个绘制节点在此重设，
+            // 提前 continue 的节点不产生图元，故不会泄漏到下一节点。
+            f.pending_rotate = s.rotate;
             let clip = gx_gpu::clip_of(s.clip);
             // 与祖先 overflow 裁剪矩形求交；完全在外则跳过（与旧管线同口径）。
             let (rx, ry, rw, rh) = match clip_rect_xywh(s.clip, s.x, s.y, s.w, s.h) {
@@ -1928,6 +1932,7 @@ mod threeway_tests {
         y: f32,
         w: f32,
         h: f32,
+        rotate: f32,
     }
     #[derive(Clone)]
     struct TwText {
@@ -1949,6 +1954,7 @@ mod threeway_tests {
                     y: s.y,
                     w: s.w,
                     h: s.h,
+                    rotate: s.rotate,
                 });
             }
         }
@@ -2032,10 +2038,31 @@ mod threeway_tests {
             for e in case["expect"].as_array().unwrap() {
                 let kind = e["kind"].as_str().unwrap_or("");
                 match kind {
-                    "rect" | "text" | "text-dx" | "text-dy" | "order" | "hit" => {}
+                    "rect" | "text" | "text-dx" | "text-dy" | "order" | "hit" | "transform" => {}
                     _ => continue, // style/css 仅 Web 端评估
                 }
                 match kind {
+                    "transform" => {
+                        // 观测面记录 transform:rotate 角度（真实像素旋转由 GPU/CPU
+                        // 后端绕中心完成，headless 只断言 rotate 被解析并填充到绘制指令）。
+                        let bg = e["bg"].as_str().unwrap_or("");
+                        match first_rect(bg) {
+                            None => case_fails.push(format!(
+                                "[rust] {}: transform {} 矩形未绘制",
+                                name, bg
+                            )),
+                            Some(r) => {
+                                let want = e["rotate"].as_f64().unwrap_or(0.0);
+                                let tol = e["tol"].as_f64().unwrap_or(1.0);
+                                if !near(r.rotate, want, tol) {
+                                    case_fails.push(format!(
+                                        "[rust] {}: transform {} rotate={:.1} want {}（transform 未被消费）",
+                                        name, bg, r.rotate, want
+                                    ));
+                                }
+                            }
+                        }
+                    }
                     "rect" => {
                         let bg = e["bg"].as_str().unwrap_or("");
                         match first_rect(bg) {
@@ -2280,6 +2307,7 @@ mod region_tests {
             alpha: 1.0,
             video: None,
             video_id: String::new(),
+            rotate: 0.0,
         });
         // 透明节点（无 bg 无图片）：不算内容。
         dl.shapes.push(ShapeDraw {
@@ -2298,6 +2326,7 @@ mod region_tests {
             alpha: 1.0,
             video: None,
             video_id: String::new(),
+            rotate: 0.0,
         });
         // opacity=0 的内容：整树不可见，剔除。
         dl.shapes.push(ShapeDraw {
@@ -2316,6 +2345,7 @@ mod region_tests {
             alpha: 0.0,
             video: None,
             video_id: String::new(),
+            rotate: 0.0,
         });
         // 无 bg 的可交互命中框：必须可点。
         dl.hitboxes.push((100.0, 200.0, 50.0, 25.0, 7, "onclick".into(), false, ClipRect::default(), String::new()));

@@ -1530,6 +1530,43 @@
           "tol": 1
         }
       ]
+    },
+    {
+      "name": "transform-rotate-180",
+      "_comment": "RN Animated.Image 排序箭头翻转（FoodsList.js/Search.js transform:[{rotate:'180deg'}], interpolate 0→180）。三端必须解析 transform:rotate 并记录到绘制指令；Web 原样透传给 CSS。",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "300",
+          "height": "200"
+        },
+        "children": [
+          {
+            "kind": "div",
+            "name": "arrow",
+            "props": {
+              "bg": "#ef4444",
+              "width": "16",
+              "height": "16",
+              "transform": "rotate(180deg)"
+            }
+          }
+        ]
+      },
+      "expect": [
+        {
+          "kind": "transform",
+          "bg": "#ef4444",
+          "rotate": 180,
+          "tol": 1
+        },
+        {
+          "kind": "style",
+          "name": "arrow",
+          "prop": "transform",
+          "value": "rotate(180deg)"
+        }
+      ]
     }
   ]
 }

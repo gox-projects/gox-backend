@@ -52,6 +52,34 @@ func TestParseTransform(t *testing.T) {
 	}
 }
 
+func TestParseTransformRotate(t *testing.T) {
+	// RN Animated.Image 排序箭头翻转：rotate(180deg)。
+	tr := parseTransform("rotate(180deg)")
+	if tr.rotate != 180 {
+		t.Errorf("rotate(180deg): rotate=%v want 180", tr.rotate)
+	}
+	// rad / turn / 无单位（deg）与负值。
+	for _, tc := range []struct {
+		in   string
+		want float32
+	}{
+		{"rotate(90)", 90},
+		{"rotate(-45deg)", -45},
+		{"rotate(3.14159rad)", 180},
+		{"rotate(0.5turn)", 180},
+	} {
+		got := parseTransform(tc.in).rotate
+		if diff := got - tc.want; diff < -1 || diff > 1 {
+			t.Errorf("parseTransform(%q).rotate=%v want ~%v", tc.in, got, tc.want)
+		}
+	}
+	// 与 translate/scale 共存不互相干扰。
+	tr2 := parseTransform("translate(4px, 5px) rotate(90deg) scale(1.5)")
+	if tr2.rotate != 90 || tr2.translateX != 4 || tr2.translateY != 5 || tr2.scale != 1.5 {
+		t.Errorf("combo = %+v", tr2)
+	}
+}
+
 func TestParseBoxShadow(t *testing.T) {
 	sh, ok := parseBoxShadow("0 4px 12px 2px rgba(0,0,0,0.35)")
 	if !ok {

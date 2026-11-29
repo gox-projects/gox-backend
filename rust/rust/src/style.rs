@@ -61,6 +61,8 @@ pub struct Transform {
     pub translate_x: f32,
     pub translate_y: f32,
     pub scale: f32,
+    /// 旋转角度（度，顺时针）。RN transform: [{rotate:'180deg'}] 排序箭头翻转。
+    pub rotate: f32,
 }
 impl Default for Transform {
     fn default() -> Self {
@@ -68,6 +70,7 @@ impl Default for Transform {
             translate_x: 0.0,
             translate_y: 0.0,
             scale: 1.0,
+            rotate: 0.0,
         }
     }
 }
@@ -607,7 +610,27 @@ pub fn parse_transform(s: &str) -> Transform {
             }
         }
     }
+    if let Some(i) = low.find("rotate(") {
+        if let Some(j) = s[i..].find(')') {
+            t.rotate = parse_angle(&s[i + "rotate(".len()..i + j]);
+        }
+    }
     t
+}
+
+/// 解析 CSS/RN 角度：deg（默认）、rad、turn，返回度数。
+fn parse_angle(v: &str) -> f32 {
+    let s = v.trim().to_ascii_lowercase();
+    let (num_s, factor) = if let Some(x) = s.strip_suffix("deg") {
+        (x.trim(), 1.0)
+    } else if let Some(x) = s.strip_suffix("rad") {
+        (x.trim(), 180.0 / std::f32::consts::PI)
+    } else if let Some(x) = s.strip_suffix("turn") {
+        (x.trim(), 360.0)
+    } else {
+        (s.as_str(), 1.0)
+    };
+    num(num_s).map(|n| n * factor).unwrap_or(0.0)
 }
 
 /// 解析 "offsetX offsetY blur spread color"；spread/color 可省略。
@@ -1111,6 +1134,7 @@ impl AnimValue {
                 translate_x: a.translate_x + (b.translate_x - a.translate_x) * t,
                 translate_y: a.translate_y + (b.translate_y - a.translate_y) * t,
                 scale: a.scale + (b.scale - a.scale) * t,
+                rotate: a.rotate + (b.rotate - a.rotate) * t,
             }),
             _ => self.clone(), // 类型不一致（不该发生）：保守保持起点
         }
@@ -1123,8 +1147,8 @@ impl AnimValue {
             Self::Number(v) => format!("{:.3}", v),
             Self::Color((r, g, b, a)) => format!("#{:02x}{:02x}{:02x}{:02x}", r, g, b, a),
             Self::Transform(t) => format!(
-                "translate({:.3}px, {:.3}px) scale({:.3})",
-                t.translate_x, t.translate_y, t.scale
+                "translate({:.3}px, {:.3}px) rotate({:.3}deg) scale({:.3})",
+                t.translate_x, t.translate_y, t.rotate, t.scale
             ),
         }
     }
@@ -1445,6 +1469,23 @@ mod tests {
         assert!(s.inset[1].is_nan());
         assert_eq!(s.overflow, Overflow::Scroll);
         assert_eq!(s.scroll_top, 42.0);
+    }
+
+    #[test]
+    fn parse_transform_rotate() {
+        // RN Animated.Image 排序箭头翻转：rotate(180deg)。
+        assert_eq!(parse_transform("rotate(180deg)").rotate, 180.0);
+        assert_eq!(parse_transform("rotate(90)").rotate, 90.0);
+        assert_eq!(parse_transform("rotate(-45deg)").rotate, -45.0);
+        let rad = parse_transform("rotate(3.14159rad)").rotate;
+        assert!((rad - 180.0).abs() < 1.0, "rad -> deg = {}", rad);
+        let turn = parse_transform("rotate(0.5turn)").rotate;
+        assert!((turn - 180.0).abs() < 1.0, "turn -> deg = {}", turn);
+        let combo = parse_transform("translate(4px, 5px) rotate(90deg) scale(1.5)");
+        assert_eq!(combo.rotate, 90.0);
+        assert_eq!(combo.translate_x, 4.0);
+        assert_eq!(combo.translate_y, 5.0);
+        assert_eq!(combo.scale, 1.5);
     }
 
     #[test]

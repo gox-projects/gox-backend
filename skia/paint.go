@@ -20,6 +20,7 @@ type DrawOp struct {
 	W, H float32 // 尺寸（text 时 W/H 为估算）
 	ARGB uint32  // 颜色
 	Radius float32 // 背景圆角半径（rect 时，0=直角）
+	Rotate float32 // transform:rotate 角度（度，顺时针；0=未旋转）
 }
 
 func (o DrawOp) String() string {
@@ -319,6 +320,15 @@ func (p *painter) paintTree(n *gxscene.Node, inherited textStyle) {
 		return
 	}
 	box := p.layout[n]
+	// transform:rotate：绕盒子中心旋转（CSS transform-origin 默认 50% 50%），
+	// 作用于节点自身及其整棵子树。Save/RotatePivot/Restore 包裹绘制，矩阵只影响
+	// 这段指令；命中框仍用未旋转的布局矩形（与 Rust/Web 一致性测试口径相同）。
+	rot := parseStyle(n.Props).transform.rotate
+	if rot != 0 && box.W > 0 && box.H > 0 {
+		p.canvas.Save()
+		p.canvas.RotatePivot(rot, box.X+box.W/2, box.Y+box.H/2)
+		defer p.canvas.Restore()
+	}
 	switch n.Type {
 	case gxscene.NodeFragment:
 		// 透明包装：不画自己，只递归 children。
@@ -566,7 +576,7 @@ func (p *painter) paintElement(n *gxscene.Node, box layoutBox) {
 	}
 	// log/hits 始终记录完整（不受脏区裁剪影响），保证对调用方/命中测试透明。
 	if s.hasBg {
-		*p.log = append(*p.log, DrawOp{Kind: "rect", Name: n.Kind, X: box.X, Y: box.Y, W: box.W, H: box.H, ARGB: s.bg, Radius: radiusClamp(resolveRadius(s, box.W, box.H), box.W, box.H)})
+		*p.log = append(*p.log, DrawOp{Kind: "rect", Name: n.Kind, X: box.X, Y: box.Y, W: box.W, H: box.H, ARGB: s.bg, Radius: radiusClamp(resolveRadius(s, box.W, box.H), box.W, box.H), Rotate: s.transform.rotate})
 	}
 	if p.hits != nil {
 		p.hitAppend(n, box)

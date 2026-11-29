@@ -351,7 +351,7 @@ impl QuadGpu {
                         q.rect[0], q.rect[1], q.rect[2], q.rect[3],
                         q.color[0], q.color[1], q.color[2], q.color[3],
                         q.radius, q.border, dir.0, dir.1,
-                        gi as f32, sn, 0.0, 0.0,
+                        gi as f32, sn, q.rotate, 0.0, // grad.z 传 rotate 度
                     ]);
                     b.count += 1;
                 }
@@ -382,7 +382,7 @@ impl QuadGpu {
                         t.rect[0], t.rect[1], t.rect[2], t.rect[3],
                         t.uv[0], t.uv[1], t.uv[2], t.uv[3],
                         t.radius, t.alpha, tw, th,
-                        premul, 0.0, 0.0, 0.0,
+                        premul, t.rotate, 0.0, 0.0, // flags.y 传 rotate 度
                     ]);
                     b.count += 1;
                 }
@@ -649,7 +649,7 @@ struct QuadIn {
   @location(0) rect: vec4f,   // x,y,w,h
   @location(1) color: vec4f,  // rgba 0..255
   @location(2) misc: vec4f,   // radius, border, dirx, diry
-  @location(3) grad: vec4f,   // grad_index, stop_count, ·, ·
+  @location(3) grad: vec4f,   // grad_index, stop_count, rotate(deg), ·
 };
 struct QuadOut {
   @builtin(position) pos: vec4f,
@@ -667,14 +667,27 @@ fn sd_round_rect(p: vec2f, half: vec2f, r: f32) -> f32 {
 }
 fn cov(d: f32) -> f32 { return clamp(0.5 - d, 0.0, 1.0); }
 
+// 绕盒子中心旋转相对偏移（CSS transform-origin 默认 50% 50%）。
+// 屏幕 y 向下，正角度顺时针：标准二维旋转矩阵。
+fn rot_center(rel: vec2f, deg: f32) -> vec2f {
+  if (deg == 0.0) { return rel; }
+  let a = radians(deg);
+  let cs = cos(a);
+  let sn = sin(a);
+  return vec2f(rel.x * cs - rel.y * sn, rel.x * sn + rel.y * cs);
+}
+
 @vertex fn quad_vs(@builtin(vertex_index) vi: u32, q: QuadIn) -> QuadOut {
   var c = array<vec2f,6>(
     vec2f(0.0,0.0), vec2f(1.0,0.0), vec2f(1.0,1.0),
     vec2f(0.0,0.0), vec2f(1.0,1.0), vec2f(0.0,1.0));
   let k = c[vi];
   var o: QuadOut;
+  // transform:rotate：顶点绕盒中心旋转；local 保持未旋转，SDF 圆角随顶点
+  // 映射自然旋转（在旋转后的四边形内部仍是同一个圆角矩形）。
+  let rel = rot_center((k - vec2f(0.5, 0.5)) * q.rect.zw, q.grad.z);
+  let px = q.rect.xy + q.rect.zw * 0.5 + rel;
   // 像素坐标 → NDC（y 轴翻转：屏幕 y 向下，NDC y 向上）。
-  let px = q.rect.xy + k * q.rect.zw;
   let ndc = (px / max(screen.xy, vec2f(1.0))) * vec2f(2.0, -2.0) + vec2f(-1.0, 1.0);
   o.pos = vec4f(ndc, 0.0, 1.0);
   o.local = (k - vec2f(0.5, 0.5)) * q.rect.zw;
@@ -729,7 +742,7 @@ struct TexIn {
   @location(0) rect: vec4f,
   @location(1) uv: vec4f,     // u0,v0,u1,v1（像素）
   @location(2) misc: vec4f,   // radius, alpha, tex_w, tex_h
-  @location(3) flags: vec4f,  // premul(1/0), ·, ·, ·
+  @location(3) flags: vec4f,  // premul(1/0), rotate(deg), ·, ·
 };
 struct TexOut {
   @builtin(position) pos: vec4f,
@@ -746,7 +759,8 @@ struct TexOut {
     vec2f(0.0,0.0), vec2f(1.0,1.0), vec2f(0.0,1.0));
   let k = c[vi];
   var o: TexOut;
-  let px = t.rect.xy + k * t.rect.zw;
+  let rel = rot_center((k - vec2f(0.5, 0.5)) * t.rect.zw, t.flags.y);
+  let px = t.rect.xy + t.rect.zw * 0.5 + rel;
   let ndc = (px / max(screen_tex.xy, vec2f(1.0))) * vec2f(2.0, -2.0) + vec2f(-1.0, 1.0);
   o.pos = vec4f(ndc, 0.0, 1.0);
   o.local = (k - vec2f(0.5, 0.5)) * t.rect.zw;

@@ -236,10 +236,11 @@ type boxShadow struct {
 	color            uint32 // ARGB（含 alpha）
 }
 
-// transformSpec 是 2D 变换（translate + 等比 scale）。
+// transformSpec 是 2D 变换（translate + 等比 scale + rotate）。
 type transformSpec struct {
 	translateX, translateY float32
 	scale                  float32 // 默认 1
+	rotate                 float32 // 度，顺时针；默认 0
 }
 
 // transitionItem 是单条 transition 声明。
@@ -820,7 +821,38 @@ func parseTransform(s string) transformSpec {
 			}
 		}
 	}
+	if i := strings.Index(low, "rotate("); i >= 0 {
+		if j := strings.Index(s[i:], ")"); j > 0 {
+			t.rotate = parseAngle(s[i+len("rotate(") : i+j])
+		}
+	}
 	return t
+}
+
+// parseAngle 解析 CSS/RN 角度：deg（默认）、rad、turn，返回度数。
+// RN 的 transform rotate 用字符串 '180deg'，动画插值后的 to_prop 亦走此路径。
+func parseAngle(v string) float32 {
+	v = strings.TrimSpace(strings.ToLower(v))
+	unit := "deg"
+	for _, u := range []string{"deg", "rad", "turn"} {
+		if strings.HasSuffix(v, u) {
+			unit = u
+			v = strings.TrimSpace(v[:len(v)-len(u)])
+			break
+		}
+	}
+	n, err := strconv.ParseFloat(v, 64)
+	if err != nil {
+		return 0
+	}
+	switch unit {
+	case "rad":
+		return float32(n * 180 / math.Pi)
+	case "turn":
+		return float32(n * 360)
+	default:
+		return float32(n)
+	}
 }
 
 // parseBoxShadow 解析 "offsetX offsetY blur spread color"（spread 与 color 可省略）。

@@ -30,6 +30,11 @@ func (c Canvas) Restore()          { c.c.Restore() }
 func (c Canvas) Scale(sx, sy float32) {
 	c.c.Scale(sx, sy)
 }
+// RotatePivot 绕 (px,py) 顺时针旋转 degrees 度并预乘到当前矩阵。
+// 用于 transform:rotate（CSS transform-origin 默认盒子中心）。
+func (c Canvas) RotatePivot(degrees, px, py float32) {
+	c.c.RotatePivot(degrees, px, py)
+}
 func toClipOp(op ClipOp) cr.ClipOp {
 	if op == ClipOpDifference {
 		return cr.ClipDifference

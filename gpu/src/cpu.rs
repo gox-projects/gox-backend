@@ -74,6 +74,12 @@ impl CpuBackend {
         if w <= 0.0 || h <= 0.0 {
             return;
         }
+        // transform:rotate：绕盒中心旋转（对齐 WGSL rot_center）。identity 时 no-op。
+        let xf = if q.rotate != 0.0 {
+            Transform::from_rotate_at(q.rotate, x + w * 0.5, y + h * 0.5)
+        } else {
+            Transform::identity()
+        };
         let Some(path) = round_rect_path(x, y, w, h, q.radius) else { return };
         if let Some(g) = &q.grad {
             // GradientStop 字段是 pub(crate)：先按 pos 排序源数据再构造。
@@ -103,7 +109,7 @@ impl CpuBackend {
                 let mut p = Paint::default();
                 p.shader = shader;
                 p.anti_alias = true;
-                pm.fill_path(&path, &p, FillRule::Winding, Transform::identity(), None);
+                pm.fill_path(&path, &p, FillRule::Winding, xf, None);
             }
             return;
         }
@@ -130,10 +136,10 @@ impl CpuBackend {
             pb.push_path(&path);
             pb.push_path(&inner);
             if let Some(ring) = pb.finish() {
-                pm.fill_path(&ring, &p, FillRule::EvenOdd, Transform::identity(), None);
+                pm.fill_path(&ring, &p, FillRule::EvenOdd, xf, None);
             }
         } else {
-            pm.fill_path(&path, &p, FillRule::Winding, Transform::identity(), None);
+            pm.fill_path(&path, &p, FillRule::Winding, xf, None);
         }
     }
 
@@ -179,8 +185,14 @@ impl CpuBackend {
             }
         }
         scale_alpha(&mut dst, t.alpha.clamp(0.0, 1.0));
+        // transform:rotate：绕盒中心旋转贴回主画布（对齐 WGSL rot_center）。
+        let xf = if t.rotate != 0.0 {
+            tiny_skia::Transform::from_rotate_at(t.rotate, x + w * 0.5, y + h * 0.5)
+        } else {
+            tiny_skia::Transform::identity()
+        };
         pm.draw_pixmap(x as i32, y as i32, dst.as_ref(),
-            &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+            &tiny_skia::PixmapPaint::default(), xf, None);
     }
 }
 
