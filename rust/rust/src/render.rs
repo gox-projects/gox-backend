@@ -1668,6 +1668,45 @@ mod parity_tests {
             );
         }
     }
+
+    /// 百分比尺寸（RN 井字棋格子 width:"33.3%" + flex-wrap，300px 棋盘每行 3 格各 100px）。
+    /// 修复前 parse_px 不认 "%"，width 未设置 → 命中框宽度退化成 0（界面挤成一团）。
+    #[test]
+    fn percent_size_tic_tac_toe() {
+        let mut cells = Vec::new();
+        for i in 0..9 {
+            let mut c = div(
+                &format!("cell{}", i),
+                &[("width", "33.3%"), ("height", "33.3%")],
+                vec![],
+            );
+            c.events = vec!["on-click".into()];
+            cells.push(c);
+        }
+        let root = div(
+            "board",
+            &[
+                ("width", "300"),
+                ("height", "300"),
+                ("flex-direction", "row"),
+                ("flex-wrap", "wrap"),
+            ],
+            cells,
+        );
+        let dl =
+            DisplayList::from_scene(&root, 300.0, 300.0, &mut crate::layout::LayoutCache::new());
+        assert_eq!(dl.hitboxes.len(), 9, "9 个格子都应登记命中框");
+        let widths: Vec<f32> = dl.hitboxes.iter().map(|h| h.2).collect();
+        for (i, w) in widths.iter().enumerate() {
+            assert!(
+                (*w - 100.0).abs() < 1.5,
+                "格子[{}] 宽度={:.1}, want 100（300px 每行 3 格 33.3%）; widths={:?}",
+                i,
+                w,
+                widths
+            );
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

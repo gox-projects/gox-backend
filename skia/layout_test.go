@@ -423,3 +423,31 @@ func TestFlexShorthand_RNWCalculator(t *testing.T) {
 		}
 	}
 }
+
+// TestPercentWidth_RNW TicTacToe：RN 井字棋格子用 width:"33.3%" + flexWrap:"wrap"，
+// 300px 棋盘每行 3 格，每格应 100px。Skia 若只解析 px/数值、不认百分比，
+// 宽度退化成内容宽 → 9 格挤成一团。
+func TestPercentWidth_TicTacToe(t *testing.T) {
+	board := boxNode("div", map[string]any{
+		"width": 300, "height": 300,
+		"flex-direction": "row", "flex-wrap": "wrap",
+	})
+	for i := 0; i < 9; i++ {
+		board.Children = append(board.Children, boxNode("cell", map[string]any{
+			"width": "33.3%", "height": "33.3%", "bg": "#ffffff",
+		}))
+	}
+	cache := computeLayout(board, 300, 300, fixedMeasure)
+	for i, c := range board.Children {
+		r := cache[c]
+		if !near(r.W, 100, 1) {
+			t.Fatalf("格子[%d] 宽度=%.1f, want 100（300px 每行 3 格）; 全部=%v", i, r.W, widthsOf(cache, board.Children))
+		}
+	}
+}
+
+func widthsOf(cache layoutCache, nodes []*gxscene.Node) []float32 {
+	out := make([]float32, len(nodes))
+	for i, n := range nodes { out[i] = cache[n].W }
+	return out
+}

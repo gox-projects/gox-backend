@@ -229,6 +229,8 @@ type style struct {
 	hasBg    bool
 	width    float32
 	height   float32
+	widthPct  float32 // 百分比宽度（0..100），NaN 表示未设置；非 NaN 时优先于 width
+	heightPct float32 // 百分比高度（0..100），NaN 表示未设置；非 NaN 时优先于 height
 	fontSize int
 	padding  edges // 四边内边距 [top,right,bottom,left]，支持 1~4 值简写
 	bold     bool
@@ -289,6 +291,7 @@ func defaultStyle() style {
 		color: argb(255, 0, 0, 0), fontSize: 16,
 		opacity: 1, transform: transformSpec{scale: 1},
 		flexBasis: float32(math.NaN()),
+		widthPct:  float32(math.NaN()), heightPct: float32(math.NaN()),
 	}
 }
 
@@ -320,10 +323,15 @@ func parseStyle(props map[string]any) style {
 			}
 		}
 	}
-	if v, ok := propNum(props[propWidth]); ok {
+	// width/height：数值或 px 为绝对值；"33.3%" 为父容器百分比（RN 井字棋格子写法）。
+	if v, ok := propPercent(props[propWidth]); ok {
+		s.widthPct = float32(v)
+	} else if v, ok := propNum(props[propWidth]); ok {
 		s.width = float32(v)
 	}
-	if v, ok := propNum(props[propHeight]); ok {
+	if v, ok := propPercent(props[propHeight]); ok {
+		s.heightPct = float32(v)
+	} else if v, ok := propNum(props[propHeight]); ok {
 		s.height = float32(v)
 	}
 	if v, ok := propNum(props[propFontSize]); ok && v > 0 {
@@ -833,6 +841,21 @@ func propNum(v any) (float64, bool) {
 	default:
 		return 0, false
 	}
+}
+
+// propPercent 解析 "33.3%" 形式的百分比，返回百分数值（33.3，非 0..1）。
+// 非字符串、或不带 % 后缀的值返回 false。
+func propPercent(v any) (float64, bool) {
+	s, ok := v.(string)
+	if !ok {
+		return 0, false
+	}
+	t := strings.TrimSpace(s)
+	if !strings.HasSuffix(t, "%") {
+		return 0, false
+	}
+	f, err := strconv.ParseFloat(strings.TrimSuffix(t, "%"), 64)
+	return f, err == nil
 }
 
 // parseColor 解析 #rgb/#rrggbb/#aarrggbb/#rrggbbaa/rgb()/rgba()/命名色 为 ARGB uint32。

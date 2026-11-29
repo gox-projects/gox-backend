@@ -246,10 +246,15 @@ func buildYogaTree(n *gxscene.Node, measure fontMeasurer, inherited textStyle) (
 		yn.SetFlexWrap(yogaWrap(s.wrap))
 		yn.SetAlignContent(yogaAlignContent(s.alignContent))
 
-		if s.width > 0 {
+		// 百分比尺寸优先（RN 井字棋 width:"33.3%"）；否则用绝对值。
+		if !math.IsNaN(float64(s.widthPct)) {
+			yn.SetWidthPercent(s.widthPct)
+		} else if s.width > 0 {
 			yn.SetWidth(s.width)
 		}
-		if s.height > 0 {
+		if !math.IsNaN(float64(s.heightPct)) {
+			yn.SetHeightPercent(s.heightPct)
+		} else if s.height > 0 {
 			yn.SetHeight(s.height)
 		}
 		// padding 四边分别设置，支持 1~4 值 CSS 简写（top,right,bottom,left）。

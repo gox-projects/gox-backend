@@ -1109,15 +1109,28 @@ impl DisplayList {
                 }
             }
             // 显式宽高；根节点即使未声明也填满窗口。
-            let exp_w = p("width").and_then(parse_px);
-            let exp_h = p("height").and_then(parse_px);
-            let w = exp_w.or(if is_root { Some(avail_w) } else { None });
-            let h = exp_h.or(if is_root { Some(avail_h) } else { None });
-            if let Some(v) = w {
-                style.size.width = length(v);
+            // 百分比宽度（RN 井字棋格子 width:"33.3%"）用 Taffy Dimension::Percent，
+            // 值为 0..1；parse_px 不认 "%"，需单独解析。
+            let parse_dim = |raw: Option<&str>| -> Option<Dimension> {
+                let r = raw?;
+                let t = r.trim();
+                if let Some(pct) = t.strip_suffix('%') {
+                    pct.trim().parse::<f32>().ok().map(|v| Dimension::Percent(v / 100.0))
+                } else {
+                    parse_px(t).map(Dimension::Length)
+                }
+            };
+            let dim_w = parse_dim(p("width"));
+            let dim_h = parse_dim(p("height"));
+            if let Some(d) = dim_w {
+                style.size.width = d;
+            } else if is_root {
+                style.size.width = length(avail_w);
             }
-            if let Some(v) = h {
-                style.size.height = length(v);
+            if let Some(d) = dim_h {
+                style.size.height = d;
+            } else if is_root {
+                style.size.height = length(avail_h);
             }
 
             // 摊平 Fragment：透明包装不引入布局节点，其 children 直接挂到当前父节点。
