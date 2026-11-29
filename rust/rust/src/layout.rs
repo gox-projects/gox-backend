@@ -77,25 +77,24 @@ fn hash_node(n: &crate::scene::SceneNode, h: &mut std::collections::hash_map::De
     n.kind.hash(h);
     n.id.hash(h);
     n.text.hash(h);
-    // 白名单布局 props：值参与哈希（key 固定顺序遍历，顺序无关）。
-    for k in LAYOUT_PROPS {
-        if let Some(v) = n.props.get(*k) {
-            k.hash(h);
-            v.hash(h);
+    // 单遍 props：节点通常只有 3-5 个属性。旧实现遍历 35 个 LAYOUT_PROPS
+    // 逐个 get（155 节点 × 35 次字符串哈希 ≈ 110us/帧），改为遍历实际 props
+    // 一次，按 key 是否在白名单分流。布局属性 hash 值（顺序无关加法组合），
+    // 纯绘制属性只 hash key 存在性（值变化如 opacity 动画不破坏布局复用）。
+    let mut layout_sum: u64 = 0;
+    let mut other_sum: u64 = 0;
+    for (k, v) in n.props.iter() {
+        let mut ph = std::collections::hash_map::DefaultHasher::new();
+        k.hash(&mut ph);
+        if LAYOUT_PROPS.contains(&k.as_str()) {
+            v.hash(&mut ph);
+            layout_sum = layout_sum.wrapping_add(ph.finish());
+        } else {
+            other_sum = other_sum.wrapping_add(ph.finish());
         }
     }
-    // 其余 props（纯绘制域）：仅 key 存在性。值变化（颜色过渡、opacity 动画、
-    // transform 插值、scroll-top 滚动）不破坏布局复用；key 出现/消失会重建
-    // （保守正确：新 key 即使纯绘制也宁可重建）。
-    let mut other: Vec<&String> = n
-        .props
-        .keys()
-        .filter(|k| !LAYOUT_PROPS.contains(&k.as_str()))
-        .collect();
-    other.sort();
-    for k in other {
-        k.hash(h);
-    }
+    layout_sum.hash(h);
+    other_sum.hash(h);
     for c in &n.children {
         hash_node(c, h);
     }

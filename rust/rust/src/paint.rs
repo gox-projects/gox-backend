@@ -693,6 +693,14 @@ impl DisplayList {
             n: &crate::scene::SceneNode,
             out: &mut Vec<(String, crate::video::VideoSpec)>,
         ) {
+            // 先判定是否 video 再取 id：绝大多数节点不是 video，避免每帧
+            // 为全树每个节点无条件 clone id / nid.to_string（热路径零分配）。
+            if !n.kind.eq_ignore_ascii_case("video") {
+                for c in &n.children {
+                    collect_videos(c, out);
+                }
+                return;
+            }
             let vid = if !n.id.is_empty() {
                 n.id.clone()
             } else if n.nid != 0 {
@@ -700,7 +708,7 @@ impl DisplayList {
             } else {
                 String::new()
             };
-            if n.kind.eq_ignore_ascii_case("video") && !vid.is_empty() {
+            if !vid.is_empty() {
                 let g = |k: &str| n.props.get(k).map(|s| s.as_str()).unwrap_or("");
                 let truthy = |k: &str| matches!(g(k), "true" | "1");
                 out.push((

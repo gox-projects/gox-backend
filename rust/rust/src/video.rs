@@ -129,7 +129,8 @@ fn which(name: &str) -> Option<String> {
 /// 同步解码器集合：对每个 node_id 确保 spec 对应的解码器；清理消失节点。
 /// 由 render() 在 DisplayList 构建后调用。
 pub fn sync(specs: &[(String, VideoSpec)]) {
-    let bin = ffmpeg_bin();
+    // ffmpeg_bin() 会锁全局 manager；0 个 video 的帧（绝大多数 UI 帧）不需要
+    // 它。延迟到确实要 spawn 新解码器时再探测，省掉每帧一次锁 + String clone。
     let seen: std::collections::HashSet<String> = specs.iter().map(|(id, _)| id.clone()).collect();
     // 需要停止的旧解码器先摘出来，在释放 manager 锁后再 stop/kill——
     // 解码线程的 bump_seq 会锁 manager，持锁 stop 存在死锁风险。
@@ -177,7 +178,9 @@ pub fn sync(specs: &[(String, VideoSpec)]) {
     for mut d in to_stop {
         d.stop();
     }
-    // 锁外启动新解码器，再写回表。
+    // 锁外启动新解码器，再写回表。ffmpeg 路径只在确实要 spawn 时探测
+    // （内部再锁 manager 取缓存），0 video 帧完全不触及。
+    let bin = if to_spawn.is_empty() { String::new() } else { ffmpeg_bin() };
     for (id, spec) in to_spawn {
         let frame = Arc::new(RwLock::new(None::<VideoFrame>));
         let paused = Arc::new(RwLock::new(!spec.autoplay && !spec.playing));
