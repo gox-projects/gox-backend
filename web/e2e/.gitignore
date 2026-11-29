@@ -1,0 +1,3 @@
+# 构建产物：wasm 探针与 wasm_exec.js 由 run.sh 生成，不入库
+e2e.wasm
+wasm_exec.js
