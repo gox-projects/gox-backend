@@ -501,6 +501,11 @@ pub(crate) struct ShapeDraw {
     pub(crate) video_id: String,
     /// transform:rotate 角度（度，顺时针；0=未旋转）。绘制时由 GPU/CPU 后端绕中心旋转。
     pub(crate) rotate: f32,
+    /// transform:translateX/translateY（像素，右/下为正）。构建 GPUFrame 时烘焙进几何。
+    pub(crate) translate_x: f32,
+    pub(crate) translate_y: f32,
+    /// transform:scale 等比缩放（默认 1）。构建 GPUFrame 时绕盒中心烘焙进几何。
+    pub(crate) scale: f32,
 }
 
 /// text-decoration:line-through 的删除线矩形（覆盖文字内容宽度，x-height 中线）。
@@ -528,6 +533,9 @@ fn strikethrough_shape(x: f32, baseline_y: f32, width: f32, font_size: f32, colo
         video: None,
         video_id: String::new(),
         rotate: 0.0,
+        translate_x: 0.0,
+        translate_y: 0.0,
+        scale: 1.0,
     }
 }
 
@@ -1838,6 +1846,9 @@ impl DisplayList {
                             String::new()
                         },
                         rotate: st.transform.rotate,
+                        translate_x: st.transform.translate_x,
+                        translate_y: st.transform.translate_y,
+                        scale: st.transform.scale,
                     });
                 }
                 // pointer-events:none：节点自身不作为鼠标目标（仍绘制，后代照常

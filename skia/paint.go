@@ -21,6 +21,9 @@ type DrawOp struct {
 	ARGB uint32  // 颜色
 	Radius float32 // 背景圆角半径（rect 时，0=直角）
 	Rotate float32 // transform:rotate 角度（度，顺时针；0=未旋转）
+	TranslateX float32 // transform:translateX（像素，右为正）
+	TranslateY float32 // transform:translateY（像素，下为正）
+	Scale      float32 // transform:scale 等比缩放（默认 1）
 }
 
 func (o DrawOp) String() string {
@@ -320,13 +323,26 @@ func (p *painter) paintTree(n *gxscene.Node, inherited textStyle) {
 		return
 	}
 	box := p.layout[n]
-	// transform:rotate：绕盒子中心旋转（CSS transform-origin 默认 50% 50%），
-	// 作用于节点自身及其整棵子树。Save/RotatePivot/Restore 包裹绘制，矩阵只影响
-	// 这段指令；命中框仍用未旋转的布局矩形（与 Rust/Web 一致性测试口径相同）。
-	rot := parseStyle(n.Props).transform.rotate
-	if rot != 0 && box.W > 0 && box.H > 0 {
+	// transform（translate/rotate/scale）：作用于节点自身及其整棵子树。
+	// CSS transform-origin 默认 50% 50%，故 rotate/scale 绕盒子中心。
+	// Save/…/Restore 包裹绘制，矩阵只影响这段指令；观测面 DrawOp 与命中框仍用
+	// 未变换的布局矩形（与 Rust/Web threeway 一致性测试口径相同）。
+	tr := parseStyle(n.Props).transform
+	hasTransform := tr.rotate != 0 || tr.scale != 1 || tr.translateX != 0 || tr.translateY != 0
+	if hasTransform && box.W > 0 && box.H > 0 {
 		p.canvas.Save()
-		p.canvas.RotatePivot(rot, box.X+box.W/2, box.Y+box.H/2)
+		// 调用顺序 = CSS transform 列表从外到内（平移 → 旋转 → 缩放）；
+		// canvas 矩阵后乘，越晚调用越先作用于点，正好匹配 CSS 的右结合语义。
+		if tr.translateX != 0 || tr.translateY != 0 {
+			p.canvas.Translate(tr.translateX, tr.translateY)
+		}
+		cx, cy := box.X+box.W/2, box.Y+box.H/2
+		if tr.rotate != 0 {
+			p.canvas.RotatePivot(tr.rotate, cx, cy)
+		}
+		if tr.scale != 1 {
+			p.canvas.ScalePivot(tr.scale, cx, cy)
+		}
 		defer p.canvas.Restore()
 	}
 	switch n.Type {
@@ -576,7 +592,7 @@ func (p *painter) paintElement(n *gxscene.Node, box layoutBox) {
 	}
 	// log/hits 始终记录完整（不受脏区裁剪影响），保证对调用方/命中测试透明。
 	if s.hasBg {
-		*p.log = append(*p.log, DrawOp{Kind: "rect", Name: n.Kind, X: box.X, Y: box.Y, W: box.W, H: box.H, ARGB: s.bg, Radius: radiusClamp(resolveRadius(s, box.W, box.H), box.W, box.H), Rotate: s.transform.rotate})
+		*p.log = append(*p.log, DrawOp{Kind: "rect", Name: n.Kind, X: box.X, Y: box.Y, W: box.W, H: box.H, ARGB: s.bg, Radius: radiusClamp(resolveRadius(s, box.W, box.H), box.W, box.H), Rotate: s.transform.rotate, TranslateX: s.transform.translateX, TranslateY: s.transform.translateY, Scale: s.transform.scale})
 	}
 	if p.hits != nil {
 		p.hitAppend(n, box)

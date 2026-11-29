@@ -58,6 +58,12 @@ pub struct GpuFrame {
     /// 一组图元前设置，quad/tex/gradient 构造时读取并写入图元；默认 0。
     /// 这样无需改所有 quad/tex 调用点，也不影响 C ABI 消费者（始终 0）。
     pub pending_rotate: f32,
+    /// 待应用的 transform 平移+等比缩放 [tx, ty, scale]。由调用方在追加某节点
+    /// 的一组图元前设置，quad/tex/gradient 构造时直接把几何变换烘焙进 rect
+    /// （scale 绕盒中心、translate 平移），radius/border 按 scale 缩放。默认
+    /// [0,0,1]。这是仿射几何变换，无需改 WGSL/CPU 后端（它们只看到变换后的
+    /// 矩形）；C ABI 消费者不设置，恒为单位变换。
+    pub pending_transform: [f32; 3],
 }
 
 /// 纹理上传条目。`key` 由调用方给定（如源 Arc 指针 / 视频帧序号），
@@ -140,7 +146,7 @@ pub struct Tex {
 
 impl GpuFrame {
     pub fn new(w: u32, h: u32, clear: [f32; 4]) -> Self {
-        GpuFrame { w, h, clear, uploads: Vec::new(), prims: Vec::new(), pending_rotate: 0.0 }
+        GpuFrame { w, h, clear, uploads: Vec::new(), prims: Vec::new(), pending_rotate: 0.0, pending_transform: [0.0, 0.0, 1.0] }
     }
 
     /// 把全部图元几何从逻辑像素等比放大到物理像素（hiDPI）。
@@ -167,13 +173,31 @@ impl GpuFrame {
         }
     }
 
+    /// 把 transform 的平移+等比缩放烘焙进矩形几何（仿射变换）。
+    /// scale 绕矩形中心（CSS transform-origin 50% 50%），随后平移。
+    /// 与 rotate 组合时：rotate 由 shader 绕"变换后矩形"的中心处理，中心一致，
+    /// 故整体等价于 CSS `translate(...) rotate(...) scale(...)` 语义。
+    /// clip 是祖先 overflow 裁剪（父坐标系），不随本节点 transform 改变。
+    fn xform_rect(&self, rect: [f32; 4], radius: f32, border: f32) -> ([f32; 4], f32, f32) {
+        let [tx, ty, s] = self.pending_transform;
+        if s == 1.0 && tx == 0.0 && ty == 0.0 {
+            return (rect, radius, border);
+        }
+        let [x, y, w, h] = rect;
+        let (cx, cy) = (x + w * 0.5, y + h * 0.5);
+        let (nw, nh) = (w * s, h * s);
+        ([cx + tx - nw * 0.5, cy + ty - nh * 0.5, nw, nh], radius * s, border * s)
+    }
+
     /// 追加一条纯色圆角矩形。
     pub fn quad(&mut self, rect: [f32; 4], clip: [f32; 4], color: [f32; 4], radius: f32, border: f32) {
+        let (rect, radius, border) = self.xform_rect(rect, radius, border);
         self.prims.push(Prim::Quad(Quad { rect, clip, color, radius, border, grad: None, rotate: self.pending_rotate }));
     }
 
     /// 追加一条线性渐变圆角矩形。
     pub fn gradient(&mut self, rect: [f32; 4], clip: [f32; 4], radius: f32, grad: Grad) {
+        let (rect, radius, _) = self.xform_rect(rect, radius, 0.0);
         self.prims.push(Prim::Quad(Quad {
             rect, clip,
             color: [255.0, 255.0, 255.0, 255.0],
@@ -185,6 +209,7 @@ impl GpuFrame {
 
     /// 追加一条纹理四边形。
     pub fn tex(&mut self, rect: [f32; 4], clip: [f32; 4], id: u32, uv: [f32; 4], radius: f32, alpha: f32) {
+        let (rect, radius, _) = self.xform_rect(rect, radius, 0.0);
         self.prims.push(Prim::Tex(Tex { rect, clip, id, uv, radius, alpha, rotate: self.pending_rotate }));
     }
 }
@@ -296,6 +321,46 @@ mod tests {
         f.quad([0.0, 0.0, 1.0, 1.0], [0.0; 4], [0.0; 4], 0.0, 0.0);
         match &f.prims[2] {
             Prim::Quad(q) => assert_eq!(q.rotate, 0.0),
+            _ => panic!("expect quad"),
+        }
+    }
+
+    /// transform:translate/scale 是仿射几何变换，必须烘焙进图元 rect：
+    /// scale=2 绕中心把 [8,8,16,16] 变为 [0,0,32,32]（中心 16,16 不变，
+    /// 左上角 16-16=0），再 translate(+10,-5) → [10,-5,32,32]；
+    /// radius/border 按 scale 放大。
+    #[test]
+    fn pending_transform_baked_into_geom() {
+        let mut f = GpuFrame::new(128, 128, [0.0; 4]);
+        f.pending_transform = [10.0, -5.0, 2.0];
+        f.quad([8.0, 8.0, 16.0, 16.0], [0.0; 4], [255.0; 4], 3.0, 1.0);
+        match &f.prims[0] {
+            Prim::Quad(q) => {
+                for (got, want) in q.rect.iter().zip([10.0, -5.0, 32.0, 32.0]) {
+                    assert!((got - want).abs() < 1e-6, "rect got {:?} want [10,-5,32,32]", q.rect);
+                }
+                assert_eq!(q.radius, 6.0, "radius 未按 scale 缩放");
+                assert_eq!(q.border, 2.0, "border 未按 scale 缩放");
+                assert!((q.clip[2] <= 0.0), "clip 不应被 transform 改变");
+            }
+            _ => panic!("expect quad"),
+        }
+        // gradient/tex 同样应用变换。
+        f.gradient([8.0, 8.0, 16.0, 16.0], [0.0; 4], 0.0, Grad { dx: 1.0, dy: 0.0, stops: vec![] });
+        f.tex([8.0, 8.0, 16.0, 16.0], [0.0; 4], 1, [0.0; 4], 0.0, 1.0);
+        match &f.prims[1] {
+            Prim::Quad(q) => assert!((q.rect[0] - 10.0).abs() < 1e-6),
+            _ => panic!("expect quad"),
+        }
+        match &f.prims[2] {
+            Prim::Tex(t) => assert!((t.rect[0] - 10.0).abs() < 1e-6),
+            _ => panic!("expect tex"),
+        }
+        // 复位后不再变换（避免泄漏到无 transform 兄弟节点）。
+        f.pending_transform = [0.0, 0.0, 1.0];
+        f.quad([8.0, 8.0, 16.0, 16.0], [0.0; 4], [0.0; 4], 0.0, 0.0);
+        match &f.prims[3] {
+            Prim::Quad(q) => assert_eq!(q.rect, [8.0, 8.0, 16.0, 16.0]),
             _ => panic!("expect quad"),
         }
     }

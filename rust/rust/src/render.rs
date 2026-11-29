@@ -447,6 +447,10 @@ impl Renderer {
             // pending_rotate 由 quad/tex/gradient 构造时读取；每个绘制节点在此重设，
             // 提前 continue 的节点不产生图元，故不会泄漏到下一节点。
             f.pending_rotate = s.rotate;
+            // transform:translate/scale：仿射几何变换，quad/tex/gradient 构造时
+            // 烘焙进 rect（scale 绕盒中心、translate 平移），C ABI/无 transform
+            // 节点保持 [0,0,1] 单位变换。本节点所有图元统一消费。
+            f.pending_transform = [s.translate_x, s.translate_y, s.scale];
             let clip = gx_gpu::clip_of(s.clip);
             // 与祖先 overflow 裁剪矩形求交；完全在外则跳过（与旧管线同口径）。
             let (rx, ry, rw, rh) = match clip_rect_xywh(s.clip, s.x, s.y, s.w, s.h) {
@@ -1933,6 +1937,9 @@ mod threeway_tests {
         w: f32,
         h: f32,
         rotate: f32,
+        tx: f32,
+        ty: f32,
+        scale: f32,
     }
     #[derive(Clone)]
     struct TwText {
@@ -1955,6 +1962,9 @@ mod threeway_tests {
                     w: s.w,
                     h: s.h,
                     rotate: s.rotate,
+                    tx: s.translate_x,
+                    ty: s.translate_y,
+                    scale: s.scale,
                 });
             }
         }
@@ -2043,8 +2053,8 @@ mod threeway_tests {
                 }
                 match kind {
                     "transform" => {
-                        // 观测面记录 transform:rotate 角度（真实像素旋转由 GPU/CPU
-                        // 后端绕中心完成，headless 只断言 rotate 被解析并填充到绘制指令）。
+                        // 观测面记录 transform 三分量（真实像素变换由 GPU/CPU
+                        // 后端作用于几何，headless 只断言 transform 被解析并填充到绘制指令）。
                         let bg = e["bg"].as_str().unwrap_or("");
                         match first_rect(bg) {
                             None => case_fails.push(format!(
@@ -2052,13 +2062,34 @@ mod threeway_tests {
                                 name, bg
                             )),
                             Some(r) => {
-                                let want = e["rotate"].as_f64().unwrap_or(0.0);
                                 let tol = e["tol"].as_f64().unwrap_or(1.0);
-                                if !near(r.rotate, want, tol) {
+                                let rot = e["rotate"].as_f64().unwrap_or(0.0);
+                                if !near(r.rotate, rot, tol) {
                                     case_fails.push(format!(
                                         "[rust] {}: transform {} rotate={:.1} want {}（transform 未被消费）",
-                                        name, bg, r.rotate, want
+                                        name, bg, r.rotate, rot
                                     ));
+                                }
+                                if let Some(want) = e["tx"].as_f64() {
+                                    if !near(r.tx, want, tol) {
+                                        case_fails.push(format!(
+                                            "[rust] {}: transform {} tx={:.1} want {}", name, bg, r.tx, want
+                                        ));
+                                    }
+                                }
+                                if let Some(want) = e["ty"].as_f64() {
+                                    if !near(r.ty, want, tol) {
+                                        case_fails.push(format!(
+                                            "[rust] {}: transform {} ty={:.1} want {}", name, bg, r.ty, want
+                                        ));
+                                    }
+                                }
+                                if let Some(want) = e["scale"].as_f64() {
+                                    if !near(r.scale, want, 0.01) {
+                                        case_fails.push(format!(
+                                            "[rust] {}: transform {} scale={:.2} want {}", name, bg, r.scale, want
+                                        ));
+                                    }
                                 }
                             }
                         }
@@ -2308,6 +2339,9 @@ mod region_tests {
             video: None,
             video_id: String::new(),
             rotate: 0.0,
+            translate_x: 0.0,
+            translate_y: 0.0,
+            scale: 1.0,
         });
         // 透明节点（无 bg 无图片）：不算内容。
         dl.shapes.push(ShapeDraw {
@@ -2327,6 +2361,9 @@ mod region_tests {
             video: None,
             video_id: String::new(),
             rotate: 0.0,
+            translate_x: 0.0,
+            translate_y: 0.0,
+            scale: 1.0,
         });
         // opacity=0 的内容：整树不可见，剔除。
         dl.shapes.push(ShapeDraw {
@@ -2346,6 +2383,9 @@ mod region_tests {
             video: None,
             video_id: String::new(),
             rotate: 0.0,
+            translate_x: 0.0,
+            translate_y: 0.0,
+            scale: 1.0,
         });
         // 无 bg 的可交互命中框：必须可点。
         dl.hitboxes.push((100.0, 200.0, 50.0, 25.0, 7, "onclick".into(), false, ClipRect::default(), String::new()));

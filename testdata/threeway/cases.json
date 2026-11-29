@@ -1567,6 +1567,81 @@
           "value": "rotate(180deg)"
         }
       ]
+    },
+    {
+      "name": "transform-translate-scale-card",
+      "_comment": "RN 入场动画（cavos-labs/cavos-mobile app/Investments.js mainCard：transform:[{translateY:slideAnim 30→0},{scale:scaleAnim 0.95→1}]，卡片滑入+放大）。三端须解析 translateY/scale 并记录到绘制指令；Skia/Rust 绘制端须把仿射变换烘焙进几何；Web 原样透传 CSS。",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "300",
+          "height": "220"
+        },
+        "children": [
+          {
+            "kind": "div",
+            "name": "mainCard",
+            "props": {
+              "bg": "#1e293b",
+              "width": "200",
+              "height": "120",
+              "transform": "translateY(30px) scale(0.95)"
+            }
+          }
+        ]
+      },
+      "expect": [
+        {
+          "kind": "transform",
+          "bg": "#1e293b",
+          "ty": 30,
+          "scale": 0.95,
+          "tol": 1
+        },
+        {
+          "kind": "style",
+          "name": "mainCard",
+          "prop": "transform",
+          "value": "translateY(30px) scale(0.95)"
+        }
+      ]
+    },
+    {
+      "name": "transform-translate-x",
+      "_comment": "RN 侧滑入场（translateX 常见于抽屉/slide-in，如 styleobj.js keyframe translateX）。三端须解析 translateX 并记录到绘制指令；Web 原样透传 CSS。",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "300",
+          "height": "120"
+        },
+        "children": [
+          {
+            "kind": "div",
+            "name": "slide",
+            "props": {
+              "bg": "#2563eb",
+              "width": "80",
+              "height": "40",
+              "transform": "translateX(-40px)"
+            }
+          }
+        ]
+      },
+      "expect": [
+        {
+          "kind": "transform",
+          "bg": "#2563eb",
+          "tx": -40,
+          "tol": 1
+        },
+        {
+          "kind": "style",
+          "name": "slide",
+          "prop": "transform",
+          "value": "translateX(-40px)"
+        }
+      ]
     }
   ]
 }

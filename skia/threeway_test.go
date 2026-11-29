@@ -44,6 +44,9 @@ type twExpect struct {
 	Dx     float64  `json:"dx"`
 	Dy     float64  `json:"dy"`
 	Rotate float64  `json:"rotate"`
+	TranslateX *float64 `json:"tx"` // transform 校验：指针区分未给/给 0
+	TranslateY *float64 `json:"ty"`
+	Scale      *float64 `json:"scale"`
 	Tol    float64  `json:"tol"`
 	Bgs    []string `json:"bgs"`
 	Target string   `json:"target"`
@@ -119,6 +122,9 @@ type twRect struct {
 	X       float32 `json:"x"`
 	Y, W, H float32
 	Rotate  float32 `json:"rotate,omitempty"`
+	TranslateX float32 `json:"tx,omitempty"`
+	TranslateY float32 `json:"ty,omitempty"`
+	Scale      float32 `json:"scale,omitempty"`
 }
 
 type twText struct {
@@ -139,7 +145,7 @@ func twObserve(w *Window) twObservations {
 	for _, op := range w.log {
 		switch op.Kind {
 		case "rect":
-			obs.Rects = append(obs.Rects, twRect{Bg: twHex(op.ARGB), X: op.X, Y: op.Y, W: op.W, H: op.H, Rotate: op.Rotate})
+			obs.Rects = append(obs.Rects, twRect{Bg: twHex(op.ARGB), X: op.X, Y: op.Y, W: op.W, H: op.H, Rotate: op.Rotate, TranslateX: op.TranslateX, TranslateY: op.TranslateY, Scale: op.Scale})
 		case "text":
 			obs.Texts = append(obs.Texts, twText{Text: op.Name, X: op.X, Y: op.Y})
 		}
@@ -189,8 +195,8 @@ func twEvalSkia(c twCase, o *twObservations) []string {
 	for _, e := range c.Expect {
 		switch e.Kind {
 		case "transform":
-			// 观测面记录 transform:rotate 角度（真实像素旋转由 canvas 矩阵完成，
-			// headless 无法测像素；此处断言 rotate 被解析并记录到绘制指令）。
+			// 观测面记录 transform 三分量（真实像素变换由 canvas 矩阵完成，
+			// headless 无法测像素；此处断言 transform 被解析并记录到绘制指令）。
 			r, ok := o.firstRect(e.Bg)
 			if !ok {
 				fails = append(fails, fmt.Sprintf("transform %s: 矩形未绘制", e.Bg))
@@ -198,6 +204,21 @@ func twEvalSkia(c twCase, o *twObservations) []string {
 			}
 			if d := abs(r.Rotate - float32(e.Rotate)); d > float32(e.Tol) {
 				fails = append(fails, fmt.Sprintf("transform %s rotate=%.1f want %.1f（transform 未被消费）", e.Bg, r.Rotate, e.Rotate))
+			}
+			if e.TranslateX != nil {
+				if d := abs(r.TranslateX - float32(*e.TranslateX)); d > float32(e.Tol) {
+					fails = append(fails, fmt.Sprintf("transform %s tx=%.1f want %.1f", e.Bg, r.TranslateX, *e.TranslateX))
+				}
+			}
+			if e.TranslateY != nil {
+				if d := abs(r.TranslateY - float32(*e.TranslateY)); d > float32(e.Tol) {
+					fails = append(fails, fmt.Sprintf("transform %s ty=%.1f want %.1f", e.Bg, r.TranslateY, *e.TranslateY))
+				}
+			}
+			if e.Scale != nil {
+				if d := abs(r.Scale - float32(*e.Scale)); d > float32(e.Tol) {
+					fails = append(fails, fmt.Sprintf("transform %s scale=%.2f want %.2f", e.Bg, r.Scale, *e.Scale))
+				}
 			}
 		case "rect":
 			r, ok := o.firstRect(e.Bg)
