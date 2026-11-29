@@ -375,3 +375,58 @@ func TestBorderRadiusPercentPaint(t *testing.T) {
 	}
 	t.Errorf("DrawLog 应含 div rect, log=%v", w.DrawLog())
 }
+
+// TestEdgeBorderParse：RN 列表分隔线写法 borderBottomWidth + borderColor（或 borderBottomColor）。
+// GX 三端只认统一 border/border-width，忽略单边 → 商品列表行之间无分隔线。
+func TestEdgeBorderParse(t *testing.T) {
+	s := parseStyle(map[string]any{
+		"border-bottom-width": "0.5", "border-color": "#cccccc",
+	})
+	if s.edgeW[2] != 0.5 {
+		t.Errorf("border-bottom-width=0.5 → edgeW[bottom]=%v, want 0.5", s.edgeW[2])
+	}
+	if s.edgeC[2] != 0xffcccccc {
+		t.Errorf("border-color 应作为单边默认色 → edgeC[bottom]=%#08x, want #cccccc", s.edgeC[2])
+	}
+	// borderBottomColor 单独覆盖该边，且 borderTopColor 不影响 bottom。
+	s2 := parseStyle(map[string]any{
+		"border-top-width": "1", "border-top-color": "#dbdada",
+		"border-bottom-color": "#ff0000",
+	})
+	if s2.edgeW[0] != 1 || s2.edgeC[0] != 0xffdbdada {
+		t.Errorf("top 边解析错误: edgeW[top]=%v edgeC[top]=%#08x", s2.edgeW[0], s2.edgeC[0])
+	}
+	if s2.edgeW[2] != 0 {
+		t.Errorf("只声明 top width，bottom 不应有边框, edgeW[bottom]=%v", s2.edgeW[2])
+	}
+}
+
+// TestEdgeBorderPaint：端到端验证单边边框进入绘制日志。
+func TestEdgeBorderPaint(t *testing.T) {
+	tpl := gxscene.Template{Ops: []gxscene.Op{
+		{Code: gxscene.OpElem, Arg: "div"},
+		{Code: gxscene.OpAttr, Key: "width", Arg: "80"},
+		{Code: gxscene.OpAttr, Key: "height", Arg: "20"},
+		{Code: gxscene.OpAttr, Key: "border-bottom-width", Arg: "0.5"},
+		{Code: gxscene.OpAttr, Key: "border-bottom-color", Arg: "#cccccc"},
+		{Code: gxscene.OpClose},
+	}}
+	w := NewWindow()
+	app, err := gxapp.OpenWith(gxTestConfig(200, 100), w)
+	if err != nil {
+		t.Fatalf("OpenWith: %v", err)
+	}
+	defer app.Close()
+	if err := app.Render(func() any { return gxscene.Render(tpl) }); err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	found := false
+	for _, op := range w.DrawLog() {
+		if op.Kind == "border-edge" && op.Name == "bottom" && op.W > 0 && op.H > 0 && op.H < 2 {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("DrawLog 应含 bottom 单边边框（细横条）, log=%v", w.DrawLog())
+	}
+}

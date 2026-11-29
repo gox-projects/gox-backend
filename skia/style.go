@@ -63,6 +63,16 @@ const (
 	propRadius       = "border-radius"
 	propBorder       = "border"
 	propBorderWidth  = "border-width"
+	// 单边边框（RN 列表分隔线 borderBottomWidth:0.5 + borderColor 的经典写法）
+	propBorderTopWidth    = "border-top-width"
+	propBorderRightWidth  = "border-right-width"
+	propBorderBottomWidth = "border-bottom-width"
+	propBorderLeftWidth   = "border-left-width"
+	propBorderTopColor    = "border-top-color"
+	propBorderRightColor  = "border-right-color"
+	propBorderBottomColor = "border-bottom-color"
+	propBorderLeftColor   = "border-left-color"
+	propBorderColor       = "border-color"
 	propOpacity      = "opacity"
 	propDirection    = "flex-direction"
 	propWrap         = "flex-wrap"
@@ -250,6 +260,11 @@ type style struct {
 	border      uint32 // ARGB
 	hasBorder   bool
 	borderWidth float32
+	// 单边边框：索引 0..3 = top/right/bottom/left；width>0 表示该边单独绘制。
+	// 统一 border-color / border-width 作为四边默认值，单边属性覆盖对应边。
+	edgeW   [4]float32
+	edgeC   [4]uint32
+	hasEdge bool // 是否有任一单边边框属性被声明（绘制走逐边矩形而非统一 stroke）
 	shadow      boxShadow
 	hasShadow   bool
 
@@ -472,6 +487,35 @@ func parseStyle(props map[string]any) style {
 	if v, ok := propString(props[propBorder]); ok {
 		if c, ok := parseColor(v); ok {
 			s.border, s.hasBorder = c, true
+		}
+	}
+	// 单边边框：border-color / border 作为四边默认色，border-width 作为默认宽，
+	// 各边专属属性覆盖。这样 RN 的 borderBottomWidth+borderColor 得到「只有底边」。
+	defColor := uint32(0xff000000)
+	if s.hasBorder {
+		defColor = s.border
+	}
+	if v, ok := propString(props[propBorderColor]); ok {
+		if c, ok := parseColor(v); ok {
+			defColor = c
+		}
+	}
+	for i := 0; i < 4; i++ {
+		s.edgeW[i] = s.borderWidth
+		s.edgeC[i] = defColor
+	}
+	for i, key := range []string{propBorderTopWidth, propBorderRightWidth, propBorderBottomWidth, propBorderLeftWidth} {
+		if v, ok := propNum(props[key]); ok && v >= 0 {
+			s.edgeW[i] = float32(v)
+			s.hasEdge = true
+		}
+	}
+	for i, key := range []string{propBorderTopColor, propBorderRightColor, propBorderBottomColor, propBorderLeftColor} {
+		if v, ok := propString(props[key]); ok {
+			if c, ok := parseColor(v); ok {
+				s.edgeC[i] = c
+				s.hasEdge = true
+			}
 		}
 	}
 	// 定位：sticky 参与 flex 流（Yoga 保持 relative），吸附在坐标 walk 阶段处理。

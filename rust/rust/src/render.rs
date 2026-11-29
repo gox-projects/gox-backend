@@ -649,6 +649,23 @@ impl Renderer {
                     );
                 }
             }
+            // 单边边框（RN 列表分隔线）：每边画细矩形，只画 width>0 的边。
+            // 索引 0..3 = top/right/bottom/left；带 alpha 与 opacity。
+            if let Some(edges) = s.edges {
+                let mut edge_quad = |ex: f32, ey: f32, ew: f32, eh: f32, c: (u8, u8, u8, u8)| {
+                    if ew <= 0.0 || eh <= 0.0 {
+                        return;
+                    }
+                    let a = Self::border_draw_alpha(c.3, s.alpha);
+                    if a > 0.0 {
+                        f.quad([ex, ey, ew, eh], clip, [c.0 as f32, c.1 as f32, c.2 as f32, a], 0.0, 0.0);
+                    }
+                };
+                edge_quad(rx, ry, rw, edges[0].1, edges[0].0);                 // top
+                edge_quad(rx + rw - edges[1].1, ry, edges[1].1, rh, edges[1].0); // right
+                edge_quad(rx, ry + rh - edges[2].1, rw, edges[2].1, edges[2].0); // bottom
+                edge_quad(rx, ry, edges[3].1, rh, edges[3].0);                 // left
+            }
         }
         // 三端统一 selection：在文字层之前画选区背景矩形（glyphon 文字随后绘制）。
         // 区间是 rune 索引，用与 measure_text 一致的估算口径换算像素宽度。
@@ -1792,6 +1809,25 @@ mod parity_tests {
             dl.shapes.iter().map(|s| (s.x, s.y, s.w, s.h, s.radius)).collect::<Vec<_>>()
         );
     }
+
+    #[test]
+    fn edge_border_bottom() {
+        // RN 列表分隔线：borderBottomWidth:0.5 + borderColor:#ccc → 只有底边。
+        // 修复前 GX 忽略单边边框，edges=None（无分隔线）。
+        let root = div(
+            "row",
+            &[("width", "200"), ("height", "40"), ("border-bottom-width", "0.5"), ("border-color", "#cccccc")],
+            vec![],
+        );
+        let dl =
+            DisplayList::from_scene(&root, 300.0, 100.0, &mut crate::layout::LayoutCache::new());
+        let with_edges: Vec<_> = dl.shapes.iter().filter_map(|s| s.edges.as_ref()).collect();
+        assert!(!with_edges.is_empty(), "应有单边边框 ShapeDraw, shapes={:?}", dl.shapes.iter().map(|s| s.edges).collect::<Vec<_>>());
+        let e = with_edges[0];
+        assert!((e[2].1 - 0.5).abs() < 0.01, "bottom 边宽应为 0.5, got {}", e[2].1);
+        assert!(e[0].1 == 0.0 && e[1].1 == 0.0 && e[3].1 == 0.0, "只应有底边, edges={:?}", e);
+        assert_eq!(e[2].0, (204, 204, 204, 255), "底边色应为 #ccc, got {:?}", e[2].0);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2206,6 +2242,7 @@ mod region_tests {
             bg_gradient: None,
             radius: 0.0,
             border: None,
+            edges: None,
             shadow: None,
             clip: ClipRect::default(),
             img: None,
@@ -2223,6 +2260,7 @@ mod region_tests {
             bg_gradient: None,
             radius: 0.0,
             border: None,
+            edges: None,
             shadow: None,
             clip: ClipRect::default(),
             img: None,
@@ -2240,6 +2278,7 @@ mod region_tests {
             bg_gradient: None,
             radius: 0.0,
             border: None,
+            edges: None,
             shadow: None,
             clip: ClipRect::default(),
             img: None,

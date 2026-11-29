@@ -476,6 +476,10 @@ pub(crate) struct ShapeDraw {
     /// 描边色（含 alpha）与线宽。CSS border 可为半透明高光（如 #ffffff14），
     /// alpha 必须保留并在 draw 时乘入，否则发丝高光被画成纯白实线。
     pub(crate) border: Option<((u8, u8, u8, u8), f32)>,
+    /// 单边边框（RN 列表分隔线 borderBottomWidth:0.5 + borderColor）。
+    /// 索引 0..3 = top/right/bottom/left，每项是 (RGBA, width)；width=0 表示该边不画。
+    /// Some 时与统一 border 互斥（逐边矩形代替统一 stroke）。
+    pub(crate) edges: Option<[((u8, u8, u8, u8), f32); 4]>,
     pub(crate) shadow: Option<crate::style::BoxShadow>,
     pub(crate) clip: ClipRect,
     /// img 原语：解码后的图片 + object-fit；None 表示普通矩形。
@@ -512,6 +516,7 @@ fn strikethrough_shape(x: f32, baseline_y: f32, width: f32, font_size: f32, colo
         bg_gradient: None,
         radius: 0.0,
         border: None,
+        edges: None,
         shadow: None,
         clip,
         img: None,
@@ -1703,6 +1708,31 @@ impl DisplayList {
                     let rgba = crate::style::parse_color_rgba(c).unwrap_or((255, 255, 255, 255));
                     (rgba, bw)
                 });
+                // 单边边框（RN borderBottomWidth:0.5 + borderColor）：
+                // border-color / border 为四边默认色，border-width 为默认宽，单边属性覆盖。
+                // 与 Skia 同口径；有单边声明时统一 border 让位（互斥）。
+                let def_color = p("border-color")
+                    .and_then(crate::style::parse_color_rgba)
+                    .or_else(|| border.map(|b| b.0))
+                    .unwrap_or((0, 0, 0, 255));
+                let def_width = p("border-width").and_then(parse_px).unwrap_or(0.0);
+                let mut edges: [((u8, u8, u8, u8), f32); 4] =
+                    [(def_color, def_width), (def_color, def_width), (def_color, def_width), (def_color, def_width)];
+                let mut has_edge = false;
+                for (i, k) in ["border-top-width", "border-right-width", "border-bottom-width", "border-left-width"].iter().enumerate() {
+                    if let Some(v) = p(k).and_then(parse_px) {
+                        edges[i].1 = v;
+                        has_edge = true;
+                    }
+                }
+                for (i, k) in ["border-top-color", "border-right-color", "border-bottom-color", "border-left-color"].iter().enumerate() {
+                    if let Some(c) = p(k).and_then(crate::style::parse_color_rgba) {
+                        edges[i].0 = c;
+                        has_edge = true;
+                    }
+                }
+                let edges = if has_edge { Some(edges) } else { None };
+                let border = if has_edge { None } else { border };
                 if !clip_rejects(my_clip, x, y, w, h) {
                     // img 原语：<img src> 走原生解码（data URI / 本地路径），与 Go 端
                     // runtime/imgutil 的 src 语义一致。解码按 src 缓存（image.rs）。
@@ -1756,6 +1786,7 @@ impl DisplayList {
                         bg_gradient,
                         radius,
                         border,
+                        edges,
                         shadow: st.shadow.clone(),
                         clip: my_clip,
                         img,

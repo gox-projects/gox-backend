@@ -1326,6 +1326,44 @@
           "value": "50%"
         }
       ]
+    },
+    {
+      "name": "edge-border-list-divider",
+      "_comment": "RN 列表分隔线 borderBottomWidth:0.5 + borderColor。Web 浏览器原生；Skia/Rust 的 parseNum 只认统一 border，新增单边解析（各自单元测试验证绘制）。",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "200",
+          "height": "40"
+        },
+        "children": [
+          {
+            "name": "row",
+            "kind": "div",
+            "props": {
+              "width": "200",
+              "height": "40",
+              "border-bottom-width": "0.5",
+              "border-color": "#cccccc"
+            },
+            "children": []
+          }
+        ]
+      },
+      "expect": [
+        {
+          "kind": "style",
+          "name": "row",
+          "prop": "border-bottom-width",
+          "value": "0.5"
+        },
+        {
+          "kind": "style",
+          "name": "row",
+          "prop": "border-color",
+          "value": "#cccccc"
+        }
+      ]
     }
   ]
 }

@@ -530,7 +530,8 @@ func (p *painter) paintElement(n *gxscene.Node, box layoutBox) {
 			*p.log = append(*p.log, DrawOp{Kind: "rich-text", Name: coloredText, X: box.X, Y: box.Y, W: box.W, H: box.H, ARGB: s.color})
 		}
 		// 描边：用 stroke 样式沿矩形（或圆角矩形）边缘绘制。
-		if s.hasBorder && s.borderWidth > 0 {
+		// hasEdge 时改由下方逐边矩形绘制（单边边框，RN 列表分隔线写法）。
+		if s.hasBorder && s.borderWidth > 0 && !s.hasEdge {
 			paint := sk.NewPaint()
 			paint.SetColor(sk.Color(s.border))
 			paint.SetStyle(sk.PaintStyleStroke)
@@ -542,6 +543,25 @@ func (p *painter) paintElement(n *gxscene.Node, box layoutBox) {
 				p.canvas.DrawRect(rect, paint)
 			}
 			paint.Delete()
+		}
+		// 单边边框：每边按宽度画细矩形，只画 width>0 的边。与统一 border 互斥。
+		if s.hasEdge {
+			edgeRect := func(x, y, w, hh float32, c uint32, i int) {
+				if w <= 0 || hh <= 0 {
+					return
+				}
+				paint := sk.NewPaint()
+				paint.SetColor(sk.Color(c))
+				paint.SetAntiAlias(true)
+				p.canvas.DrawRect(sk.RectMakeXYWH(x, y, w, hh), paint)
+				paint.Delete()
+				*p.log = append(*p.log, DrawOp{Kind: "border-edge", Name: []string{"top", "right", "bottom", "left"}[i], X: x, Y: y, W: w, H: hh, ARGB: c})
+			}
+			// 索引 0..3 = top/right/bottom/left
+			edgeRect(box.X, box.Y, box.W, s.edgeW[0], s.edgeC[0], 0)
+			edgeRect(box.X+box.W-s.edgeW[1], box.Y, s.edgeW[1], box.H, s.edgeC[1], 1)
+			edgeRect(box.X, box.Y+box.H-s.edgeW[2], box.W, s.edgeW[2], s.edgeC[2], 2)
+			edgeRect(box.X, box.Y, s.edgeW[3], box.H, s.edgeC[3], 3)
 		}
 	}
 	// log/hits 始终记录完整（不受脏区裁剪影响），保证对调用方/命中测试透明。
