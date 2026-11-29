@@ -1773,6 +1773,25 @@ mod parity_tests {
         let strikes: Vec<_> = dl.shapes.iter().filter(|s| s.h > 0.0 && s.h <= 2.0 && s.w > 0.0).collect();
         assert!(!strikes.is_empty(), "应产出至少一条删除线矩形, shapes={:?}", dl.shapes.iter().map(|s| (s.x, s.y, s.w, s.h)).collect::<Vec<_>>());
     }
+
+    #[test]
+    fn border_radius_percent() {
+        // CSS border-radius:50% 画圆形头像：100×100 盒子的圆角半径应为 50。
+        // parse_px 不认 %，修复前 radius=0（直角方块）。
+        let root = div(
+            "avatar",
+            &[("width", "100"), ("height", "100"), ("bg", "#ff0000"), ("border-radius", "50%")],
+            vec![],
+        );
+        let dl =
+            DisplayList::from_scene(&root, 200.0, 200.0, &mut crate::layout::LayoutCache::new());
+        let bg = dl.shapes.iter().find(|s| s.w > 0.0 && s.h > 0.0 && (s.radius - 50.0).abs() < 1.5);
+        assert!(
+            bg.is_some(),
+            "border-radius:50%% 的 100×100 盒子应画 r≈50 圆角, shapes={:?}",
+            dl.shapes.iter().map(|s| (s.x, s.y, s.w, s.h, s.radius)).collect::<Vec<_>>()
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------

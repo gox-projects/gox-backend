@@ -1294,6 +1294,38 @@
           "value": "line-through"
         }
       ]
+    },
+    {
+      "name": "border-radius-percent-avatar",
+      "_comment": "圆形头像 border-radius:50%（CSS/RN 常用）。Web 浏览器原生；Skia/Rust 的 propNum/parse_px 不认 %，已在各自单元测试验证按盒子短边换算圆角。",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "200",
+          "height": "40"
+        },
+        "children": [
+          {
+            "name": "avatar",
+            "kind": "div",
+            "props": {
+              "width": "100",
+              "height": "100",
+              "bg": "#ff0000",
+              "border-radius": "50%"
+            },
+            "children": []
+          }
+        ]
+      },
+      "expect": [
+        {
+          "kind": "style",
+          "name": "avatar",
+          "prop": "border-radius",
+          "value": "50%"
+        }
+      ]
     }
   ]
 }

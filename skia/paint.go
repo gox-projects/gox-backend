@@ -2,6 +2,7 @@ package skia
 
 import (
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -18,6 +19,7 @@ type DrawOp struct {
 	X, Y float32 // 绘制起点
 	W, H float32 // 尺寸（text 时 W/H 为估算）
 	ARGB uint32  // 颜色
+	Radius float32 // 背景圆角半径（rect 时，0=直角）
 }
 
 func (o DrawOp) String() string {
@@ -446,7 +448,7 @@ func (p *painter) paintElement(n *gxscene.Node, box layoutBox) {
 		rect := sk.RectMakeXYWH(box.X, box.Y, box.W, h)
 		// box-shadow：在背景之前画多层半透明圆角矩形近似（与 Rust 端同算法）。
 		if s.hasShadow {
-			p.paintShadow(s.shadow, box, s.radius)
+			p.paintShadow(s.shadow, box, resolveRadius(s, box.W, h))
 		}
 		if s.hasBg {
 			paint := sk.NewPaint()
@@ -458,7 +460,7 @@ func (p *painter) paintElement(n *gxscene.Node, box layoutBox) {
 			if a := s.opacity; a >= 0 && a < 1 {
 				paint.SetAlpha(uint32(a * 255))
 			}
-			if r := radiusClamp(s.radius, box.W, h); r > 0 {
+			if r := radiusClamp(resolveRadius(s, box.W, h), box.W, h); r > 0 {
 				p.canvas.DrawRoundRect(rect, r, r, paint)
 			} else {
 				p.canvas.DrawRect(rect, paint)
@@ -534,7 +536,7 @@ func (p *painter) paintElement(n *gxscene.Node, box layoutBox) {
 			paint.SetStyle(sk.PaintStyleStroke)
 			paint.SetStrokeWidth(s.borderWidth)
 			paint.SetAntiAlias(true)
-			if r := radiusClamp(s.radius, box.W, h); r > 0 {
+			if r := radiusClamp(resolveRadius(s, box.W, h), box.W, h); r > 0 {
 				p.canvas.DrawRoundRect(rect, r, r, paint)
 			} else {
 				p.canvas.DrawRect(rect, paint)
@@ -544,7 +546,7 @@ func (p *painter) paintElement(n *gxscene.Node, box layoutBox) {
 	}
 	// log/hits 始终记录完整（不受脏区裁剪影响），保证对调用方/命中测试透明。
 	if s.hasBg {
-		*p.log = append(*p.log, DrawOp{Kind: "rect", Name: n.Kind, X: box.X, Y: box.Y, W: box.W, H: box.H, ARGB: s.bg})
+		*p.log = append(*p.log, DrawOp{Kind: "rect", Name: n.Kind, X: box.X, Y: box.Y, W: box.W, H: box.H, ARGB: s.bg, Radius: radiusClamp(resolveRadius(s, box.W, box.H), box.W, box.H)})
 	}
 	if p.hits != nil {
 		p.hitAppend(n, box)
@@ -892,6 +894,19 @@ func maxF(a, b float32) float32 {
 }
 
 // radiusClamp 把圆角半径限制在短边一半以内（避免圆角重叠产生伪影）。
+// resolveRadius 把 style 的圆角（绝对值或百分比）解析为像素半径。
+// 百分比按盒子短边换算：CSS border-radius:50% 在正方形上画正圆、长条上画胶囊端。
+func resolveRadius(s style, w, h float32) float32 {
+	if !math.IsNaN(float64(s.radiusPct)) {
+		short := minF(w, h)
+		if short < 0 {
+			short = 0
+		}
+		return short * s.radiusPct / 100
+	}
+	return s.radius
+}
+
 func radiusClamp(r, w, h float32) float32 {
 	if r <= 0 {
 		return 0

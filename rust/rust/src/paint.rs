@@ -1686,7 +1686,15 @@ impl DisplayList {
                 } else {
                     bg_raw.and_then(crate::text_effects::parse_linear_gradient)
                 };
-                let radius = p("border-radius").and_then(parse_px).unwrap_or(0.0);
+                // border-radius：数值/px 为绝对值；"50%" 按盒子短边换算（CSS 圆形头像，
+                // 与 Skia resolveRadius 同口径）。parse_px 不认 %，需单独解析。
+                let radius = p("border-radius")
+                    .and_then(|v| {
+                        crate::style::parse_percent(v)
+                            .map(|pct| w.min(h).max(0.0) * pct / 100.0)
+                            .or_else(|| parse_px(v))
+                    })
+                    .unwrap_or(0.0);
                 let border = p("border").map(|c| {
                     let bw = p("border-width").and_then(parse_px).unwrap_or(1.0);
                     // 与背景色同理：border 可能是半透明高光 token（#ffffff14 = 8% 白），

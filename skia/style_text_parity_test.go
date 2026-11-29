@@ -1,6 +1,7 @@
 package skia
 
 import (
+	"math"
 	"strings"
 	"testing"
 
@@ -321,4 +322,56 @@ func TestTextDecorationLineThroughPaint(t *testing.T) {
 	if !found {
 		t.Errorf("DrawLog 应含 strikethrough 指令, log=%v", w.DrawLog())
 	}
+}
+
+// TestBorderRadiusPercent：CSS/RN border-radius:"50%" 画圆形头像（Web 原生支持）。
+// 与百分比尺寸同源：propNum/parse_px 不认 %，圆角退化为 0 → 头像变方块。
+func TestBorderRadiusPercent(t *testing.T) {
+	cases := map[string]float32{
+		"50%": 50, "33.3%": 33.3, "100%": 100, "0%": 0,
+	}
+	for in, want := range cases {
+		s := parseStyle(map[string]any{"border-radius": in})
+		if s.radiusPct != want {
+			t.Errorf("border-radius=%q → radiusPct=%v, want %v", in, s.radiusPct, want)
+		}
+	}
+	// 数值/px 仍走绝对值路径，radiusPct 保持 NaN。
+	for _, in := range []string{"12", "8px"} {
+		s := parseStyle(map[string]any{"border-radius": in})
+		if !math.IsNaN(float64(s.radiusPct)) {
+			t.Errorf("border-radius=%q 应为绝对像素, radiusPct=%v", in, s.radiusPct)
+		}
+	}
+}
+
+// TestBorderRadiusPercentPaint：端到端验证百分比圆角进入绘制。
+// 100×100 方块 border-radius:50% 应画出半径 50 的圆角（短边×50%）。
+func TestBorderRadiusPercentPaint(t *testing.T) {
+	tpl := gxscene.Template{Ops: []gxscene.Op{
+		{Code: gxscene.OpElem, Arg: "div"},
+		{Code: gxscene.OpAttr, Key: "width", Arg: "100"},
+		{Code: gxscene.OpAttr, Key: "height", Arg: "100"},
+		{Code: gxscene.OpAttr, Key: "bg", Arg: "#ff0000"},
+		{Code: gxscene.OpAttr, Key: "border-radius", Arg: "50%"},
+		{Code: gxscene.OpClose},
+	}}
+	w := NewWindow()
+	app, err := gxapp.OpenWith(gxTestConfig(200, 200), w)
+	if err != nil {
+		t.Fatalf("OpenWith: %v", err)
+	}
+	defer app.Close()
+	if err := app.Render(func() any { return gxscene.Render(tpl) }); err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	for _, op := range w.DrawLog() {
+		if op.Kind == "rect" && op.Name == "div" {
+			if op.Radius < 49 || op.Radius > 51 {
+				t.Errorf("border-radius:50%% 的 100×100 方块应画 r≈50 圆角, got r=%.1f", op.Radius)
+			}
+			return
+		}
+	}
+	t.Errorf("DrawLog 应含 div rect, log=%v", w.DrawLog())
 }

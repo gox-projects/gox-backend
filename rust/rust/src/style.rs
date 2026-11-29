@@ -394,6 +394,14 @@ pub fn parse_px(s: &str) -> Option<f32> {
     s.trim().trim_end_matches("px").trim().parse::<f32>().ok()
 }
 
+/// 解析 CSS 百分比（如 "50%" → 50），返回 0..100 的百分数值（非 0..1）。
+/// 用于 border-radius:50% 等相对盒子尺寸的样式；非百分比返回 None。
+pub fn parse_percent(s: &str) -> Option<f32> {
+    let s = s.trim();
+    s.strip_suffix('%')
+        .and_then(|v| v.trim().parse::<f32>().ok())
+}
+
 /// CSS 1~4 值简写解析（padding/margin 通用）：1 值=四边，2 值=上下/左右，
 /// 3 值=上/左右/下，4 值=上右下左。返回 [top, right, bottom, left]。
 /// 任一分量非法则整体返回 None（与 Go 端 cssbox.Float32s 语义一致）。

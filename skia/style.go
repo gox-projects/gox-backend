@@ -246,6 +246,7 @@ type style struct {
 
 	// 视觉修饰：圆角、描边、阴影
 	radius      float32
+	radiusPct   float32 // 百分比圆角（0..100），NaN=未设置（CSS border-radius:50% 画圆头像）
 	border      uint32 // ARGB
 	hasBorder   bool
 	borderWidth float32
@@ -300,6 +301,7 @@ func defaultStyle() style {
 		opacity: 1, transform: transformSpec{scale: 1},
 		flexBasis: float32(math.NaN()),
 		widthPct:  float32(math.NaN()), heightPct: float32(math.NaN()),
+		radiusPct: float32(math.NaN()),
 	}
 }
 
@@ -459,7 +461,9 @@ func parseStyle(props map[string]any) style {
 			s.opacity = 1
 		}
 	}
-	if v, ok := propNum(props[propRadius]); ok && v >= 0 {
+	if v, ok := propPercent(props[propRadius]); ok && v >= 0 {
+		s.radiusPct = float32(v) // 百分比圆角：绘制时按盒子短边换算（CSS border-radius:50% 画圆）
+	} else if v, ok := propNum(props[propRadius]); ok && v >= 0 {
 		s.radius = float32(v)
 	}
 	if v, ok := propNum(props[propBorderWidth]); ok && v > 0 {
