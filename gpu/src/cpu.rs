@@ -389,4 +389,154 @@ mod tests {
         let p = pm.pixel(2, 2).unwrap();
         assert!((110..=145).contains(&p.red()), "半透明红应≈128: {:?}", p);
     }
+
+    // ---------- 图层缓存 PoC ----------
+    // 场景：N 个静态卡片 + 1 个 blink 光标（alpha 每帧变化）。
+    // 路径 A（全量）：每帧 clear + N quad + 光标 quad。
+    // 路径 B（缓存合成）：把 N quad 预渲染成一张离线纹理，缓存；每帧
+    //   clear + 1 tex（整张静态层）+ 光标 quad。纹理按 (id,key) 去重，
+    //   静态层只上传一次，后续帧零上传。
+    // 两条路径像素必须一致——证明"缓存静态层 + 只重绘脏区"语义等价。
+
+    const POC_W: u32 = 320;
+    const POC_H: u32 = 240;
+
+    /// N 个静态卡片（固定颜色/位置，可复现）。
+    fn static_cards(n: usize) -> Vec<[f32; 4]> {
+        (0..n)
+            .map(|i| {
+                let x = (i % 16) as f32 * 20.0;
+                let y = (i / 16) as f32 * 20.0;
+                [x, y, 18.0, 18.0]
+            })
+            .collect()
+    }
+
+    fn card_color(i: usize) -> [f32; 4] {
+        let v = 40.0 + (i % 12) as f32 * 15.0;
+        [v, v, 255.0, 255.0]
+    }
+
+    /// 路径 A：全量重绘。返回画布像素。
+    fn poc_full_redraw(cards: &[[f32; 4]], cursor_alpha: f32) -> Vec<u8> {
+        let mut b = CpuBackend::new();
+        let mut f = GpuFrame::new(POC_W, POC_H, [240.0, 240.0, 240.0, 255.0]);
+        for (i, r) in cards.iter().enumerate() {
+            f.quad(*r, [0.0, 0.0, POC_W as f32, POC_H as f32], card_color(i), 0.0, 0.0);
+        }
+        f.quad([4.0, 4.0, 6.0, 14.0], [0.0, 0.0, POC_W as f32, POC_H as f32],
+            [255.0, 0.0, 0.0, 255.0 * cursor_alpha], 0.0, 0.0);
+        b.render(&f).data().to_vec()
+    }
+
+    /// 首帧烘焙静态层（不含光标）为 RGBA 像素。
+    fn poc_bake_static(cards: &[[f32; 4]]) -> Vec<u8> {
+        let mut b = CpuBackend::new();
+        let mut f = GpuFrame::new(POC_W, POC_H, [240.0, 240.0, 240.0, 255.0]);
+        for (i, r) in cards.iter().enumerate() {
+            f.quad(*r, [0.0, 0.0, POC_W as f32, POC_H as f32], card_color(i), 0.0, 0.0);
+        }
+        b.render(&f).data().to_vec()
+    }
+
+    /// 路径 B：静态层纹理缓存，每帧只贴纹理 + 重绘光标。backend 跨帧复用。
+    fn poc_cached_composite(backend: &mut CpuBackend, baked: &[u8], cursor_alpha: f32) -> Vec<u8> {
+        let mut f = GpuFrame::new(POC_W, POC_H, [240.0, 240.0, 240.0, 255.0]);
+        f.uploads.push(crate::TexUpload {
+            id: 1000, key: 1, w: POC_W, h: POC_H,
+            data: std::sync::Arc::new(baked.to_vec()),
+            premul: true,
+        });
+        f.tex([0.0, 0.0, POC_W as f32, POC_H as f32], [0.0, 0.0, POC_W as f32, POC_H as f32],
+            1000, [0.0, 0.0, POC_W as f32, POC_H as f32], 0.0, 1.0);
+        f.quad([4.0, 4.0, 6.0, 14.0], [0.0, 0.0, POC_W as f32, POC_H as f32],
+            [255.0, 0.0, 0.0, 255.0 * cursor_alpha], 0.0, 0.0);
+        backend.render(&f).data().to_vec()
+    }
+
+    /// 契约：缓存合成与全量重绘像素逐字节一致（多个 alpha 采样点）。
+    #[test]
+    fn layer_cache_pixels_match_full_redraw() {
+        let cards = static_cards(200);
+        let baked = poc_bake_static(&cards);
+        let mut cached = CpuBackend::new();
+        for alpha in [0.0f32, 0.3, 0.6, 1.0] {
+            let a = poc_full_redraw(&cards, alpha);
+            let b = poc_cached_composite(&mut cached, &baked, alpha);
+            assert_eq!(a, b, "alpha={} 时缓存合成与全量重绘像素不一致", alpha);
+        }
+    }
+
+    /// release 基准：全量重绘 vs 缓存合成，每帧 CPU 成本（真实 tiny-skia 光栅）。
+    /// cargo test --release --no-default-features --features cpu --lib layer_cache_bench -- --ignored --nocapture
+    #[test]
+    #[ignore = "release benchmark"]
+    fn layer_cache_bench() {
+        use std::time::Instant;
+        let cards = static_cards(200);
+        let baked = poc_bake_static(&cards);
+        let n = 400;
+
+        let t = Instant::now();
+        for i in 0..n {
+            let a = poc_full_redraw(&cards, (i % 10) as f32 / 10.0);
+            std::hint::black_box(&a);
+        }
+        let full = t.elapsed().as_secs_f64() * 1e6 / n as f64;
+
+        let mut cached = CpuBackend::new();
+        // 预热纹理缓存
+        let _ = poc_cached_composite(&mut cached, &baked, 0.5);
+        let t = Instant::now();
+        for i in 0..n {
+            let b = poc_cached_composite(&mut cached, &baked, (i % 10) as f32 / 10.0);
+            std::hint::black_box(&b);
+        }
+        let layer = t.elapsed().as_secs_f64() * 1e6 / n as f64;
+
+        // 隔离 paint_tex 纯成本：只贴静态层纹理，不重绘光标。
+        // 用于判断"缓存合成变慢"是 paint_tex 实现缺陷还是全屏合成的本质成本。
+        let mut tex_only = GpuFrame::new(POC_W, POC_H, [240.0, 240.0, 240.0, 255.0]);
+        tex_only.uploads.push(crate::TexUpload {
+            id: 1000, key: 1, w: POC_W, h: POC_H,
+            data: std::sync::Arc::new(baked.clone()), premul: true,
+        });
+        tex_only.tex([0.0, 0.0, POC_W as f32, POC_H as f32],
+            [0.0, 0.0, POC_W as f32, POC_H as f32], 1000,
+            [0.0, 0.0, POC_W as f32, POC_H as f32], 0.0, 1.0);
+        let mut tex_b = CpuBackend::new();
+        let _ = tex_b.render(&tex_only); // 预热纹理缓存
+        let t = Instant::now();
+        for _ in 0..n {
+            let px = tex_b.render(&tex_only);
+            std::hint::black_box(&px);
+        }
+        let tex_us = t.elapsed().as_secs_f64() * 1e6 / n as f64;
+
+        // 对照：假设 paint_tex 对「全屏/无缩放/无圆角/alpha=1」走快路径
+        // （直接一次 draw_pixmap，跳过临时画布+逐像素 alpha），图层合成的真实成本。
+        use tiny_skia::{Color, Pixmap, PixmapPaint, Transform};
+        let fast_layer = Pixmap::from_vec(baked.clone(), tiny_skia::IntSize::from_wh(POC_W, POC_H).unwrap()).unwrap();
+        let t = Instant::now();
+        for _ in 0..n {
+            let mut pm = Pixmap::new(POC_W, POC_H).unwrap();
+            pm.fill(Color::from_rgba8(240, 240, 240, 255));
+            pm.draw_pixmap(0, 0, fast_layer.as_ref(),
+                &PixmapPaint::default(), Transform::identity(), None);
+            std::hint::black_box(&pm);
+        }
+        let fast_blit_us = t.elapsed().as_secs_f64() * 1e6 / n as f64;
+        // 加上光标的成本（≈ full - 200 quad 静态层；用 tex-only 差值近似此处忽略）
+        let fast_composite_est = fast_blit_us + (layer - tex_us);
+
+        println!(
+            "BENCH layer cache (200 static cards + 1 blink cursor, {}x{}): \
+             full {:.2} us/frame, cached-composite(current paint_tex) {:.2} us/frame ({:.2}x); \
+             tex-only blit {:.2} us; fast-path blit {:.2} us => est composite {:.2} us ({:.2}x) \
+             (sink baked={})",
+            POC_W, POC_H, full, layer, full / layer, tex_us, fast_blit_us,
+            fast_composite_est, full / fast_composite_est, baked.len()
+        );
+        assert!(full > 0.0 && layer > 0.0 && tex_us > 0.0);
+    }
 }

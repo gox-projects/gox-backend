@@ -1206,4 +1206,100 @@ mod tests {
         assert!(px[1] > 200 && px[0] < 50 && px[2] < 50,
             "跳写渐变 buffer 后纯色帧应仍为绿色，实际 {:?}", px);
     }
+
+    /// 图层合成 PoC 的 GPU 侧 CPU 编码对照：
+    /// 全量帧（200 静态 quad + 1 光标 quad）vs 缓存合成帧（1 张静态层纹理 + 1 光标 quad）。
+    /// 静态层纹理按 (id,key) 缓存，只在预热时上传一次，测量帧零上传。
+    /// 测的是 draw 的 CPU 编码成本（与 GPU 执行速度无关，真机高刷同样成立）。
+    /// release: cargo test --release --features gpu --lib bench_layer_cache_gpu -- --ignored --nocapture
+    #[test]
+    #[ignore = "release benchmark"]
+    fn bench_layer_cache_gpu() {
+        let Some((device, queue)) = pollster::block_on(device_or_skip()) else { return };
+        let mut gpu = QuadGpu::new(device.clone(), queue.clone(), wgpu::TextureFormat::Rgba8Unorm);
+
+        const W: u32 = 1200;
+        const H: u32 = 800;
+        // 全量帧：200 静态 quad + 1 光标
+        let mut full = GpuFrame::new(W, H, [240.0, 240.0, 240.0, 255.0]);
+        for i in 0..200 {
+            let x = (i % 20) as f32 * 60.0;
+            let y = (i / 20) as f32 * 80.0;
+            let v = 40.0 + (i % 12) as f32 * 15.0;
+            full.quad([x, y, 50.0, 70.0], [0.0, 0.0, W as f32, H as f32],
+                [v, v, 255.0, 255.0], 4.0, 0.0);
+        }
+        full.quad([4.0, 4.0, 6.0, 14.0], [0.0, 0.0, W as f32, H as f32],
+            [255.0, 0.0, 0.0, 255.0], 0.0, 0.0);
+
+        // 缓存合成帧：1 张静态层纹理 + 1 光标
+        let mut cached = GpuFrame::new(W, H, [240.0, 240.0, 240.0, 255.0]);
+        cached.uploads.push(TexUpload {
+            id: 1000, key: 1, w: W, h: H,
+            data: std::sync::Arc::new(vec![255u8; (W * H * 4) as usize]),
+            premul: true,
+        });
+        cached.tex([0.0, 0.0, W as f32, H as f32], [0.0, 0.0, W as f32, H as f32],
+            1000, [0.0, 0.0, W as f32, H as f32], 0.0, 1.0);
+        cached.quad([4.0, 4.0, 6.0, 14.0], [0.0, 0.0, W as f32, H as f32],
+            [255.0, 0.0, 0.0, 255.0], 0.0, 0.0);
+
+        // 预热：上传静态层纹理 + 预热管线
+        gpu.sync_textures(&cached);
+        let tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d { width: W, height: H, depth_or_array_layers: 1 },
+            mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+        // f: GpuFrame 引用；每次新建 encoder + pass（模拟真实每帧提交）
+        macro_rules! encode_frame {
+            ($enc:ident, $f:expr) => {{
+                let mut p = $enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: None,
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &view, resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None,
+                });
+                gpu.draw(&mut p, $f);
+            }};
+        }
+        for _ in 0..20 {
+            let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+            encode_frame!(enc, &full);
+            let mut enc2 = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+            encode_frame!(enc2, &cached);
+        }
+
+        let n = 2_000;
+        let t = std::time::Instant::now();
+        for _ in 0..n {
+            let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+            encode_frame!(enc, &full);
+        }
+        let full_us = t.elapsed().as_secs_f64() * 1e6 / n as f64;
+
+        let t = std::time::Instant::now();
+        for _ in 0..n {
+            let mutable = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+            #[allow(unused_mut)]
+            let mut enc = mutable;
+            encode_frame!(enc, &cached);
+        }
+        let cached_us = t.elapsed().as_secs_f64() * 1e6 / n as f64;
+
+        println!(
+            "BENCH layer cache GPU encode (200 quad+1 cursor vs 1 tex+1 cursor): \
+             full {:.2} us/frame, cached {:.2} us/frame, {:.2}x",
+            full_us, cached_us, full_us / cached_us
+        );
+    }
 }
