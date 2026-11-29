@@ -209,6 +209,8 @@ type textStyle struct {
 	lineHeightPx     float32
 	// white-space 原始值（空串=默认逐字节渲染，与 pre 等效）。
 	whiteSpace string
+	// text-decoration 删除线（CSS 继承属性，RN textDecorationLine:"line-through"）。
+	strikethrough bool
 }
 
 // lineH 返回以 fontSize 折算后的行盒高度（像素）。
@@ -276,6 +278,13 @@ func inheritedStyle(n *gxscene.Node, parent textStyle) textStyle {
 		}
 		if v, ok := propString(n.Props[propWhiteSpace]); ok {
 			s.whiteSpace = v
+		}
+		// text-decoration / text-decoration-line（CSS 继承）：删除线由文本子节点继承。
+		if _, ok := n.Props[propTextDecoration]; ok {
+			s.strikethrough = hasStrikethrough(n.Props)
+		}
+		if _, ok := n.Props[propTextDecorationLine]; ok {
+			s.strikethrough = hasStrikethrough(n.Props)
 		}
 	}
 	return s
@@ -716,6 +725,22 @@ func (p *painter) paintText(n *gxscene.Node, box layoutBox, st textStyle) {
 				paint.SetColor(sk.Color(st.color))
 			}
 			p.canvas.DrawString(s.text, s.x0+dx, lineBaseline, s.font, paint)
+		}
+		// text-decoration:line-through（CSS 继承 / RN textDecorationLine）：
+		// 在 x-height 中线画横线覆盖整行内容宽度。用当前文字色，与文字同色是 CSS 规范默认。
+		if st.strikethrough && len(segs) > 0 {
+			lineW := segs[len(segs)-1].x0 + segs[len(segs)-1].w - segs[0].x0
+			strikeY := lineBaseline - float32(st.fontSize)*0.28
+			strikeH := float32(st.fontSize) * 0.06
+			if strikeH < 1 {
+				strikeH = 1
+			}
+			sp := sk.NewPaint()
+			sp.SetColor(sk.Color(st.color))
+			sp.SetAntiAlias(true)
+			p.canvas.DrawRect(sk.RectMakeXYWH(segs[0].x0+dx, strikeY, lineW, strikeH), sp)
+			sp.Delete()
+			*p.log = append(*p.log, DrawOp{Kind: "strikethrough", Name: text, X: segs[0].x0 + dx, Y: strikeY, W: lineW, H: strikeH, ARGB: st.color})
 		}
 	}
 	paint.Delete()

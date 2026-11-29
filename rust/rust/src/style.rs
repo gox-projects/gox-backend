@@ -426,6 +426,14 @@ pub fn white_space_collapses(v: &str) -> bool {
     matches!(v.trim().to_ascii_lowercase().as_str(), "normal" | "nowrap")
 }
 
+/// 报告 text-decoration / text-decoration-line 值是否含删除线（line-through）。
+/// 大小写不敏感，支持空格分隔多值（如 "underline line-through"）；与 Skia 端
+/// hasStrikethrough、Web 浏览器原生语义一致。
+pub fn has_strikethrough_str(v: &str) -> bool {
+    v.split_whitespace()
+        .any(|tok| tok.eq_ignore_ascii_case("line-through"))
+}
+
 /// 从 props 解析字重：font-weight（CSS 标准）优先，weight（仓库历史约定）兜底。
 /// "bold"/"bolder" → 700；数值 100..900 原样（clamp 到合法区间）。未声明返回 None。
 pub fn font_weight_from_props(props: &std::collections::HashMap<String, String>) -> Option<u32> {

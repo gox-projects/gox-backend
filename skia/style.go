@@ -87,6 +87,8 @@ const (
 	propTextAlign  = "text-align"
 	propLineHeight = "line-height"
 	propWhiteSpace = "white-space"
+	propTextDecoration = "text-decoration"        // CSS 简写：line-through/underline/none
+	propTextDecorationLine = "text-decoration-line" // CSS 长手（RN textDecorationLine）
 
 	// 交互与层级
 	propZIndex       = "z-index"
@@ -849,6 +851,24 @@ func propNum(v any) (float64, bool) {
 	default:
 		return 0, false
 	}
+}
+
+// hasStrikethrough 解析 text-decoration / text-decoration-line（CSS 简写与长手），
+// 判断文本是否带删除线。大小写不敏感，值可含空格分隔多值（underline line-through）。
+// RN 的 textDecorationLine:"line-through" 与 Web 标准等价。
+func hasStrikethrough(props map[string]any) bool {
+	for _, key := range []string{propTextDecoration, propTextDecorationLine} {
+		v, ok := propString(props[key])
+		if !ok {
+			continue
+		}
+		for _, tok := range strings.Fields(strings.ToLower(v)) {
+			if tok == "line-through" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // propPercent 解析 "33.3%" 形式的百分比，返回百分数值（33.3，非 0..1）。

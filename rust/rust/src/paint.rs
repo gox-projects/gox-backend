@@ -334,6 +334,8 @@ pub(crate) struct TextDraw {
     pub(crate) line_height: f32,
     /// opacity（含声明式动画采样后的值）用于文字 alpha，1.0 为不透明。
     pub(crate) alpha: f32,
+    /// text-decoration:line-through（CSS 继承 / RN textDecorationLine）：渲染时叠加横线。
+    pub(crate) strikethrough: bool,
 }
 
 /// object-fit：图片如何映射进布局盒（与 Skia 端 image.go 语义一致）。
@@ -495,6 +497,31 @@ pub(crate) struct ShapeDraw {
     pub(crate) video_id: String,
 }
 
+/// text-decoration:line-through 的删除线矩形（覆盖文字内容宽度，x-height 中线）。
+/// 作为普通 ShapeDraw 参与绘制，复用 quad 管线，无需改 GPU pass。
+fn strikethrough_shape(x: f32, baseline_y: f32, width: f32, font_size: f32, color: (u8, u8, u8), alpha: f32, clip: ClipRect) -> ShapeDraw {
+    let strike_y = baseline_y - font_size * 0.28;
+    let strike_h = (font_size * 0.06).max(1.0);
+    ShapeDraw {
+        x,
+        y: strike_y,
+        w: width,
+        h: strike_h,
+        bg: color,
+        bg_present: true,
+        bg_gradient: None,
+        radius: 0.0,
+        border: None,
+        shadow: None,
+        clip,
+        img: None,
+        canvas: None,
+        alpha,
+        video: None,
+        video_id: String::new(),
+    }
+}
+
 /// 苹果风格滚动条的几何（overlay，不占布局；画在容器右内侧）。
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ScrollBar {
@@ -581,6 +608,8 @@ const EMIT_INHERIT_PROPS: &[&str] = &[
     "text-align",
     "line-height",
     "white-space",
+    "text-decoration",
+    "text-decoration-line",
     "gradient-text",
     "background-clip",
     "-webkit-background-clip",
@@ -872,6 +901,8 @@ impl DisplayList {
             align: u8,
             line_h: f32,
             collapse_ws: bool,
+            /// text-decoration:line-through（CSS 继承 / RN textDecorationLine）。
+            strikethrough: bool,
         }
 
         impl TextInherit {
@@ -911,6 +942,13 @@ impl DisplayList {
                         .get("white-space")
                         .map(|s| crate::style::white_space_collapses(s))
                         .unwrap_or(parent.collapse_ws),
+                    // text-decoration / text-decoration-line（含 RN textDecorationLine）
+                    // 为 CSS 继承属性；父节点声明时子节点继承。
+                    strikethrough: ["text-decoration", "text-decoration-line"]
+                        .iter()
+                        .find_map(|k| props.get(*k))
+                        .map(|s| crate::style::has_strikethrough_str(s))
+                        .unwrap_or(parent.strikethrough),
                 }
             }
         }
@@ -1603,7 +1641,20 @@ impl DisplayList {
                         alpha: st.opacity,
                         weight: my_tinh.weight,
                         line_height: my_tinh.line_h,
+                        strikethrough: my_tinh.strikethrough,
                     });
+                    // text-decoration:line-through：叠加一条删除线矩形，复用 quad 绘制。
+                    if my_tinh.strikethrough && tw > 0.0 {
+                        dl.shapes.push(strikethrough_shape(
+                            x + dx,
+                            y + size, // 行盒顶部 + 字号 ≈ 基线（与 glyphon Metrics 口径近似）
+                            tw,
+                            size,
+                            color,
+                            st.opacity,
+                            my_clip,
+                        ));
+                    }
                 }
                 return y + line_h;
             }
@@ -2213,6 +2264,7 @@ mod text_sig_tests {
             weight: None,
             line_height: 0.0,
             alpha: 1.0,
+            strikethrough: false,
         }
     }
 
@@ -2611,6 +2663,7 @@ mod selection_tests {
             weight: None,
             line_height: 0.0,
             alpha: 1.0,
+            strikethrough: false,
         };
         let mut a = base.clone();
         let mut b = base;
@@ -2679,6 +2732,7 @@ mod selection_tests {
             weight: None,
             line_height: 0.0,
             alpha: 1.0,
+            strikethrough: false,
         };
         let mut mono = base.clone();
         mono.family = Some("DejaVu Sans Mono".into());

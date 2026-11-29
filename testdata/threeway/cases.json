@@ -1259,6 +1259,41 @@
           "value": "33.3%"
         }
       ]
+    },
+    {
+      "name": "text-decoration-line-through",
+      "_comment": "RN Todo 完成项 textDecorationLine:\"line-through\"（Web 标准 text-decoration）。CSS 继承属性；Web 浏览器原生渲染，Skia/Rust 需自画横线（见各自单元测试）。",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "200",
+          "height": "40"
+        },
+        "children": [
+          {
+            "name": "task",
+            "kind": "div",
+            "props": {
+              "text-decoration": "line-through"
+            },
+            "children": [
+              {
+                "kind": "text",
+                "text": "done task",
+                "props": {}
+              }
+            ]
+          }
+        ]
+      },
+      "expect": [
+        {
+          "kind": "style",
+          "name": "task",
+          "prop": "text-decoration",
+          "value": "line-through"
+        }
+      ]
     }
   ]
 }

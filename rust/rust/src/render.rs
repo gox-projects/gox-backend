@@ -1679,6 +1679,7 @@ mod parity_tests {
             weight: None,
             line_height: 0.0,
             alpha: 1.0,
+            strikethrough: false,
         };
         assert!(!text_sig(&t).contains("@w"));
         t.weight = Some(700);
@@ -1753,6 +1754,24 @@ mod parity_tests {
                 widths
             );
         }
+    }
+
+    /// text-decoration:line-through（RN Todo 完成项 textDecorationLine）：
+    /// 父容器声明 → 文本子节点继承 strikethrough；emit 应额外产出一条细矩形删除线。
+    #[test]
+    fn text_decoration_line_through() {
+        let root = div(
+            "row",
+            &[("text-decoration", "line-through"), ("width", "200"), ("height", "40")],
+            vec![text("t1", "done task", &[])],
+        );
+        let dl =
+            DisplayList::from_scene(&root, 200.0, 40.0, &mut crate::layout::LayoutCache::new());
+        assert_eq!(dl.texts.len(), 1, "应有 1 条文本");
+        assert!(dl.texts[0].strikethrough, "文本应继承 strikethrough=true");
+        // 删除线作为细矩形 ShapeDraw：高度 ≤ fontSize*0.1 且宽度 > 0。
+        let strikes: Vec<_> = dl.shapes.iter().filter(|s| s.h > 0.0 && s.h <= 2.0 && s.w > 0.0).collect();
+        assert!(!strikes.is_empty(), "应产出至少一条删除线矩形, shapes={:?}", dl.shapes.iter().map(|s| (s.x, s.y, s.w, s.h)).collect::<Vec<_>>());
     }
 }
 

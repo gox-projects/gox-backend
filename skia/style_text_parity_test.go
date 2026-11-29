@@ -262,3 +262,63 @@ func TestHitBoxCursorExposed(t *testing.T) {
 		}
 	}
 }
+
+// TestTextDecorationLineThrough：React Native 完成项用 textDecorationLine:"line-through"
+// （Web 标准 text-decoration:line-through）。CSS 继承属性，写在父节点、由文本子节点继承。
+// 三端需消费：Web 浏览器原生；Skia/Rust 需自行画横线。
+func TestTextDecorationLineThrough(t *testing.T) {
+	cases := map[string]bool{
+		"line-through": true, "underline line-through": true,
+		"LINE-THROUGH": true, "none": false, "underline": false, "": false,
+	}
+	for in, want := range cases {
+		n := boxNode("div", map[string]any{"text-decoration": in}, txtNode("done", nil))
+		eff := inheritedStyle(n, defaultTextStyle())
+		if eff.strikethrough != want {
+			t.Errorf("text-decoration=%q → strikethrough=%v, want %v", in, eff.strikethrough, want)
+		}
+	}
+	// 继承：父节点声明，文本子节点（Props 空）应继承到删除线。
+	parent := boxNode("div", map[string]any{"text-decoration": "line-through"}, txtNode("task", nil))
+	txt := parent.Children[0]
+	inherited := inheritedStyle(parent, defaultTextStyle())
+	childEff := inheritedStyle(txt, inherited)
+	if !childEff.strikethrough {
+		t.Error("text-decoration 应从父节点继承到文本子节点")
+	}
+}
+
+// TestTextDecorationLineThroughPaint：端到端验证删除线真的进入绘制日志。
+// 父 div 声明 text-decoration:line-through，文本子节点继承；DrawLog 应含
+// 一条 strikethrough 指令（修复前无此指令，测试失败）。
+func TestTextDecorationLineThroughPaint(t *testing.T) {
+	tpl := gxscene.Template{Ops: []gxscene.Op{
+		{Code: gxscene.OpElem, Arg: "div"},
+		{Code: gxscene.OpAttr, Key: "text-decoration", Arg: "line-through"},
+		{Code: gxscene.OpElem, Arg: "span"},
+		{Code: gxscene.OpChildText, Arg: "done task"},
+		{Code: gxscene.OpClose},
+		{Code: gxscene.OpClose},
+	}}
+	w := NewWindow()
+	app, err := gxapp.OpenWith(gxTestConfig(200, 60), w)
+	if err != nil {
+		t.Fatalf("OpenWith: %v", err)
+	}
+	defer app.Close()
+	if err := app.Render(func() any { return gxscene.Render(tpl) }); err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	found := false
+	for _, op := range w.DrawLog() {
+		if op.Kind == "strikethrough" && op.Name == "done task" {
+			found = true
+			if op.W <= 0 {
+				t.Errorf("删除线宽度应 >0, got %.1f", op.W)
+			}
+		}
+	}
+	if !found {
+		t.Errorf("DrawLog 应含 strikethrough 指令, log=%v", w.DrawLog())
+	}
+}
