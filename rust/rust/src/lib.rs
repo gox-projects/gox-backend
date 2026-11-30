@@ -96,6 +96,12 @@ impl crate::render::SurfaceProvider for WinitSurface {
             (s.height as f64 / scale) as f32,
         )
     }
+    /// 物理像素 / 逻辑点倍率（hiDPI）：与 logical_size 的除数同源，保证绘制端
+    /// `f.scale(scale)` 放大与命中端逆变换用同一个值。Android/iOS 均已实现，
+    /// 桌面端此前缺失导致 scale 恒为 1（高 DPI 屏上布局与物理像素错位）。
+    fn scale(&self) -> f32 {
+        self.window.scale_factor() as f32
+    }
     fn raw_display_handle(&self) -> raw_window_handle::RawDisplayHandle {
         self.window.raw_display_handle().expect("display handle")
     }
@@ -1093,9 +1099,16 @@ impl winit::application::ApplicationHandler<GxEvent> for WinitApp {
                 self.modifiers = m.state();
             }
             WindowEvent::CursorMoved { position, .. } => {
-                let (x, y) = (position.x as f32, position.y as f32);
+                // winit 0.30 的 CursorMoved.position 是 PhysicalPosition（物理像素），
+                // 而布局 / 命中框都在逻辑坐标（CSS px），绘制端经 f.scale(scale) 放大
+                // 到物理。命中前必须按同一倍率做逆变换（物理→逻辑），否则高 DPI 屏
+                // （scale>1）上物理坐标被当成逻辑坐标，命中框整体偏小：点 Run 命中到
+                // 偏右下的别的节点，下拉菜单就弹在错误位置。scale=1 时纯 no-op。
+                let scale = renderer.scale();
+                let (x, y) = physical_to_logical(position.x, position.y, scale);
                 renderer.set_cursor(x, y);
                 // 原始指针移动事件（翻译层消费：分隔条拖拽 / 左键按住扩展选区）。
+                // 坐标统一为逻辑空间，与 DebugAllBoxes 命中框同口径。
                 let mods = mods_str(self.modifiers);
                 fire(
                     &self.cb,
@@ -1123,10 +1136,14 @@ impl winit::application::ApplicationHandler<GxEvent> for WinitApp {
             WindowEvent::MouseWheel { delta, .. } => {
                 // 滚轮：统一归一为"行数"（LineDelta 原样；PixelDelta 按行高 20px 折算）。
                 // winit 约定 y 正=向上滚；翻译层自行取负转"向下为正"。
+                let scale = renderer.scale().max(0.01);
                 let (dx, dy) = match delta {
+                    // 行增量是抽象行数，与 DPI 无关，原样透传。
                     winit::event::MouseScrollDelta::LineDelta(x, y) => (x, y),
+                    // 像素增量是物理像素：先除 scale 转逻辑像素，再按行高折算，
+                    // 保证高 DPI 下滚动速度与 scale=1 一致（否则 150% 屏滚得飞快）。
                     winit::event::MouseScrollDelta::PixelDelta(pos) => {
-                        (pos.x as f32 / 20.0, pos.y as f32 / 20.0)
+                        (pos.x as f32 / scale / 20.0, pos.y as f32 / scale / 20.0)
                     }
                 };
                 // 滚动路由（同 web 端浏览器职责）：光标下 overflow 容器由渲染端
@@ -1312,6 +1329,17 @@ fn input_json(
         ..Default::default()
     };
     ev.to_json()
+}
+
+#[cfg(not(target_os = "android"))]
+/// 物理像素坐标 → 逻辑坐标（winit CursorMoved 的 PhysicalPosition 经此换算后
+/// 才能与逻辑空间的命中框比对）。scale<=0 时钳到 1，避免除零/负倍率翻转坐标。
+#[inline]
+fn physical_to_logical(x: f64, y: f64, scale: f32) -> (f32, f32) {
+    // scale 必须是有限正数：非有限/负值/近零一律回落到 1（no-op），
+    // 否则负倍率会翻转坐标符号、近零会放大到溢出。
+    let s = if scale.is_finite() && scale > 0.01 { scale } else { 1.0 };
+    (x as f32 / s, y as f32 / s)
 }
 
 #[cfg(not(target_os = "android"))]
@@ -1912,6 +1940,25 @@ mod input_tests {
             "ctrl+shift"
         );
         assert_eq!(mods_str(ModifiersState::all()), "ctrl+shift+alt+super");
+    }
+
+    /// hiDPI 物理→逻辑坐标：scale=1 恒等（Linux/100% 屏行为不变），scale>1 时
+    /// 物理坐标按倍率缩小，与绘制端 f.scale(scale) 的放大严格互逆。这是 Windows
+    /// 高 DPI 下拉菜单命中错位的回归测试——即使沙箱只能跑 scale=1，也要锁住
+    /// 转换公式本身，避免改回"物理坐标直接用"。
+    #[test]
+    fn physical_to_logical_hidpi() {
+        // scale=1：物理=逻辑，恒等（回归保护：现有 scale=1 平台零变化）。
+        assert_eq!(physical_to_logical(100.0, 250.0, 1.0), (100.0, 250.0));
+        // scale=1.5（Windows 150%）：物理 300,450 → 逻辑 200,300。
+        let (x, y) = physical_to_logical(300.0, 450.0, 1.5);
+        assert!((x - 200.0).abs() < 1e-4 && (y - 300.0).abs() < 1e-4, "got ({x},{y})");
+        // scale=1.25（Windows 125%）：物理 250,500 → 逻辑 200,400。
+        let (x, y) = physical_to_logical(250.0, 500.0, 1.25);
+        assert!((x - 200.0).abs() < 1e-4 && (y - 400.0).abs() < 1e-4, "got ({x},{y})");
+        // 非法倍率（0/负）：钳到 1，不除零、不翻转坐标。
+        assert_eq!(physical_to_logical(80.0, 90.0, 0.0), (80.0, 90.0));
+        assert_eq!(physical_to_logical(80.0, 90.0, -2.0), (80.0, 90.0));
     }
 
     /// 键名提取：Named 键给变体名，字符键给字符，未识别空串。

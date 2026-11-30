@@ -324,6 +324,13 @@ impl Renderer {
         self.cursor
     }
 
+    /// 当前 DPI 倍率（逻辑点 → 物理像素）。绘制端 `f.scale(self.scale)` 用它把
+    /// 逻辑布局放大到物理 surface；输入命中必须用同一倍率做逆变换（物理→逻辑），
+    /// 两者共用本字段保证口径严格一致（见 lib.rs 的 CursorMoved 处理）。
+    pub fn scale(&self) -> f32 {
+        self.scale
+    }
+
     /// 取走本帧布局导出的实测尺寸（回流到 Host）。取后清空，避免重复回传。
     pub fn take_measured(&mut self) -> Vec<(u64, f32, f32)> {
         std::mem::take(&mut self.pending_measured)
