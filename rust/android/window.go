@@ -6,9 +6,9 @@ package androidbackend
 // rustbackend.Window 对等的职责：持有场景树、产出帧、管理 surface 与渲染内核。
 //
 // 平台差异只在事件源：桌面窗口由 Host 主循环 Poll 驱动；Android 的生命周期 /
-// size / paint / touch 由 golang.org/x/mobile 的 app.Main 驱动。因此本类型把
-// 这些事件以公开方法暴露（OnSurfaceReady / OnSurfaceLost / OnSize / OnPaint /
-// OnTouch），由装配层 main.go 转发。装配后与桌面同构：
+// size / paint / touch / IME 由 Kotlin 薄宿主（GameActivity + SurfaceView）经
+// JNI 转发。因此本类型把这些事件以公开方法暴露（OnSurfaceReady / OnSurfaceLost /
+// OnSize / OnPaint / OnTouch / OnTextInput），由装配层转发。装配后与桌面同构：
 //
 //	handle := gxapp.Use(androidbackend.NewBackend())
 //	app, _ := handle.Render(func() any { return ui.Playground() }, cfg)
@@ -24,6 +24,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unsafe"
 
 	rustbackend "github.com/robertpanvip/gox-backend-rust"
 	skia "github.com/robertpanvip/gox-backend-skia"
@@ -31,9 +32,6 @@ import (
 	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
 	"github.com/robertpanvip/gox-core/runtime/scheduler"
 	sk "github.com/robertpanvip/gox-skia/compat"
-
-	"golang.org/x/mobile/event/touch"
-	"golang.org/x/mobile/gl"
 )
 
 var (
@@ -50,8 +48,51 @@ type TouchSink interface {
 	OnDrag(w *Window, px, py, dy float32) bool // 返回 true 表示已消费（如编辑器滚动）
 }
 
-// wakePaint 由装配层注入（a.Send(paint.Event{})）。Post/Draw 标脏后唤醒 paint
-// 循环：Android 的 app.Main 停在事件 channel 上，停帧后必须显式 Send。
+// TouchAction 是 Kotlin 宿主传入的触摸动作，语义对齐 Android MotionEvent，
+// 与已移除的 x/mobile touch.Type 一一对应（Begin↔ACTION_DOWN 等）。
+type TouchAction int
+
+const (
+	TouchBegin   TouchAction = 0 // ACTION_DOWN
+	TouchMove    TouchAction = 1 // ACTION_MOVE
+	TouchEnd     TouchAction = 2 // ACTION_UP
+	TouchCancel  TouchAction = 3 // ACTION_CANCEL
+)
+
+// TouchEvent 是平台无关的触摸事件（Kotlin onTouchEvent 经 JNI 转成此结构）。
+// X/Y 为物理像素，由 OnTouch 统一换算成逻辑坐标后再交给 TouchSink。
+type TouchEvent struct {
+	Action    TouchAction
+	X, Y      float32 // 物理像素
+	PointerID int
+}
+
+// TextInputEvent 是系统 IME 文本事件（对齐 TouchSink 的 sink 模式）。
+// Kind 取值见 TextInput* 常量；Text 为 commitText 的内容或按键名。
+type TextInputEvent struct {
+	Kind  TextInputKind
+	Text  string
+	Arg1  int // deleteSurroundingText(before) / keyCode
+	Arg2  int // deleteSurroundingText(after)
+}
+
+type TextInputKind int
+
+const (
+	TextCommit        TextInputKind = 0 // 提交文本（commitText）
+	TextDeleteAround  TextInputKind = 1 // 删除光标前后字符
+	TextKey           TextInputKind = 2 // 按键（回车/退格/方向键等）
+)
+
+// TextInputSink 是 IME 文本回调：Kotlin InputConnection 收到的文本/按键经
+// JNI 转成 TextInputEvent，本包透传给上层业务（编辑器 Insert/Backspace 等）。
+// 与 TouchSink 同构——本包只做事件 plumbing，不碰编辑器业务。
+type TextInputSink interface {
+	OnTextInput(w *Window, e TextInputEvent)
+}
+
+// wakePaint 由装配层注入（JNI upcall 请求 Kotlin Choreographer.postFrameCallback）。
+// Draw/Present 标脏后唤醒帧循环：Kotlin 收到 upcall 后在下一 vsync 调 onPaintTick。
 type wakeFunc func()
 
 type Window struct {
@@ -62,9 +103,7 @@ type Window struct {
 	painted bool
 	opened  bool
 
-	blit *esBlit
-
-	canvas sk.Canvas // 跨帧持久，配合 FrameCache 做脏矩形增量
+	canvas sk.Canvas // 跨帧持久，配合 FrameCache 做命中框（hits）来源
 	physW  int
 	physH  int
 	dpr    float32
@@ -73,16 +112,19 @@ type Window struct {
 	fonts      map[int]sk.Font
 	hits       []skia.HitBox
 
-	touchStart  touch.Event
+	touchStart  TouchEvent
 	touchActive bool
 
-	glctx   gl.Context
-	visible bool
+	// nativeWindow 由 Kotlin 经 JNI 直传并缓存，surface 重建时换新指针。
+	// 生命周期由 Kotlin 宿主拥有：surfaceDestroyed 必须先 OnSurfaceLost 再释放。
+	nativeWindow unsafe.Pointer
+	visible      bool
 
-	clock  *PaintClock
-	wake   wakeFunc
-	sink   TouchSink
-	closed bool
+	clock    *PaintClock
+	wake     wakeFunc
+	sink     TouchSink
+	textSink TextInputSink
+	closed   bool
 }
 
 // NewWindow 创建窗口实例（时钟在首次 GetFrameClock 时惰性注入 send 回调）。
@@ -197,32 +239,41 @@ func (w *Window) SetTouchSink(s TouchSink) {
 	w.mu.Unlock()
 }
 
-// ---- 平台事件注入（由 app.Main 转发）----
-
-// OnSurfaceReady 在 lifecycle CrossOn 调用：EGL 就绪，初始化 GLES blit。
-// V2 渲染器在首个 paint（surface 已挂载）时懒初始化，见 paintNow。
-func (w *Window) OnSurfaceReady(glctx gl.Context) error {
-	v2ResetForNewSurface() // surface 重建：给 V2 一次全新机会
+// SetTextInputSink 注入 IME 文本回调（编辑器输入由上层实现）。
+func (w *Window) SetTextInputSink(s TextInputSink) {
 	w.mu.Lock()
-	w.glctx = glctx
-	w.visible = true
-	var err error
-	if w.blit == nil {
-		w.blit, err = newESBlit(glctx)
-		if err == nil && w.canvas.IsNil() && w.physW > 0 {
-			w.rebuildCanvasLocked()
-		}
-	}
+	w.textSink = s
 	w.mu.Unlock()
-	return err
 }
 
-// OnSurfaceLost 在 lifecycle CrossOff 调用：销毁渲染器与显示端资源。
+// ---- 平台事件注入（由 Kotlin 宿主经 JNI 转发）----
+
+// OnSurfaceReady 在 SurfaceView.surfaceCreated 调用：Kotlin 从 Surface 取得
+// ANativeWindow* 并经 JNI 直传。V2 渲染器在此立即构造（直通 ANativeWindow），
+// 不再走 x/mobile 的 GLES context，也没有 gomobile 抢占窗口的问题。
+func (w *Window) OnSurfaceReady(nativeWindow unsafe.Pointer) error {
+	v2ResetForNewSurface() // surface 重建：给 V2 一次全新机会
+	w.mu.Lock()
+	w.nativeWindow = nativeWindow
+	w.visible = true
+	if w.canvas.IsNil() && w.physW > 0 {
+		w.rebuildCanvasLocked()
+	}
+	w.mu.Unlock()
+	// 首帧渲染所需的 hits 依赖 canvas；尺寸未到时由 OnSize 补建。
+	if nativeWindow == nil {
+		return fmt.Errorf("OnSurfaceReady: Kotlin 传入的 ANativeWindow 为空")
+	}
+	return nil
+}
+
+// OnSurfaceLost 在 SurfaceView.surfaceDestroyed 调用：必须先销毁 V2（释放
+// wgpu/GPU 资源与旧 surface 占用），返回后 Kotlin 才释放 ANativeWindow 引用。
 func (w *Window) OnSurfaceLost() {
 	w.mu.Lock()
 	w.visible = false
 	w.painted = false
-	w.blit = nil
+	w.nativeWindow = nil
 	w.frameCache = skia.FrameCache{}
 	w.mu.Unlock()
 	v2Destroy()
@@ -255,16 +306,17 @@ func (w *Window) rebuildCanvasLocked() {
 	if w.physW <= 0 || w.physH <= 0 {
 		return
 	}
-	w.canvas = sk.NewCanvasWithDimensions(int32(w.physW), int32(w.physH), sk.NewSurfaceProps())
-	if w.blit != nil {
-		w.blit.resize(w.physW, w.physH)
-	}
+	// 整数 dpr → RGB_H 像素几何，配合字体 LCD subpixel 让字形 1:1 落位更锐利；
+	// 非整数 dpr → 未知几何，退回灰度 AA 避免彩边。
+	w.canvas = sk.NewCanvasWithDimensions(int32(w.physW), int32(w.physH), skia.SurfacePropsForDpr(w.dpr))
 	w.frameCache = skia.FrameCache{}
 	w.dirty = true
 }
 
-// OnPaint 在 paint.Event 回调内调用：先派发帧时钟（Scheduler dirty 门控），
-// 再执行实际绘制。返回是否需要调用 a.Publish()（仅 GLES 回退路径需要）。
+// OnPaint 由 Kotlin Choreographer 帧回调（onPaintTick）经 JNI 调用：先派发
+// 帧时钟（Scheduler dirty 门控），再走 V2 直通渲染。迁移后无 GLES 回退，
+// V2 不可用直接给出明确错误（诊断串/RenderPath），不再静默降级到模糊回退。
+// 返回 true 表示本帧确实绘制了（供装配层统计，Kotlin 无需 a.Publish）。
 func (w *Window) OnPaint() bool {
 	w.clock.emit()
 	w.mu.Lock()
@@ -273,37 +325,28 @@ func (w *Window) OnPaint() bool {
 		return false
 	}
 
-	// V2 渲染器懒初始化（首个 paint 时 surface 已挂载）。
-	// v2Disabled 为真时不重试：本机已判定 V2 不可用，稳定走 GLES 回退。
+	// V2 渲染器懒初始化：ANativeWindow 已由 OnSurfaceReady 直传并缓存。
+	// v2Disabled 为真时不重试——本机已判定 V2 present 不可用。
 	if !v2Ready() && !v2Disabled() {
-		if nw := nativeWindow(); nw != nil {
-			// 与桌面 WinitSurface::pixel_size 对齐：传物理像素尺寸。
-			// 内核按该尺寸同时做布局与 surface 配置（场景 px 即物理 px），
-			// 传逻辑尺寸会让整帧被系统拉伸到高清屏而发虚。
-			log.Printf("[androidbackend] V2 初始化: surface %dx%d (dpr=%.2f)", w.physW, w.physH, w.dpr)
-			if err := v2New(nw, w.physW, w.physH, w.dpr); err != nil {
-				log.Printf("[androidbackend] V2 初始化失败，回退 GLES blit: %v", err)
-			}
+		if w.nativeWindow == nil {
+			v2r.lastErr = "OnSurfaceReady 尚未收到 Kotlin 传入的 ANativeWindow"
+			log.Printf("[androidbackend] %s", v2r.lastErr)
+			return false
+		}
+		// 传物理像素尺寸：内核按该尺寸同时做布局与 surface 配置。
+		log.Printf("[androidbackend] V2 初始化: surface %dx%d (dpr=%.2f)", w.physW, w.physH, w.dpr)
+		if err := v2New(w.nativeWindow, w.physW, w.physH, w.dpr); err != nil {
+			log.Printf("[androidbackend] V2 初始化失败（无 GLES 回退）: %v", err)
 		}
 	}
-	if v2Ready() {
-		w.paintV2Locked()
-		return false // wgpu 直接 present 到 ANativeWindow，无需 a.Publish
-	}
-
-	// 回退路径：skia CPU raster → GLES blit。
-	if w.blit == nil || w.canvas.IsNil() {
+	if !v2Ready() {
+		// 无回退路径：把失败原因暴露给诊断弹窗，而不是静默黑屏。
+		if v2r.lastErr == "" {
+			v2r.lastErr = "V2 未就绪且无 GLES 回退（本机 GPU present 不可用）"
+		}
 		return false
 	}
-	_, hits := skia.PaintToCachedScaled(&w.frameCache, w.canvas,
-		float32(w.physW), float32(w.physH), w.dpr, w.root, w.fonts)
-	w.hits = hits
-	if pix := w.canvas.Pixmap(); pix != nil {
-		w.blit.upload(w.physW, w.physH, pix.Pix)
-		w.blit.blit()
-	}
-	w.painted = true
-	w.dirty = skia.HasActiveAnimation(w.root)
+	w.paintV2Locked()
 	return true
 }
 
@@ -326,6 +369,7 @@ func (w *Window) paintV2Locked() {
 	}
 	if err := v2Render(); err != nil {
 		log.Printf("[androidbackend] V2 render 失败: %v", err)
+		return
 	}
 	w.painted = true
 	w.dirty = skia.HasActiveAnimation(w.root)
@@ -338,9 +382,9 @@ func (w *Window) HasPendingPaint() bool {
 	return w.dirty
 }
 
-// OnTouch 把 x/mobile 触摸事件换算为逻辑坐标，做手势阈值判定后回调 TouchSink。
-// 坐标契约：x/mobile touch 是物理像素，hitbox/编辑器命中是逻辑坐标。
-func (w *Window) OnTouch(e touch.Event) {
+// OnTouch 把 Kotlin 传入的触摸事件（物理像素）换算为逻辑坐标，做手势阈值
+// 判定后回调 TouchSink。坐标契约：MotionEvent 是物理像素，hitbox/编辑器命中是逻辑坐标。
+func (w *Window) OnTouch(e TouchEvent) {
 	w.mu.Lock()
 	dpr := w.dpr
 	sink := w.sink
@@ -349,12 +393,12 @@ func (w *Window) OnTouch(e touch.Event) {
 		dpr = 1
 	}
 	e.X, e.Y = e.X/dpr, e.Y/dpr
-	switch e.Type {
-	case touch.TypeBegin:
+	switch e.Action {
+	case TouchBegin:
 		w.mu.Lock()
 		w.touchStart, w.touchActive = e, true
 		w.mu.Unlock()
-	case touch.TypeMove:
+	case TouchMove:
 		w.mu.Lock()
 		start, active := w.touchStart, w.touchActive
 		w.mu.Unlock()
@@ -368,7 +412,7 @@ func (w *Window) OnTouch(e touch.Event) {
 			w.touchStart = e
 			w.mu.Unlock()
 		}
-	case touch.TypeEnd:
+	case TouchEnd, TouchCancel:
 		w.mu.Lock()
 		start, active := w.touchStart, w.touchActive
 		w.touchActive = false
@@ -378,8 +422,20 @@ func (w *Window) OnTouch(e touch.Event) {
 			if dy < -20 || dy > 20 {
 				return // 明显拖动手势，结束时不做点击
 			}
-			sink.OnTap(w, e.X, e.Y)
+			if e.Action == TouchEnd {
+				sink.OnTap(w, e.X, e.Y)
+			}
 		}
+	}
+}
+
+// OnTextInput 把 Kotlin IME 文本事件透传给上层 TextInputSink。
+func (w *Window) OnTextInput(e TextInputEvent) {
+	w.mu.Lock()
+	sink := w.textSink
+	w.mu.Unlock()
+	if sink != nil {
+		sink.OnTextInput(w, e)
 	}
 }
 
@@ -410,13 +466,13 @@ func (w *Window) Dpr() float32 {
 }
 
 // RenderPath 返回当前实际渲染路径的短标识，供真机诊断角标显示。
-// 注意：V2 在首个 paint 懒初始化，之前显示 init；连续失败后置为 gles。
+// 迁移后无 GLES 回退：V2 首个 paint 懒初始化前显示 init，失败禁用后显示 error。
 func (w *Window) RenderPath() string {
 	if v2Ready() {
 		return "v2-wgpu"
 	}
 	if v2Disabled() {
-		return "gles-blit"
+		return "error-no-gpu"
 	}
 	return "init"
 }
@@ -439,16 +495,29 @@ func (w *Window) LogicalSize() (int, int) {
 func (w *Window) FullDiag() string {
 	pw, ph := w.PhysSize()
 	lw, lh := w.LogicalSize()
+	dpr := w.Dpr()
 	var b strings.Builder
 	b.WriteString("=== 渲染状态 ===\n")
 	b.WriteString(fmt.Sprintf("路径: %s\n", w.RenderPath()))
-	b.WriteString(fmt.Sprintf("DPR: %.3f\n", w.Dpr()))
+	b.WriteString(fmt.Sprintf("DPR: %.6f (整数倍=%v)\n", dpr, skia.DprAllowsSubpixel(dpr)))
 	b.WriteString(fmt.Sprintf("物理: %dx%d  逻辑: %dx%d\n", pw, ph, lw, lh))
+	b.WriteString(fmt.Sprintf("字体LCD(subpixel): %v\n", skia.TextSubpixelEnabled()))
 	b.WriteString(fmt.Sprintf("C ABI 版本: %s\n", Version()))
+	// V2 懒初始化状态与最后失败原因：路径停在 init 时，从这里看为什么。
+	if !v2Ready() && !v2Disabled() && v2r.lastErr != "" {
+		b.WriteString(fmt.Sprintf("V2 初始化失败(尝试%d次): %s\n", V2InitTries(), V2LastErr()))
+	}
+	if v2Disabled() {
+		b.WriteString(fmt.Sprintf("V2 已禁用(无 GLES 回退): %s\n", V2LastErr()))
+	}
 	b.WriteString("\n")
 	b.WriteString(Diag())
 	return b.String()
 }
+
+// CopyToClipboard 把文本写入 Android 系统剪贴板（转发到注入的 Kotlin JNI 桥）。
+// 供诊断弹窗"一键复制"按钮经装配层注入调用。
+func (w *Window) CopyToClipboard(text string) error { return CopyToClipboard(text) }
 
 func (w *Window) logicalSizeLocked() (int, int) {
 	if w.physW <= 0 || w.dpr <= 0 {
@@ -527,10 +596,19 @@ func (w *Window) DragScrollAt(px, py, delta float32) bool {
 	if target == nil {
 		return false
 	}
+	// 关键修复：box 必须是 overflow 容器自身的裁剪后 hitbox，而不是命中节点
+	// （如纯文本）的 hitbox。纯文本节点高度=完整内容高度，若拿它当可视高度，
+	// maxScroll = 内容高 - 内容高 = 0，表现为"对话框滚不动"。
+	// 容器 div 自身也在 hits 里，找到它的盒作为可视窗口高度。
+	if hb, ok := hitBoxOf(hits, target); ok {
+		box = hb
+	}
 	w.mu.Lock()
 	cur := propFloat(target.Props["scroll-top"])
 	maxScroll := w.contentSizeLocked(target, box, hits) - box.H
-	next := cur + delta
+	// delta=dy=e.Y-start.Y：手指上滑 dy<0，此时应 scroll-top 增大以看到下方内容
+	// （与编辑器路径 -dy 同号）。故这里取 -delta。
+	next := cur - delta
 	if next < 0 {
 		next = 0
 	}
@@ -562,6 +640,17 @@ func (w *Window) contentSizeLocked(container *gxscene.Node, box skia.HitBox, hit
 		}
 	}
 	return maxBottom - box.Y + cur
+}
+
+// hitBoxOf 返回节点在本帧的命中盒。overflow 容器 div 自身也会登记 hitbox，
+// 其 H 是裁剪后的可视高度（受 max-height 约束），用作滚动窗口高度。
+func hitBoxOf(hits []skia.HitBox, n *gxscene.Node) (skia.HitBox, bool) {
+	for _, h := range hits {
+		if h.Node == n {
+			return h, true
+		}
+	}
+	return skia.HitBox{}, false
 }
 
 func propFloat(v any) float32 {
