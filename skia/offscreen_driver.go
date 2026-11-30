@@ -151,6 +151,20 @@ func (p *ProbeDriver) Resources() (*probe.ResourceStats, error) {
 
 // Resize 走真实 Window 的 Open（重新分配 raster canvas）路径，保持同一后端逻辑。
 // 注意：真实 app 的布局基于新视口重算——通过重新 Draw 当前根实现。
+// Reload 用真实建树函数再走一次 app.Render（全量重建：teardownTree + 新树 +
+// needsFullSync）。用于复现桌面端"主题切换/Run/分隔条拖拽"那条全量重建路径下
+// 组件状态（如浮层锚点 uid）是否仍自洽。与 signal 增量更新是两条不同路径。
+func (p *ProbeDriver) Reload() error {
+	if !p.loaded || p.off == nil || p.app == nil {
+		return fmt.Errorf("skia probe 未 LoadApp")
+	}
+	if err := p.app.Render(p.off.blueprint.Build); err != nil {
+		return err
+	}
+	p.syncRoot()
+	return p.w.Draw(p.root)
+}
+
 func (p *ProbeDriver) Resize(width, height int) error {
 	if !p.loaded {
 		return fmt.Errorf("skia probe 未 Load")
