@@ -94,6 +94,26 @@ pub(crate) fn canvas_ops_key(ops: &[crate::canvas::CanvasOp]) -> u64 {
     h.finish()
 }
 
+/// v2 位图命令流的逻辑 key：按 canvas 节点 ID 稳定，保证同一节点复用同一 tex id。
+pub(crate) fn canvas_bitmap_logical_key(node_id: &str) -> u64 {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    node_id.hash(&mut h);
+    h.finish()
+}
+
+/// v2 位图像素的内容 key：按像素数据 hash，像素变化才重新上传（增量绘制的正确性保障）。
+pub(crate) fn bitmap_pixels_key(data: &[u8]) -> u64 {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    data.len().hash(&mut h);
+    // 全量 hash 在 canvas 尺寸不大时可接受；超大位图可降采样，此处先保证正确性。
+    data.hash(&mut h);
+    h.finish()
+}
+
 pub(crate) fn parse_color(s: &str) -> (u8, u8, u8) {
     let s = s.trim();
     if let Some(hex) = s.strip_prefix('#') {

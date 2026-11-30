@@ -508,8 +508,13 @@ pub(crate) struct ShapeDraw {
         crate::background::BgPosition,
         crate::background::BgRepeat,
     )>,
-    /// canvas 原语：命令式绘制指令；None 表示普通节点。
+    /// canvas 原语 v1：命令式 Op 列表（全量重放）；None 表示无 v1 指令。
     pub(crate) canvas: Option<std::sync::Arc<Vec<crate::canvas::CanvasOp>>>,
+    /// canvas 原语 v2：位图命令流（增量 + 变换/混合/局部擦除）；None 表示无 v2 指令。
+    /// render 阶段 v2 优先、失败回退 v1，保证不黑屏。
+    pub(crate) canvas_cmds: Option<std::sync::Arc<Vec<crate::canvas_bitmap::BitmapCmd>>>,
+    /// canvas 节点 ID：位图缓冲按此索引（持久纹理的 key）。
+    pub(crate) canvas_id: String,
     /// opacity（含声明式动画采样后的值）用于背景 alpha，1.0 为不透明。
     pub(crate) alpha: f32,
     /// video 原语：ffmpeg 解码的当前帧；None 表示普通节点/无帧。
@@ -549,6 +554,8 @@ fn strikethrough_shape(x: f32, baseline_y: f32, width: f32, font_size: f32, colo
         img: None,
         bg_image: None,
         canvas: None,
+        canvas_cmds: None,
+        canvas_id: String::new(),
         alpha,
         video: None,
         video_id: String::new(),
@@ -1910,8 +1917,17 @@ impl DisplayList {
                             )
                         })
                     };
-                    // canvas 原语：解析 Props["canvas-ops"]（runtime/canvas 协议）。
-                    let canvas = if node.kind.eq_ignore_ascii_case("canvas") {
+                    // canvas 原语：v2 位图命令流优先，v1 Op 列表兜底。
+                    // 两者都在 Props 里（core 双写），后端只走一条路径避免重复绘制。
+                    let is_canvas = node.kind.eq_ignore_ascii_case("canvas");
+                    let canvas_cmds = if is_canvas {
+                        let cmds = crate::canvas_bitmap::decode(p("canvas-cmds").unwrap_or(""));
+                        if cmds.is_empty() { None } else { Some(std::sync::Arc::new(cmds)) }
+                    } else {
+                        None
+                    };
+                    // v1 仍保留解析：v2 执行失败时 render 阶段可回退；无 v2 时直接用。
+                    let canvas = if is_canvas {
                         let ops = crate::canvas::decode(p("canvas-ops").unwrap_or(""));
                         if ops.is_empty() {
                             None
@@ -1921,6 +1937,8 @@ impl DisplayList {
                     } else {
                         None
                     };
+                    // canvas 节点 ID：位图缓冲按此索引（持久纹理的 key）。
+                    let canvas_id = if is_canvas { node_id_str(node) } else { String::new() };
                     // video 原语：ffmpeg 子进程解码动画（video.rs），当前帧在此取。
                     let is_video = node.kind.eq_ignore_ascii_case("video");
                     let video_frame = if is_video {
@@ -1945,6 +1963,8 @@ impl DisplayList {
                         img,
                         bg_image,
                         canvas,
+                        canvas_cmds,
+                        canvas_id,
                         alpha: st.opacity * bg_alpha,
                         video: video_frame,
                         video_id: if is_video {

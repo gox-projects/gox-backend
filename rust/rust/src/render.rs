@@ -673,34 +673,48 @@ impl Renderer {
                     f.tex(dst, clip, id, uv, s.radius, 1.0);
                 }
             }
-            // canvas 原语：命令式指令光栅到本盒纹理（坐标相对裁剪盒左上，
-            // 与旧实现 paint(pm, ops, rx, ry) 的落点语义一致）。
-            if let Some(ops) = &s.canvas {
-                let cw = rw.max(1.0) as u32;
-                let chh = rh.max(1.0) as u32;
-                if let Some(mut tmp) = tiny_skia::Pixmap::new(cw, chh) {
-                    crate::canvas::paint(&mut tmp, ops, 0.0, 0.0);
-                    let logical = canvas_ops_key(ops);
-                    let content = logical ^ self.rebuild_gen.rotate_left(32);
+            // canvas 原语：v2 位图命令流优先（持久位图 + 变换/混合/局部擦除），
+            // 失败回退 v1 Op 列表（全量重放）。两者只走一条，避免重复绘制。
+            // 坐标相对裁剪盒左上，与旧实现 paint(pm, ops, rx, ry) 落点一致。
+            let cw = rw.max(1.0) as u32;
+            let chh = rh.max(1.0) as u32;
+            let mut drawn = false;
+            if let Some(cmds) = &s.canvas_cmds {
+                // v2：增量执行到持久位图，拿像素当纹理上传。
+                if let Some((bw, bh, pixels)) = crate::canvas_bitmap::surface_pixels(
+                    &s.canvas_id, cmds, cw, chh,
+                ) {
+                    let logical = crate::util::canvas_bitmap_logical_key(&s.canvas_id);
+                    let content = crate::util::bitmap_pixels_key(&pixels)
+                        ^ self.rebuild_gen.rotate_left(32);
                     let id = self.ensure_tex(
-                        &mut f,
-                        logical,
-                        content,
-                        cw,
-                        chh,
-                        true,
-                        std::sync::Arc::new(tmp.data().to_vec()),
-                        false,
+                        &mut f, logical, content, bw, bh, true, pixels.clone(), false,
                     );
                     used_keys.push(content);
                     f.tex(
-                        [rx, ry, rw, rh],
-                        clip,
-                        id,
-                        [0.0, 0.0, cw as f32, chh as f32],
-                        s.radius,
-                        1.0,
+                        [rx, ry, rw, rh], clip, id,
+                        [0.0, 0.0, bw as f32, bh as f32], s.radius, 1.0,
                     );
+                    drawn = true;
+                }
+            }
+            if !drawn {
+                if let Some(ops) = &s.canvas {
+                    // v1 兜底：全量重放到临时 Pixmap（现有行为，不回退）。
+                    if let Some(mut tmp) = tiny_skia::Pixmap::new(cw, chh) {
+                        crate::canvas::paint(&mut tmp, ops, 0.0, 0.0);
+                        let logical = canvas_ops_key(ops);
+                        let content = logical ^ self.rebuild_gen.rotate_left(32);
+                        let id = self.ensure_tex(
+                            &mut f, logical, content, cw, chh, true,
+                            std::sync::Arc::new(tmp.data().to_vec()), false,
+                        );
+                        used_keys.push(content);
+                        f.tex(
+                            [rx, ry, rw, rh], clip, id,
+                            [0.0, 0.0, cw as f32, chh as f32], s.radius, 1.0,
+                        );
+                    }
                 }
             }
             // 描边：内侧环（CSS border 语义，f309dc4 已统一 GPU/CPU 几何）。
@@ -2656,6 +2670,7 @@ fn region_rects(
             || sh.img.is_some()
             || sh.bg_image.is_some()
             || sh.canvas.is_some()
+            || sh.canvas_cmds.is_some()
             || sh.video.is_some()
             || sh.border.is_some();
         if painted && sh.alpha > 0.0 {
@@ -2690,6 +2705,8 @@ mod region_tests {
             img: None,
             bg_image: None,
             canvas: None,
+            canvas_cmds: None,
+            canvas_id: String::new(),
             alpha: 1.0,
             video: None,
             video_id: String::new(),
@@ -2714,6 +2731,8 @@ mod region_tests {
             img: None,
             bg_image: None,
             canvas: None,
+            canvas_cmds: None,
+            canvas_id: String::new(),
             alpha: 1.0,
             video: None,
             video_id: String::new(),
@@ -2738,6 +2757,8 @@ mod region_tests {
             img: None,
             bg_image: None,
             canvas: None,
+            canvas_cmds: None,
+            canvas_id: String::new(),
             alpha: 0.0,
             video: None,
             video_id: String::new(),

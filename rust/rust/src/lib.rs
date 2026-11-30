@@ -23,6 +23,7 @@
 mod background;
 mod binprotocol;
 mod canvas;
+mod canvas_bitmap;
 mod image;
 mod layout;
 mod paint;
