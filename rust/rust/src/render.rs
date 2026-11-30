@@ -1019,10 +1019,12 @@ impl Renderer {
         // 从当前 DisplayList + 按 ID 缓存的 buffers 组装 areas（有无变化都要做，因为 prepare 每帧消费 areas）。
         // 坐标从逻辑空间 ×scale 映射到物理像素；TextArea.scale=dpr 让字形按
         // 字号×dpr 栅格化，高分屏清晰（dpr=1 时全部 no-op）。
+        let phys_w = (self.logical.0 * self.scale).round().max(1.0) as i32;
         let phys_h = (self.logical.1 * self.scale).round().max(1.0) as i32;
         let areas = Self::build_text_areas(
             &self.glyph_cache,
             &self.display.texts,
+            phys_w,
             phys_h,
             self.scale,
         );
@@ -1041,12 +1043,41 @@ impl Renderer {
         Some(frame)
     }
 
+    /// glyphon 0.9 的 TextBounds 是**绝对屏幕坐标**：physical_glyph.x/y 已含
+    /// text_area.left/top，prepare 用 `x > bounds_max` 直接剔除字形。
+    /// 旧实现写成相对 left/top 的偏移（cx-t.x），导致 overflow 容器内的文本
+    /// （文件名/代码/路径）bounds 数值很小，绝对坐标的 glyph 全被剔除——仅
+    /// 全屏 clip 的菜单幸存。抽成纯函数便于回归测试锁定坐标系语义。
+    fn compute_text_bounds(
+        clip: Option<(f32, f32, f32, f32)>,
+        win_w: i32,
+        win_h: i32,
+        scale: f32,
+    ) -> TextBounds {
+        let pad = 20.0 * scale;
+        match clip {
+            Some((cx, cy, cw, ch)) => TextBounds {
+                left: ((cx * scale) - pad) as i32,
+                top: ((cy * scale) - pad) as i32,
+                right: ((cx + cw) * scale + pad) as i32,
+                bottom: ((cy + ch) * scale + pad) as i32,
+            },
+            None => TextBounds {
+                left: (-pad) as i32,
+                top: (-pad) as i32,
+                right: (win_w as f32 * scale + pad) as i32,
+                bottom: (win_h as f32 * scale + pad) as i32,
+            },
+        }
+    }
+
     /// 从当前 DisplayList + 按 ID 缓存的 buffers 组装 areas（有无变化都要做，因为 prepare 每帧消费 areas）。
     /// 独立参数形式：TextArea 借用 glyph_cache 的 Buffer，若经 &self 方法借用
     /// 会与后续 text_renderer.prepare 的 &mut 字段借用冲突（字段级不相交才可行）。
     fn build_text_areas<'a>(
         glyphs: &'a std::collections::HashMap<u64, GlyphEntry>,
         texts: &'a [crate::paint::TextDraw],
+        win_w: i32,
         win_h: i32,
         scale: f32,
     ) -> Vec<TextArea<'a>> {
@@ -1061,20 +1092,7 @@ impl Renderer {
                 // glyphon 内部按 scale 放大字形栅格化与相对位移，buffer 保持逻辑字号。
                 let left = t.x * scale;
                 let top = t.y * scale;
-                let bounds = match t.clip {
-                    Some((cx, cy, cw, ch)) => TextBounds {
-                        left: ((cx - t.x - 20.0) * scale) as i32,
-                        top: ((cy - t.y - 20.0) * scale) as i32,
-                        right: ((cx + cw - t.x) * scale) as i32,
-                        bottom: ((cy + ch - t.y) * scale) as i32,
-                    },
-                    None => TextBounds {
-                        left: (-20.0 * scale) as i32,
-                        top: (-20.0 * scale) as i32,
-                        right: (720.0 * scale) as i32,
-                        bottom: win_h,
-                    },
-                };
+                let bounds = Self::compute_text_bounds(t.clip, win_w, win_h, scale);
                 Some(TextArea {
                     buffer: b,
                     left,
@@ -1451,6 +1469,109 @@ impl Renderer {
         tex.present();
         true
     }
+
+    /// 无窗口离屏渲染（GPU Offscreen，P0 基础设施）：复用**本 Renderer 自身**的
+    /// device/queue/gpu/atlas/viewport/text_renderer，在同一个 render pass 里画完
+    /// GpuFrame 形状 + glyphon 文本，再 copy_texture_to_buffer 回读 RGBA8888。
+    ///
+    /// 关键约束：glyphon 的字形 atlas 纹理属于 self.device，必须与形状绘制共用
+    /// 同一 device 的 render pass——绝不能另建独立 gx_gpu::Offscreen（跨 device
+    /// 的 atlas 文本不会出现在结果里，这正是 gox-idea GPU 离屏丢字的根因）。
+    /// 与 render_now 的绘制逻辑逐行同源，唯一差别是目标是自建离屏 texture 而非
+    /// surface，且末尾多做一次像素回读。
+    ///
+    /// 先调 prepare() 填充 atlas 并产出 GpuFrame，再调本方法。返回 RGBA8888
+    /// （BGRA surface 已转 RGB），尺寸 = frame.w×frame.h。
+    pub fn render_offscreen_rgba(&mut self, frame: &gx_gpu::GpuFrame) -> Result<Vec<u8>, String> {
+        let w = frame.w.max(1);
+        let h = frame.h.max(1);
+        let format = wgpu::TextureFormat::Bgra8Unorm;
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("gx-offscreen-target"),
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut enc = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("gx-offscreen"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: (frame.clear[0] / 255.0) as f64,
+                            g: (frame.clear[1] / 255.0) as f64,
+                            b: (frame.clear[2] / 255.0) as f64,
+                            a: (frame.clear[3] / 255.0) as f64,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            // 与 render_now 完全同源：先形状，后 glyphon 文本——文本 pass 不可省。
+            self.gpu.draw(&mut pass, frame);
+            let _ = self.text_renderer.render(&self.atlas, &self.viewport, &mut pass);
+        }
+        self.queue.submit(Some(enc.finish()));
+
+        // copy_texture_to_buffer + map_async 回读（bytes_per_row 按 256 对齐）。
+        let bytes_per_row = w * 4;
+        let padded = (bytes_per_row + 255) / 256 * 256;
+        let buf = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("gx-offscreen-readback"),
+            size: (padded * h) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut enc = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        enc.copy_texture_to_buffer(
+            wgpu::ImageCopyTexture {
+                texture: &texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::ImageCopyBuffer {
+                buffer: &buf,
+                layout: wgpu::ImageDataLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded),
+                    rows_per_image: Some(h),
+                },
+            },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        self.queue.submit(Some(enc.finish()));
+        let slice = buf.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |_| {});
+        let _ = self.device.poll(wgpu::PollType::Wait);
+        let mapped = slice.get_mapped_range();
+        let mut out = Vec::with_capacity(bytes_per_row as usize * h as usize);
+        for y in 0..h as usize {
+            let row = &mapped[y * padded as usize..y * padded as usize + bytes_per_row as usize];
+            // 目标是 Bgra8Unorm：BGR→RGB，得到统一 RGBA8888。
+            for px in row.chunks_exact(4) {
+                out.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
+            }
+        }
+        drop(mapped);
+        buf.unmap();
+        Ok(out)
+    }
 }
 
 // ---------- 纯 CPU 基准（供 Go benchmark 通过 C ABI 驱动） ----------
@@ -1602,6 +1723,40 @@ mod parity_tests {
     use super::*;
     use crate::binprotocol::NodeType;
     use crate::scene::SceneNode;
+
+    /// 回归：glyphon 0.9 的 TextBounds 必须是绝对屏幕坐标。overflow 容器内的
+    /// 文本（clip 非全屏、x/y 较大）其 bounds 必须实际覆盖 glyph 的绝对坐标，
+    /// 否则 prepare 阶段 `x > bounds_max` 会把字形全部剔除（GPU 离屏丢字根因）。
+    #[test]
+    fn text_bounds_are_absolute_and_cover_clipped_text() {
+        // 编辑器代码：clip=(312,103,1082,22)，文本在 x=362,y=103（绝对坐标）。
+        let b = Renderer::compute_text_bounds(Some((312.0, 103.0, 1082.0, 22.0)), 1400, 860, 1.0);
+        assert_eq!(b.left, 292);
+        assert_eq!(b.top, 83);
+        assert_eq!(b.right, 1414);
+        assert_eq!(b.bottom, 145);
+        // glyph 绝对坐标必须落在 bounds 内——这是旧相对坐标实现失败的关键断言。
+        let glyph_x = 362_i32;
+        let glyph_y = 103_i32;
+        assert!(glyph_x > b.left && glyph_x < b.right, "glyph x 必须在 bounds 内");
+        assert!(glyph_y > b.top && glyph_y < b.bottom, "glyph y 必须在 bounds 内");
+
+        // 窄列文件名：clip=(46,150,248,27)，文本 x=108,y=155。
+        let b2 = Renderer::compute_text_bounds(Some((46.0, 150.0, 248.0, 27.0)), 1400, 860, 1.0);
+        assert!(108_i32 > b2.left && 108_i32 < b2.right);
+        assert!(155_i32 > b2.top && 155_i32 < b2.bottom, "文件名 y 必须在 bounds 内");
+
+        // 无 clip：bounds 覆盖整个视口（+pad），不是旧实现硬编码的 720 宽。
+        let b3 = Renderer::compute_text_bounds(None, 1400, 860, 1.0);
+        assert_eq!(b3.right, 1420);
+        assert_eq!(b3.bottom, 880);
+        assert!(1390_i32 < b3.right, "宽屏右侧文本不得被 720 硬编码裁掉");
+
+        // hiDPI：scale=2 时全部按物理像素放大（含 20*scale=40 的 pad）。
+        let b4 = Renderer::compute_text_bounds(None, 700, 430, 2.0);
+        assert_eq!(b4.right, 700 * 2 + 40);
+        assert_eq!(b4.bottom, 430 * 2 + 40);
+    }
 
     fn div(id: &str, props: &[(&str, &str)], children: Vec<SceneNode>) -> SceneNode {
         SceneNode {

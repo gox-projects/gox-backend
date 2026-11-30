@@ -1872,27 +1872,28 @@ pub extern "C" fn gx_offscreen_render_scene(
     let (w, h) = (w as u32, h as u32);
     let frame_bytes = unsafe { std::slice::from_raw_parts(buf, len as usize) };
 
+    // 0) adapter 预检：Renderer::new 内部 request_adapter().expect 会在无 GPU 时
+    //    panic，故先在此明确探测，无 adapter 返回 2（绝不回退 CPU）。
+    if gx_offscreen_available() == 0 {
+        eprintln!("[gx_offscreen] no GPU adapter for offscreen render (no CPU fallback)");
+        return 2;
+    }
+
     // 1) 构造无窗口离屏 Renderer（surface 创建失败已降级为 None，prepare 不碰它）。
     let provider = std::sync::Arc::new(crate::render::OffscreenProvider::new(w, h, dpr));
     let mut renderer = pollster::block_on(crate::render::Renderer::new(provider));
 
-    // 2) 灌入真实场景帧 → 构建 GpuFrame（含纹理上传）。
+    // 2) 灌入真实场景帧 → prepare 构建 GpuFrame + 填充 glyphon atlas。
     if !renderer.apply_frame(frame_bytes) {
         return 3;
     }
     let Some(frame) = renderer.prepare() else { return 3 };
 
-    // 3) 真实 GPU 离屏渲染（Bgra8Unorm 与桌面同口径，readback 内部转 RGBA）。
-    let Ok(mut offscreen) = gx_gpu::Offscreen::new_with_format(
-        w, h, wgpu::TextureFormat::Bgra8Unorm,
-    ) else {
-        eprintln!("[gx_offscreen] no GPU adapter for offscreen render (no CPU fallback)");
-        return 2;
-    };
-    if offscreen.render(&frame) != 0 {
+    // 3) 复用 Renderer 自身 GPU 上下文离屏渲染：形状 + 文本同一 pass，回读 RGBA8888。
+    //    绝不能另建独立 gx_gpu::Offscreen——跨 device 的 atlas 文本会丢失。
+    let Ok(rgba) = renderer.render_offscreen_rgba(&frame) else {
         return -2;
-    }
-    let Ok(rgba) = offscreen.read_rgba() else { return -2 };
+    };
     if (cap as usize) < rgba.len() {
         return -1;
     }
