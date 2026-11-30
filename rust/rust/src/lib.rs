@@ -1953,9 +1953,31 @@ pub extern "C" fn gx_offscreen_node_boxes(
     }
 }
 
+// Android 上 probe 离屏导出不参与主渲染链路，但 Go 侧 ffi.go 无条件引用这两个符号。
+// 若在 Android 静态库中缺失，libgoandroid.so 会留下 undefined 符号导致 dlopen 失败
+// （UnsatisfiedLinkError: cannot locate symbol "gx_offscreen_boxes_free"）。
+// 这里提供与桌面实现配对的空存根：仅满足链接，永不返回有效数据（probe 只在桌面跑）。
+#[no_mangle]
+#[cfg(target_os = "android")]
+pub extern "C" fn gx_offscreen_node_boxes(
+    _buf: *const c_uchar, _len: c_int,
+    _w: c_int, _h: c_int, _dpr: f32,
+) -> *mut c_char {
+    CString::default().into_raw()
+}
+
 /// 释放 gx_offscreen_node_boxes 返回的堆串。
 #[no_mangle]
 #[cfg(not(target_os = "android"))]
+pub unsafe extern "C" fn gx_offscreen_boxes_free(ptr: *mut c_char) {
+    if !ptr.is_null() {
+        drop(CString::from_raw(ptr));
+    }
+}
+
+// Android 存根：与上面的空 node_boxes 配对，正确释放其返回的空 C 串。
+#[no_mangle]
+#[cfg(target_os = "android")]
 pub unsafe extern "C" fn gx_offscreen_boxes_free(ptr: *mut c_char) {
     if !ptr.is_null() {
         drop(CString::from_raw(ptr));
