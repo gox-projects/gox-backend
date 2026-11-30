@@ -803,12 +803,16 @@ impl Renderer {
             let animated = self.animator.apply(scene);
             // 伪状态样式：按当前 hover/focus/active 命中把对应子表覆盖进
             // 临时树（不改常驻镜像树）。disabled 由节点自身属性判定、优先级最高。
-            let styled = crate::style::apply_pseudo_state(
+            let mut styled = crate::style::apply_pseudo_state(
                 &animated,
                 self.hovered_id.as_deref(),
                 self.active_id.as_deref(),
                 self.focused_id.as_deref(),
             );
+            // CSS opacity 组语义：祖先 opacity 作用于整棵子树（对齐 Skia/Web）。
+            // 在临时树（含动画/伪状态结果）上把有效 alpha 累积写回每个节点，
+            // 使 router 包装节点的 fade 能作用于子树页面；不污染常驻镜像树。
+            crate::style::apply_group_opacity(&mut styled);
             // 布局在逻辑空间进行（CSS px 保持逻辑语义），坐标输出为逻辑像素；
             // 绘制/命中/文本随后按 self.scale 映射到物理 surface。
             let dl = DisplayList::from_scene(

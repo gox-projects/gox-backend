@@ -1348,6 +1348,29 @@ impl Animator {
     }
 }
 
+/// 把 CSS opacity 的组语义应用到整棵子树：每个节点的有效 alpha =
+/// 祖先累积 alpha × 自身 opacity。结果写回临时树的 props["opacity"]，
+/// 使下游 parse_style / emit 的 shape、text alpha 全部按组透明度绘制。
+///
+/// 与 Skia 端 applyGroupOpacity 同构。输入应是被 Animator / pseudo-state
+/// 处理过的临时树（clone），本函数只改临时树、不污染常驻镜像树。
+///
+/// 调用方须在布局/绘制之前调用：opacity 影响绘制 alpha，但不影响布局尺寸。
+pub fn apply_group_opacity(root: &mut SceneNode) {
+    fn walk(n: &mut SceneNode, parent_alpha: f32) {
+        let self_opacity = prop(n, "opacity")
+            .and_then(num)
+            .map(|v| v.clamp(0.0, 1.0))
+            .unwrap_or(1.0);
+        let effective = (parent_alpha * self_opacity).clamp(0.0, 1.0);
+        n.props.insert("opacity".to_string(), format!("{:.4}", effective));
+        for c in &mut n.children {
+            walk(c, effective);
+        }
+    }
+    walk(root, 1.0);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1368,6 +1391,51 @@ mod tests {
             events: vec![],
             children: vec![],
         }
+    }
+
+    /// CSS opacity 组语义：祖先 opacity 乘进整棵子树，而非只作用于节点自身。
+    #[test]
+    fn group_opacity_propagates_to_subtree() {
+        let mut root = node(&[("opacity", "0.5")]);
+        let mut child = node(&[]); // 自身无 opacity
+        let grand = node(&[("bg", "#ff0000")]);
+        child.children.push(grand);
+        root.children.push(child);
+        apply_group_opacity(&mut root);
+        let ca: f32 = root.props["opacity"].parse().unwrap();
+        let cb: f32 = root.children[0].props["opacity"].parse().unwrap();
+        let cg: f32 = root.children[0].children[0].props["opacity"].parse().unwrap();
+        assert!((ca - 0.5).abs() < 0.001, "根 alpha={}", ca);
+        assert!((cb - 0.5).abs() < 0.001, "子节点应继承 0.5, got {}", cb);
+        assert!((cg - 0.5).abs() < 0.001, "孙节点应继承 0.5, got {}", cg);
+    }
+
+    /// 多层祖先 opacity 相乘：0.5 × 0.4 = 0.2。
+    #[test]
+    fn group_opacity_multiplies_chain() {
+        let mut root = node(&[("opacity", "0.5")]);
+        let mut child = node(&[("opacity", "0.4")]);
+        let grand = node(&[]);
+        child.children.push(grand);
+        root.children.push(child);
+        apply_group_opacity(&mut root);
+        let cb: f32 = root.children[0].props["opacity"].parse().unwrap();
+        let cg: f32 = root.children[0].children[0].props["opacity"].parse().unwrap();
+        assert!((cb - 0.2).abs() < 0.001, "子 alpha=0.5×0.4, got {}", cb);
+        assert!((cg - 0.2).abs() < 0.001, "孙 alpha 继承 0.2, got {}", cg);
+    }
+
+    /// 祖先不透明时，节点自身 opacity（caret blink 依赖）仍原样生效。
+    #[test]
+    fn group_opacity_preserves_own_when_ancestors_opaque() {
+        let mut root = node(&[]);
+        let child = node(&[("opacity", "0.25")]);
+        root.children.push(child);
+        apply_group_opacity(&mut root);
+        let ra: f32 = root.props["opacity"].parse().unwrap();
+        let ca: f32 = root.children[0].props["opacity"].parse().unwrap();
+        assert!((ra - 1.0).abs() < 0.001, "无 opacity 的祖先应为 1, got {}", ra);
+        assert!((ca - 0.25).abs() < 0.001, "自身 alpha 应保留, got {}", ca);
     }
 
     #[test]

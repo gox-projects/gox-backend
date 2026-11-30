@@ -150,6 +150,11 @@ func (p *painter) paintWithLayout(root *gxscene.Node) {
 	if root == nil {
 		return
 	}
+	// CSS opacity 组语义：祖先 opacity 作用于整棵子树。绘制前把累积 alpha
+	// 临时写进每个节点 props，绘制后恢复——不污染 host 场景树，也不影响上方
+	// 已算好的帧缓存签名（签名在 renderCached 进入本函数前计算）。
+	restoreOpacity := applyGroupOpacity(root)
+	defer restoreOpacity()
 	// video 节点：确保解码器与当前树同步（src/playing 变化重建，消失的清理）。
 	// key 未变时是廉价的树遍历，多次调用（脏区分遍）无副作用。
 	videos.syncFromTree(root)
@@ -563,6 +568,10 @@ func (p *painter) paintElement(n *gxscene.Node, box layoutBox) {
 			paint.SetStyle(sk.PaintStyleStroke)
 			paint.SetStrokeWidth(s.borderWidth)
 			paint.SetAntiAlias(true)
+			// CSS opacity 组语义：边框与背景同受 effective opacity 影响。
+			if a := s.opacity; a >= 0 && a < 1 {
+				paint.SetAlpha(uint32(a * 255))
+			}
 			if r := radiusClamp(resolveRadius(s, box.W, h), box.W, h); r > 0 {
 				p.canvas.DrawRoundRect(rect, r, r, paint)
 			} else {
@@ -579,6 +588,9 @@ func (p *painter) paintElement(n *gxscene.Node, box layoutBox) {
 				paint := sk.NewPaint()
 				paint.SetColor(sk.Color(c))
 				paint.SetAntiAlias(true)
+				if a := s.opacity; a >= 0 && a < 1 {
+					paint.SetAlpha(uint32(a * 255))
+				}
 				p.canvas.DrawRect(sk.RectMakeXYWH(x, y, w, hh), paint)
 				paint.Delete()
 				*p.log = append(*p.log, DrawOp{Kind: "border-edge", Name: []string{"top", "right", "bottom", "left"}[i], X: x, Y: y, W: w, H: hh, ARGB: c})
@@ -682,6 +694,15 @@ func (p *painter) paintText(n *gxscene.Node, box layoutBox, st textStyle) {
 		paint := sk.NewPaint()
 		paint.SetColor(sk.Color(st.color))
 		paint.SetAntiAlias(true)
+		// CSS opacity 组语义：effective opacity（祖先累积 × 自身）作用于文字 alpha。
+		// applyGroupOpacity 已在绘制前把该值写入每个节点 props；此前 paintText
+		// 完全没读 opacity，父节点淡入时子树文字仍是实心，暴露为桌面 fade 失效。
+		// 注意：逐 run 绘制前会 SetColor（选区前景/继承色），而底层 SetAlpha 是
+		// 写进 paint.Color 的，故每次 SetColor 后都要重设 alpha（见下方循环）。
+		textAlpha := parseStyle(n.Props).opacity
+		if textAlpha >= 0 && textAlpha < 1 {
+			paint.SetAlpha(uint32(textAlpha * 255))
+		}
 		// 行高：显式 line-height 时基线在行盒内垂直居中（默认 1.3 倍行为不变）。
 		lineH := st.lineH()
 		baseline := box.Y + float32(st.fontSize) + (lineH-float32(st.fontSize)*1.3)/2
@@ -771,6 +792,10 @@ func (p *painter) paintText(n *gxscene.Node, box layoutBox, st textStyle) {
 				paint.SetColor(sk.Color(selFg))
 			} else {
 				paint.SetColor(sk.Color(st.color))
+			}
+			// SetColor 会冲掉 alpha（底层 SetAlpha 写进 paint.Color），需重设。
+			if textAlpha >= 0 && textAlpha < 1 {
+				paint.SetAlpha(uint32(textAlpha * 255))
 			}
 			p.canvas.DrawString(s.text, s.x0+dx, lineBaseline, s.font, paint)
 		}
@@ -919,6 +944,9 @@ func (p *painter) paintRichText(n *gxscene.Node, rt gxscene.RichText, box layout
 	paint := sk.NewPaint()
 	defer paint.Delete()
 	paint.SetAntiAlias(true)
+	// CSS opacity 组语义：富文本同样受 effective opacity 影响（与 paintText 一致）。
+	// SetColor 会冲掉 alpha，故逐段绘制时在 SetColor 后重设。
+	richAlpha := parseStyle(n.Props).opacity
 	for _, seg := range segs {
 		segX := seg.x0 + dx
 		for _, r := range seg.runs {
@@ -926,6 +954,9 @@ func (p *painter) paintRichText(n *gxscene.Node, rt gxscene.RichText, box layout
 				continue
 			}
 			paint.SetColor(sk.Color(seg.col))
+			if richAlpha >= 0 && richAlpha < 1 {
+				paint.SetAlpha(uint32(richAlpha * 255))
+			}
 			p.canvas.DrawString(r.text, segX, baseline, r.font, paint)
 			segX += r.font.MeasureText([]byte(r.text), uint32(len(r.text)), sk.TextEncodingUTF8, nil)
 		}
