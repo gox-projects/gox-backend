@@ -104,6 +104,7 @@ const (
 	propTextAlign  = "text-align"
 	propLineHeight = "line-height"
 	propWhiteSpace = "white-space"
+	propLetterSpacing = "letter-spacing"
 	propTextDecoration = "text-decoration"        // CSS 简写：line-through/underline/none
 	propTextDecorationLine = "text-decoration-line" // CSS 长手（RN textDecorationLine）
 

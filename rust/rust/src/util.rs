@@ -9,6 +9,8 @@ pub(crate) struct TextMeasure {
     pub(crate) text: String,
     pub(crate) size: f32,
     pub(crate) line_height: f32,
+    /// letter-spacing 字间距（像素）。measure 口径：宽度 = Σ字符 advance + (字符数-1)×spacing。
+    pub(crate) letter_spacing: f32,
 }
 
 pub(crate) fn measure_text(
@@ -30,12 +32,17 @@ pub(crate) fn measure_text(
         return taffy::geometry::Size::ZERO;
     };
     // CJK/全角按 1em，ASCII 按 0.56em，行高 1.35em（或显式 line-height）。
-    let w = c
+    let chars = c.text.chars().count() as f32;
+    let mut w = c
         .text
         .chars()
         .map(|ch| if ch.is_ascii() { 0.56 } else { 1.0 })
         .sum::<f32>()
         * c.size;
+    // letter-spacing：n 个字符有 n-1 个间距（CSS/cosmic-text 同口径，最后一字后不加）。
+    if chars > 1.0 {
+        w += (chars - 1.0) * c.letter_spacing;
+    }
     let h = if c.line_height > 0.0 {
         c.line_height
     } else {

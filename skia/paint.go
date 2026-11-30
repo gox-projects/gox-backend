@@ -222,6 +222,9 @@ type textStyle struct {
 	whiteSpace string
 	// text-decoration 删除线（CSS 继承属性，RN textDecorationLine:"line-through"）。
 	strikethrough bool
+	// letter-spacing 字间距（像素，CSS 继承属性，RN letterSpacing 数值）。
+	// measure 与绘制同口径：n 字符的内容宽 = Σadvance + (n-1)×spacing。
+	letterSpacing float32
 }
 
 // lineH 返回以 fontSize 折算后的行盒高度（像素）。
@@ -289,6 +292,10 @@ func inheritedStyle(n *gxscene.Node, parent textStyle) textStyle {
 		}
 		if v, ok := propString(n.Props[propWhiteSpace]); ok {
 			s.whiteSpace = v
+		}
+		// letter-spacing（CSS 继承，RN letterSpacing 数值 px）：文本 measure 与绘制同口径。
+		if v, ok := propNum(n.Props[propLetterSpacing]); ok {
+			s.letterSpacing = float32(v)
 		}
 		// text-decoration / text-decoration-line（CSS 继承）：删除线由文本子节点继承。
 		if _, ok := n.Props[propTextDecoration]; ok {
@@ -760,10 +767,20 @@ func (p *painter) paintText(n *gxscene.Node, box layoutBox, st textStyle) {
 				runePos += utf8.RuneCountInString(r.text)
 				continue
 			}
-			w := r.font.MeasureText([]byte(r.text), uint32(len(r.text)), sk.TextEncodingUTF8, nil)
-			segs = append(segs, seg{text: r.text, font: r.font, x0: x, w: w, r0: runePos, r1: runePos + utf8.RuneCountInString(r.text)})
+			baseW := r.font.MeasureText([]byte(r.text), uint32(len(r.text)), sk.TextEncodingUTF8, nil)
+			n := utf8.RuneCountInString(r.text)
+			// letter-spacing：run 内 n-1 个间距；run 间还要补 1 个（衔接相邻 run 的最后一字与下一字）。
+			spacingW := float32(0)
+			if n > 1 {
+				spacingW = float32(n-1) * st.letterSpacing
+			}
+			w := baseW + spacingW
+			segs = append(segs, seg{text: r.text, font: r.font, x0: x, w: w, r0: runePos, r1: runePos + n})
 			x += w
-			runePos += utf8.RuneCountInString(r.text)
+			if st.letterSpacing != 0 {
+				x += st.letterSpacing // run 间衔接间距
+			}
+			runePos += n
 		}
 
 		// 选区背景（先画，被文字覆盖）。
@@ -797,7 +814,17 @@ func (p *painter) paintText(n *gxscene.Node, box layoutBox, st textStyle) {
 			if textAlpha >= 0 && textAlpha < 1 {
 				paint.SetAlpha(uint32(textAlpha * 255))
 			}
-			p.canvas.DrawString(s.text, s.x0+dx, lineBaseline, s.font, paint)
+			if st.letterSpacing == 0 {
+				p.canvas.DrawString(s.text, s.x0+dx, lineBaseline, s.font, paint)
+			} else {
+				// letter-spacing：逐 rune 绘制，每个字符后累加 advance + spacing。
+				cx := s.x0 + dx
+				for _, ch := range s.text {
+					cb := []byte(string(ch))
+					p.canvas.DrawString(string(ch), cx, lineBaseline, s.font, paint)
+					cx += s.font.MeasureText(cb, uint32(len(cb)), sk.TextEncodingUTF8, nil) + st.letterSpacing
+				}
+			}
 		}
 		// text-decoration:line-through（CSS 继承 / RN textDecorationLine）：
 		// 在 x-height 中线画横线覆盖整行内容宽度。用当前文字色，与文字同色是 CSS 规范默认。
@@ -834,11 +861,21 @@ func minInt(a, b int) int { if a < b { return a }; return b }
 // textRunWidth 按 splitRuns 分段累加一行文本的绘制宽度（与 paintText 落笔同口径）。
 func textRunWidth(text string, st textStyle) float32 {
 	var w float32
+	var nruns int
 	for _, r := range splitRuns(text, st.fontSize, st.bold, st.family) {
 		if r.text == "" || r.font.IsNil() {
 			continue
 		}
 		w += r.font.MeasureText([]byte(r.text), uint32(len(r.text)), sk.TextEncodingUTF8, nil)
+		n := utf8.RuneCountInString(r.text)
+		if n > 1 {
+			w += float32(n-1) * st.letterSpacing
+		}
+		nruns++
+	}
+	// run 间衔接间距（nruns-1 个）。
+	if nruns > 1 {
+		w += float32(nruns-1) * st.letterSpacing
 	}
 	return w
 }

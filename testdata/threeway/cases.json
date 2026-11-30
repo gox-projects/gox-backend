@@ -1689,6 +1689,44 @@
           "value": "10"
         }
       ]
+    },
+    {
+      "name": "letter-spacing-rn-tracking",
+      "_comment": "RN letterSpacing 字间距（cavos-mobile 全 App 27 处，如标题/金额 tracking）。三端须把 letter-spacing 计入文本 measure 宽度：flex row 中首段文本加字间距后变宽，后段文本被右推。此前 Skia/Rust 只在属性白名单、measure 与绘制均忽略，后段文本紧贴首段。",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "300",
+          "height": "60",
+          "flex-direction": "row",
+          "align-items": "flex-start"
+        },
+        "children": [
+          {
+            "kind": "text",
+            "text": "AB",
+            "props": {
+              "font-size": "20",
+              "letter-spacing": "20"
+            }
+          },
+          {
+            "kind": "text",
+            "text": "Z",
+            "props": {
+              "font-size": "20"
+            }
+          }
+        ]
+      },
+      "expect": [
+        {
+          "kind": "text-dx",
+          "text": "Z",
+          "x": 42,
+          "tol": 10
+        }
+      ]
     }
   ]
 }

@@ -3,6 +3,7 @@ package skia
 import (
 	"math"
 	"strings"
+	"unicode/utf8"
 
 	yoga "github.com/ahati/yoga-go-binding"
 	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
@@ -72,16 +73,24 @@ type fontMeasurer func(text string, fontSize int, bold bool, family string) (wid
 // skiaMeasureFunc 构造 Yoga 文本 measure：返回文本的自然宽高。
 // white-space:pre 文本可能含换行（如终端输出）：宽度取最宽行，高度 = 行数 × 行高，
 // 与绘制端 paintText 的逐行落笔口径一致，否则多行文本只算一行高、内容溢出容器。
-func skiaMeasureFunc(text string, fontSize int, bold bool, family string, lineHeight float32, measure fontMeasurer) yoga.MeasureFunc {
+func skiaMeasureFunc(text string, fontSize int, bold bool, family string, lineHeight, letterSpacing float32, measure fontMeasurer) yoga.MeasureFunc {
 	h := lineHeight
 	if h <= 0 {
 		h = float32(fontSize) * 1.3
 	}
-	w := measure(text, fontSize, bold, family)
+	// letter-spacing：n 字符有 n-1 个间距，计入每行宽度（与绘制端 textRunWidth 同口径）。
+	addSpacing := func(s string, base float32) float32 {
+		n := utf8.RuneCountInString(s)
+		if n > 1 && letterSpacing != 0 {
+			return base + float32(n-1)*letterSpacing
+		}
+		return base
+	}
+	w := addSpacing(text, measure(text, fontSize, bold, family))
 	if strings.Contains(text, "\n") {
 		w = 0
 		for _, line := range strings.Split(text, "\n") {
-			if lw := measure(line, fontSize, bold, family); lw > w {
+			if lw := addSpacing(line, measure(line, fontSize, bold, family)); lw > w {
 				w = lw
 			}
 		}
@@ -212,7 +221,7 @@ func buildYogaTree(n *gxscene.Node, measure fontMeasurer, inherited textStyle) (
 		if whiteSpaceCollapses(eff.whiteSpace) {
 			text = collapseWhitespace(text)
 		}
-		yn.SetMeasureFunc(skiaMeasureFunc(text, eff.fontSize, eff.bold, eff.family, eff.lineH(), measure))
+		yn.SetMeasureFunc(skiaMeasureFunc(text, eff.fontSize, eff.bold, eff.family, eff.lineH(), eff.letterSpacing, measure))
 		return yn, pairs
 	case gxscene.NodeFragment:
 		// 透明包装（#root/#frag/组件槽）：用 CSS display:contents 语义——自身不产生

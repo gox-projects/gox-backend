@@ -336,6 +336,9 @@ pub(crate) struct TextDraw {
     pub(crate) alpha: f32,
     /// text-decoration:line-through（CSS 继承 / RN textDecorationLine）：渲染时叠加横线。
     pub(crate) strikethrough: bool,
+    /// letter-spacing 字间距（像素，0=无间距）。cosmic-text Attrs 以 EM 为单位，
+    /// 绘制端换算成 px/size；纳入 text_sig 触发重新 shape。
+    pub(crate) letter_spacing: f32,
 }
 
 /// object-fit：图片如何映射进布局盒（与 Skia 端 image.go 语义一致）。
@@ -408,6 +411,10 @@ pub(crate) fn text_sig(t: &TextDraw) -> String {
     // 字重影响字形选择，纳入签名；行高不影响字形可省略（跟随 Metrics）。
     if let Some(wgt) = t.weight {
         s.push_str(&format!("@w{}", wgt));
+    }
+    // letter-spacing 改变 glyph 位置，纳入签名避免缓存复用导致间距不生效。
+    if t.letter_spacing != 0.0 {
+        s.push_str(&format!("@ls{:.2}", t.letter_spacing));
     }
     if !t.spans.is_empty() {
         s.push('@');
@@ -920,6 +927,8 @@ impl DisplayList {
             collapse_ws: bool,
             /// text-decoration:line-through（CSS 继承 / RN textDecorationLine）。
             strikethrough: bool,
+            /// letter-spacing 字间距（像素，CSS 继承属性）。绘制端换算成 EM 传给 cosmic-text。
+            letter_spacing: f32,
         }
 
         impl TextInherit {
@@ -948,12 +957,18 @@ impl DisplayList {
                         None
                     })
                     .unwrap_or(0.0);
+                // letter-spacing：CSS 继承属性，RN letterSpacing 数值(px)。解析支持纯数值与 px 后缀。
+                let letter_spacing = props
+                    .get("letter-spacing")
+                    .and_then(|s| crate::style::parse_px(s))
+                    .unwrap_or(parent.letter_spacing);
                 Self {
                     weight: crate::style::font_weight_from_props(props).or(parent.weight),
                     align: props
                         .get("text-align")
                         .map(|s| crate::style::text_align_of(s))
                         .unwrap_or(parent.align),
+                    letter_spacing,
                     line_h,
                     collapse_ws: props
                         .get("white-space")
@@ -1006,6 +1021,7 @@ impl DisplayList {
                             text,
                             size,
                             line_height: my_tinh.line_h,
+                            letter_spacing: my_tinh.letter_spacing,
                         },
                     )
                     .expect("taffy text leaf");
@@ -1667,12 +1683,16 @@ impl DisplayList {
                     node.text.clone()
                 };
                 // text-align：盒宽大于内容宽时按 center/right 平移（近似测宽与
-                // measure_text 同口径：ASCII 0.56em / 其它 1em）。
-                let tw = text
+                // measure_text 同口径：ASCII 0.56em / 其它 1em + letter-spacing）。
+                let nchars = text.chars().count() as f32;
+                let mut tw = text
                     .chars()
                     .map(|ch| if ch.is_ascii() { 0.56 } else { 1.0 })
                     .sum::<f32>()
                     * size;
+                if nchars > 1.0 {
+                    tw += (nchars - 1.0) * my_tinh.letter_spacing;
+                }
                 let dx = crate::style::align_offset(my_tinh.align, w, tw);
                 if !clip_rejects(my_clip, x, y, size * 4.0, size * 1.35) {
                     // 统一渐变文字：按 ch 边界把文本切成着色分段，glyphon 逐 span 上色。
@@ -1706,6 +1726,7 @@ impl DisplayList {
                         weight: my_tinh.weight,
                         line_height: my_tinh.line_h,
                         strikethrough: my_tinh.strikethrough,
+                        letter_spacing: my_tinh.letter_spacing,
                     });
                     // text-decoration:line-through：叠加一条删除线矩形，复用 quad 绘制。
                     if my_tinh.strikethrough && tw > 0.0 {
@@ -2367,6 +2388,7 @@ mod text_sig_tests {
             line_height: 0.0,
             alpha: 1.0,
             strikethrough: false,
+            letter_spacing: 0.0,
         }
     }
 
@@ -2766,6 +2788,7 @@ mod selection_tests {
             line_height: 0.0,
             alpha: 1.0,
             strikethrough: false,
+            letter_spacing: 0.0,
         };
         let mut a = base.clone();
         let mut b = base;
@@ -2835,6 +2858,7 @@ mod selection_tests {
             line_height: 0.0,
             alpha: 1.0,
             strikethrough: false,
+            letter_spacing: 0.0,
         };
         let mut mono = base.clone();
         mono.family = Some("DejaVu Sans Mono".into());

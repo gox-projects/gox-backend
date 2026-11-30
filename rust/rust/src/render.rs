@@ -880,6 +880,13 @@ impl Renderer {
                     Some(w) => attrs.weight(Weight(w as u16)),
                     None => attrs,
                 };
+                // letter-spacing：cosmic-text Attrs 以 EM 为单位，把像素间距换算成
+                // spacing/size；与 measure_text 的 (n-1)×px 口径一致。
+                let attrs = if t.letter_spacing != 0.0 && t.size > 0.0 {
+                    attrs.letter_spacing(t.letter_spacing / t.size)
+                } else {
+                    attrs
+                };
                 if t.spans.is_empty() {
                     // 快路径：普通单色文字，颜色走 TextArea.default_color。
                     b.set_text(&mut self.font_system, &t.text, &attrs, Shaping::Advanced);
@@ -1709,6 +1716,7 @@ mod parity_tests {
             line_height: 0.0,
             alpha: 1.0,
             strikethrough: false,
+            letter_spacing: 0.0,
         };
         assert!(!text_sig(&t).contains("@w"));
         t.weight = Some(700);
