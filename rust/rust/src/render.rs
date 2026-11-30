@@ -228,24 +228,24 @@ impl Renderer {
             }
             .expect("create_surface"))
         };
-        // 目标格式必须从 surface 实际支持集合中选，不能硬编码 Bgra8Unorm。
-        // Android Vulkan（如 Adreno 650）的 surface 常只支持 Rgba8Unorm 系，
-        // 硬编码 Bgra8Unorm 会让 Surface::configure 抛 Validation Error → panic
-        // （gx_android_new 初始化失败、黑屏）。
-        // 选择优先级：Bgra8Unorm（桌面/GL 旧口径，gamma 空间混合、避免文本双次提亮）
-        //   → Rgba8Unorm → 任意受支持的 8bit UNORM → caps.formats[0]。
-        // 注意：离屏提供者（offscreen=true）没有 surface，沿用 Bgra8Unorm 约定。
-        let fmt = surface
+        // surface 配置项（format / alpha_mode / present_mode）必须从设备实际支持
+        // 集合中选，绝不硬编码。Android Vulkan（如 Adreno 650）的 surface 通常：
+        // formats 只有 Rgba8Unorm 系（无 Bgra8Unorm）、alpha_modes 只有 [Inherit]
+        // （无 Opaque）——任一硬编码都会让 Surface::configure 抛 Validation Error
+        // → panic → gx_android_new 返回 NULL → V2 初始化失败黑屏。
+        // 选择策略：优先与桌面旧口径一致的项，缺失则退到设备支持的任意项。
+        // 离屏提供者（offscreen=true）无 surface，沿用桌面默认三件套。
+        let (fmt, alpha_mode, present_mode, supported_modes) = surface
             .as_ref()
             .map(|s| {
                 let caps = s.get_capabilities(&adapter);
-                let preferred = [
+                let preferred_fmt = [
                     TextureFormat::Bgra8Unorm,
                     TextureFormat::Rgba8Unorm,
                     TextureFormat::Bgra8UnormSrgb,
                     TextureFormat::Rgba8UnormSrgb,
                 ];
-                preferred
+                let fmt = preferred_fmt
                     .iter()
                     .copied()
                     .find(|f| caps.formats.contains(f))
@@ -260,23 +260,55 @@ impl Renderer {
                             )
                         })
                     })
-                    .unwrap_or(caps.formats[0])
+                    .unwrap_or_else(|| caps.formats[0]);
+                // alpha：优先 Opaque（不透明背景，与旧口径一致），否则设备支持的第一个
+                // （Android Vulkan 常为 Inherit）。
+                let alpha_mode = [
+                    CompositeAlphaMode::Opaque,
+                    CompositeAlphaMode::PreMultiplied,
+                    CompositeAlphaMode::PostMultiplied,
+                    CompositeAlphaMode::Inherit,
+                ]
+                .iter()
+                .copied()
+                .find(|m| caps.alpha_modes.contains(m))
+                .unwrap_or_else(|| caps.alpha_modes[0]);
+                // present：优先 Fifo（通用、无撕裂），否则设备支持的第一个。
+                let present_mode = [
+                    PresentMode::Fifo,
+                    PresentMode::AutoVsync,
+                    PresentMode::AutoNoVsync,
+                    PresentMode::Mailbox,
+                    PresentMode::Immediate,
+                ]
+                .iter()
+                .copied()
+                .find(|m| caps.present_modes.contains(m))
+                .unwrap_or_else(|| caps.present_modes[0]);
+                (fmt, alpha_mode, present_mode, caps.present_modes.clone())
             })
-            .unwrap_or(TextureFormat::Bgra8Unorm);
-        eprintln!("[rust-backend] surface format: {fmt:?}");
+            .unwrap_or((
+                TextureFormat::Bgra8Unorm,
+                CompositeAlphaMode::Opaque,
+                PresentMode::Fifo,
+                Vec::new(),
+            ));
+        eprintln!(
+            "[rust-backend] surface cfg: format={fmt:?} alpha={alpha_mode:?} present={present_mode:?}"
+        );
         let config = SurfaceConfiguration {
             usage: TextureUsages::RENDER_ATTACHMENT,
             format: fmt,
             width: w,
             height: h,
-            present_mode: PresentMode::Fifo,
-            alpha_mode: CompositeAlphaMode::Opaque,
+            present_mode,
+            alpha_mode,
             view_formats: vec![],
             desired_maximum_frame_latency: 2,
         };
         let present_modes = if let Some(s) = surface.as_ref() {
             s.configure(&device, &config);
-            s.get_capabilities(&adapter).present_modes
+            supported_modes
         } else {
             Vec::new()
         };
