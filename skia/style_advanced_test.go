@@ -52,6 +52,29 @@ func TestParseTransform(t *testing.T) {
 	}
 }
 
+func TestParseTransformScaleXY(t *testing.T) {
+	// RN transform:[{scaleX:2},{scaleY:0.5}] 非等比缩放。
+	tr := parseTransform("scaleX(2) scaleY(0.5)")
+	if tr.scaleX != 2 || tr.scaleY != 0.5 || tr.scale != 1 {
+		t.Errorf("scaleX/scaleY = %+v", tr)
+	}
+	// 单独 scaleX / scaleY 时另一分量保持 1。
+	if a := parseTransform("scaleX(1.5)"); a.scaleX != 1.5 || a.scaleY != 1 {
+		t.Errorf("scaleX only = %+v", a)
+	}
+	if b := parseTransform("scaleY(3)"); b.scaleY != 3 || b.scaleX != 1 {
+		t.Errorf("scaleY only = %+v", b)
+	}
+	// CSS scale(sx, sy) 双参数：等比分量 scale=sx，scaleY 为比值。
+	if c := parseTransform("scale(2, 4)"); c.scale != 2 || c.scaleY != 2 {
+		t.Errorf("scale(2,4) = %+v", c)
+	}
+	// 与等比 scale 组合：最终 sx=scale*scaleX，sy=scale*scaleY。
+	if d := parseTransform("scale(2) scaleX(3) scaleY(4)"); d.scale != 2 || d.scaleX != 3 || d.scaleY != 4 {
+		t.Errorf("combo = %+v", d)
+	}
+}
+
 func TestParseTransformRotate(t *testing.T) {
 	// RN Animated.Image 排序箭头翻转：rotate(180deg)。
 	tr := parseTransform("rotate(180deg)")

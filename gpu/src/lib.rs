@@ -58,12 +58,13 @@ pub struct GpuFrame {
     /// 一组图元前设置，quad/tex/gradient 构造时读取并写入图元；默认 0。
     /// 这样无需改所有 quad/tex 调用点，也不影响 C ABI 消费者（始终 0）。
     pub pending_rotate: f32,
-    /// 待应用的 transform 平移+等比缩放 [tx, ty, scale]。由调用方在追加某节点
+    /// 待应用的 transform 平移+缩放 [tx, ty, sx, sy]。由调用方在追加某节点
     /// 的一组图元前设置，quad/tex/gradient 构造时直接把几何变换烘焙进 rect
-    /// （scale 绕盒中心、translate 平移），radius/border 按 scale 缩放。默认
-    /// [0,0,1]。这是仿射几何变换，无需改 WGSL/CPU 后端（它们只看到变换后的
+    /// （scale 绕盒中心、translate 平移），radius/border 按 sx/sy 均值缩放。
+    /// sx/sy 已含等比 scale 与 RN scaleX/scaleY 非等比分量的乘积。默认
+    /// [0,0,1,1]。这是仿射几何变换，无需改 WGSL/CPU 后端（它们只看到变换后的
     /// 矩形）；C ABI 消费者不设置，恒为单位变换。
-    pub pending_transform: [f32; 3],
+    pub pending_transform: [f32; 4],
 }
 
 /// 纹理上传条目。`key` 由调用方给定（如源 Arc 指针 / 视频帧序号），
@@ -146,7 +147,7 @@ pub struct Tex {
 
 impl GpuFrame {
     pub fn new(w: u32, h: u32, clear: [f32; 4]) -> Self {
-        GpuFrame { w, h, clear, uploads: Vec::new(), prims: Vec::new(), pending_rotate: 0.0, pending_transform: [0.0, 0.0, 1.0] }
+        GpuFrame { w, h, clear, uploads: Vec::new(), prims: Vec::new(), pending_rotate: 0.0, pending_transform: [0.0, 0.0, 1.0, 1.0] }
     }
 
     /// 把全部图元几何从逻辑像素等比放大到物理像素（hiDPI）。
@@ -173,20 +174,33 @@ impl GpuFrame {
         }
     }
 
-    /// 把 transform 的平移+等比缩放烘焙进矩形几何（仿射变换）。
-    /// scale 绕矩形中心（CSS transform-origin 50% 50%），随后平移。
+    /// 把 transform 的平移+缩放烘焙进矩形几何（仿射变换）。
+    /// sx/sy 绕矩形中心分别缩放宽高（CSS transform-origin 50% 50%），随后平移；
+    /// sx/sy 已含等比 scale 与 RN scaleX/scaleY 非等比分量。
+    /// 负 sx/sy（RN scaleX:-1 水平镜像 / scaleY:-1 垂直镜像）不改变矩形占据的
+    /// 几何面积，故宽高取绝对值；内容镜像由 gradient()/tex() 翻转方向与 UV 处理。
     /// 与 rotate 组合时：rotate 由 shader 绕"变换后矩形"的中心处理，中心一致，
     /// 故整体等价于 CSS `translate(...) rotate(...) scale(...)` 语义。
-    /// clip 是祖先 overflow 裁剪（父坐标系），不随本节点 transform 改变。
+    /// 圆角/边框在非等比缩放下无单一精确半径，取 min(|sx|,|sy|) 保守缩放（椭圆角
+    /// 退化为等比圆角，不超过短边）。clip 是祖先 overflow 裁剪（父坐标系），
+    /// 不随本节点 transform 改变。
     fn xform_rect(&self, rect: [f32; 4], radius: f32, border: f32) -> ([f32; 4], f32, f32) {
-        let [tx, ty, s] = self.pending_transform;
-        if s == 1.0 && tx == 0.0 && ty == 0.0 {
+        let [tx, ty, sx, sy] = self.pending_transform;
+        if sx == 1.0 && sy == 1.0 && tx == 0.0 && ty == 0.0 {
             return (rect, radius, border);
         }
         let [x, y, w, h] = rect;
         let (cx, cy) = (x + w * 0.5, y + h * 0.5);
-        let (nw, nh) = (w * s, h * s);
-        ([cx + tx - nw * 0.5, cy + ty - nh * 0.5, nw, nh], radius * s, border * s)
+        let (nw, nh) = (w * sx.abs(), h * sy.abs());
+        let rs = sx.abs().min(sy.abs());
+        ([cx + tx - nw * 0.5, cy + ty - nh * 0.5, nw, nh], radius * rs, border * rs)
+    }
+
+    /// 本节点是否含水平/垂直镜像（sx/sy 为负）。gradient/tex 据此翻转内容方向。
+    fn mirror_flags(&self) -> (bool, bool) {
+        let sx = self.pending_transform[2];
+        let sy = self.pending_transform[3];
+        (sx < 0.0, sy < 0.0)
     }
 
     /// 追加一条纯色圆角矩形。
@@ -196,8 +210,13 @@ impl GpuFrame {
     }
 
     /// 追加一条线性渐变圆角矩形。
-    pub fn gradient(&mut self, rect: [f32; 4], clip: [f32; 4], radius: f32, grad: Grad) {
+    /// 镜像（scaleX/scaleY 为负）时翻转渐变方向分量，使渐变随内容一起镜像
+    /// （与 CSS transform:scaleX(-1) 下子元素渐变方向翻转的语义一致）。
+    pub fn gradient(&mut self, rect: [f32; 4], clip: [f32; 4], radius: f32, mut grad: Grad) {
         let (rect, radius, _) = self.xform_rect(rect, radius, 0.0);
+        let (mx, my) = self.mirror_flags();
+        if mx { grad.dx = -grad.dx; }
+        if my { grad.dy = -grad.dy; }
         self.prims.push(Prim::Quad(Quad {
             rect, clip,
             color: [255.0, 255.0, 255.0, 255.0],
@@ -208,8 +227,17 @@ impl GpuFrame {
     }
 
     /// 追加一条纹理四边形。
-    pub fn tex(&mut self, rect: [f32; 4], clip: [f32; 4], id: u32, uv: [f32; 4], radius: f32, alpha: f32) {
+    /// 镜像（scaleX/scaleY 为负）时按纹理尺寸翻转 UV 窗口，使图片随内容一起镜像。
+    pub fn tex(&mut self, rect: [f32; 4], clip: [f32; 4], id: u32, mut uv: [f32; 4], radius: f32, alpha: f32) {
         let (rect, radius, _) = self.xform_rect(rect, radius, 0.0);
+        let (mx, my) = self.mirror_flags();
+        if mx || my {
+            // UV 窗口在源纹理像素坐标系；翻转需纹理总宽高（按 id 查 uploads）。
+            if let Some(up) = self.uploads.iter().find(|u| u.id == id) {
+                if mx { uv = [up.w as f32 - uv[2], uv[1], up.w as f32 - uv[0], uv[3]]; }
+                if my { uv = [uv[0], up.h as f32 - uv[3], uv[2], up.h as f32 - uv[1]]; }
+            }
+        }
         self.prims.push(Prim::Tex(Tex { rect, clip, id, uv, radius, alpha, rotate: self.pending_rotate }));
     }
 }
@@ -326,13 +354,13 @@ mod tests {
     }
 
     /// transform:translate/scale 是仿射几何变换，必须烘焙进图元 rect：
-    /// scale=2 绕中心把 [8,8,16,16] 变为 [0,0,32,32]（中心 16,16 不变，
+    /// sx=sy=2 绕中心把 [8,8,16,16] 变为 [0,0,32,32]（中心 16,16 不变，
     /// 左上角 16-16=0），再 translate(+10,-5) → [10,-5,32,32]；
-    /// radius/border 按 scale 放大。
+    /// radius/border 按 min(sx,sy) 放大。
     #[test]
     fn pending_transform_baked_into_geom() {
         let mut f = GpuFrame::new(128, 128, [0.0; 4]);
-        f.pending_transform = [10.0, -5.0, 2.0];
+        f.pending_transform = [10.0, -5.0, 2.0, 2.0];
         f.quad([8.0, 8.0, 16.0, 16.0], [0.0; 4], [255.0; 4], 3.0, 1.0);
         match &f.prims[0] {
             Prim::Quad(q) => {
@@ -357,10 +385,65 @@ mod tests {
             _ => panic!("expect tex"),
         }
         // 复位后不再变换（避免泄漏到无 transform 兄弟节点）。
-        f.pending_transform = [0.0, 0.0, 1.0];
+        f.pending_transform = [0.0, 0.0, 1.0, 1.0];
         f.quad([8.0, 8.0, 16.0, 16.0], [0.0; 4], [0.0; 4], 0.0, 0.0);
         match &f.prims[3] {
             Prim::Quad(q) => assert_eq!(q.rect, [8.0, 8.0, 16.0, 16.0]),
+            _ => panic!("expect quad"),
+        }
+    }
+
+    /// RN transform:[{scaleX:2},{scaleY:0.5}] 非等比缩放：
+    /// sx=2 把宽 16→32，sy=0.5 把高 16→8，中心 (16,16) 不变，无平移时
+    /// rect 为 [0,12,32,8]；radius/border 按 min(2,0.5)=0.5 缩放。
+    #[test]
+    fn pending_transform_nonuniform_scale_xy() {
+        let mut f = GpuFrame::new(128, 128, [0.0; 4]);
+        f.pending_transform = [0.0, 0.0, 2.0, 0.5];
+        f.quad([8.0, 8.0, 16.0, 16.0], [0.0; 4], [255.0; 4], 4.0, 2.0);
+        match &f.prims[0] {
+            Prim::Quad(q) => {
+                for (got, want) in q.rect.iter().zip([0.0, 12.0, 32.0, 8.0]) {
+                    assert!((got - want).abs() < 1e-6, "rect got {:?} want [0,12,32,8]", q.rect);
+                }
+                assert_eq!(q.radius, 2.0, "radius 未按 min(sx,sy) 缩放");
+                assert_eq!(q.border, 1.0, "border 未按 min(sx,sy) 缩放");
+            }
+            _ => panic!("expect quad"),
+        }
+    }
+
+    /// RN transform:[{scaleX:-1}] 水平镜像：矩形占据面积不变（宽取绝对值），
+    /// 中心 (16,16) 不变，rect 仍为 [8,8,16,16]；渐变方向 dx 翻转。
+    #[test]
+    fn pending_transform_mirror_flips_geometry_sign_and_grad() {
+        let mut f = GpuFrame::new(128, 128, [0.0; 4]);
+        f.pending_transform = [0.0, 0.0, -1.0, 1.0];
+        f.quad([8.0, 8.0, 16.0, 16.0], [0.0; 4], [255.0; 4], 4.0, 2.0);
+        match &f.prims[0] {
+            Prim::Quad(q) => {
+                assert_eq!(q.rect, [8.0, 8.0, 16.0, 16.0], "镜像不应产生负宽高");
+                assert_eq!(q.radius, 4.0, "等比镜像 radius 不变");
+            }
+            _ => panic!("expect quad"),
+        }
+        // 渐变方向随镜像翻转：dx=1 → -1，dy 保持不变。
+        f.gradient([8.0, 8.0, 16.0, 16.0], [0.0; 4], 0.0,
+            Grad { dx: 1.0, dy: 0.0, stops: vec![] });
+        match &f.prims[1] {
+            Prim::Quad(q) => {
+                let g = q.grad.as_ref().unwrap();
+                assert_eq!(g.dx, -1.0, "scaleX:-1 应翻转渐变 dx");
+                assert_eq!(g.dy, 0.0);
+            }
+            _ => panic!("expect quad"),
+        }
+        // 复位后不镜像（避免泄漏到兄弟节点）。
+        f.pending_transform = [0.0, 0.0, 1.0, 1.0];
+        f.gradient([8.0, 8.0, 16.0, 16.0], [0.0; 4], 0.0,
+            Grad { dx: 1.0, dy: 0.0, stops: vec![] });
+        match &f.prims[2] {
+            Prim::Quad(q) => assert_eq!(q.grad.as_ref().unwrap().dx, 1.0),
             _ => panic!("expect quad"),
         }
     }

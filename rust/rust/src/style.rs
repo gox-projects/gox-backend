@@ -60,7 +60,12 @@ pub struct BoxShadow {
 pub struct Transform {
     pub translate_x: f32,
     pub translate_y: f32,
+    /// 等比因子（默认 1）。CSS scale(s)。
     pub scale: f32,
+    /// RN 非等比分量（默认 1）。transform:[{scaleX:x},{scaleY:y}]。
+    /// 最终水平/垂直缩放 = scale*scale_x / scale*scale_y。
+    pub scale_x: f32,
+    pub scale_y: f32,
     /// 旋转角度（度，顺时针）。RN transform: [{rotate:'180deg'}] 排序箭头翻转。
     pub rotate: f32,
 }
@@ -70,6 +75,8 @@ impl Default for Transform {
             translate_x: 0.0,
             translate_y: 0.0,
             scale: 1.0,
+            scale_x: 1.0,
+            scale_y: 1.0,
             rotate: 0.0,
         }
     }
@@ -603,10 +610,33 @@ pub fn parse_transform(s: &str) -> Transform {
     }
     if let Some(i) = low.find("scale(") {
         if let Some(j) = s[i..].find(')') {
-            if let Some(v) = num(&s[i + "scale(".len()..i + j]) {
+            let inner = &s[i + "scale(".len()..i + j];
+            let parts: Vec<&str> = inner.split(',').collect();
+            if let Some(v) = parts.get(0).and_then(|x| num(x)) {
                 if v > 0.0 {
                     t.scale = v;
                 }
+            }
+            // CSS scale(sx, sy) 双参数：第二参数落到 scale_y 比值。
+            if let Some(v) = parts.get(1).and_then(|x| num(x)) {
+                if v > 0.0 {
+                    t.scale_y = v / t.scale;
+                }
+            }
+        }
+    }
+    // RN transform:[{scaleX:x}] / [{scaleY:y}]，非等比缩放。
+    if let Some(i) = low.find("scalex(") {
+        if let Some(j) = s[i..].find(')') {
+            if let Some(v) = num(&s[i + "scalex(".len()..i + j]) {
+                t.scale_x = v;
+            }
+        }
+    }
+    if let Some(i) = low.find("scaley(") {
+        if let Some(j) = s[i..].find(')') {
+            if let Some(v) = num(&s[i + "scaley(".len()..i + j]) {
+                t.scale_y = v;
             }
         }
     }
@@ -1134,6 +1164,8 @@ impl AnimValue {
                 translate_x: a.translate_x + (b.translate_x - a.translate_x) * t,
                 translate_y: a.translate_y + (b.translate_y - a.translate_y) * t,
                 scale: a.scale + (b.scale - a.scale) * t,
+                scale_x: a.scale_x + (b.scale_x - a.scale_x) * t,
+                scale_y: a.scale_y + (b.scale_y - a.scale_y) * t,
                 rotate: a.rotate + (b.rotate - a.rotate) * t,
             }),
             _ => self.clone(), // 类型不一致（不该发生）：保守保持起点
@@ -1147,8 +1179,8 @@ impl AnimValue {
             Self::Number(v) => format!("{:.3}", v),
             Self::Color((r, g, b, a)) => format!("#{:02x}{:02x}{:02x}{:02x}", r, g, b, a),
             Self::Transform(t) => format!(
-                "translate({:.3}px, {:.3}px) rotate({:.3}deg) scale({:.3})",
-                t.translate_x, t.translate_y, t.rotate, t.scale
+                "translate({:.3}px, {:.3}px) rotate({:.3}deg) scale({:.3}) scaleX({:.3}) scaleY({:.3})",
+                t.translate_x, t.translate_y, t.rotate, t.scale, t.scale_x, t.scale_y
             ),
         }
     }
@@ -1554,6 +1586,22 @@ mod tests {
         assert_eq!(combo.translate_x, 4.0);
         assert_eq!(combo.translate_y, 5.0);
         assert_eq!(combo.scale, 1.5);
+    }
+
+    #[test]
+    fn parse_transform_scale_xy() {
+        let t = parse_transform("scaleX(2) scaleY(0.5)");
+        assert_eq!(t.scale_x, 2.0);
+        assert_eq!(t.scale_y, 0.5);
+        assert_eq!(t.scale, 1.0);
+        // RN 水平镜像 scaleX:-1（负值必须保留，不能当作非法丢弃）。
+        let m = parse_transform("scaleX(-1.2) scaleY(0.7)");
+        assert_eq!(m.scale_x, -1.2, "负 scaleX 应被解析保留");
+        assert_eq!(m.scale_y, 0.7);
+        // CSS scale(sx,sy) 双参数。
+        let c = parse_transform("scale(1.5, 0.75)");
+        assert_eq!(c.scale, 1.5);
+        assert!((c.scale_y - 0.5).abs() < 1e-6);
     }
 
     #[test]

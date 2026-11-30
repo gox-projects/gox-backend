@@ -43,8 +43,14 @@ func (c Canvas) Translate(dx, dy float32) {
 // 用于 transform:scale（CSS transform-origin 默认盒子中心）。
 // 依次 Translate(px,py) → Scale(s,s) → Translate(-px,-py)。
 func (c Canvas) ScalePivot(s, px, py float32) {
+	c.ScalePivotXY(s, s, px, py)
+}
+
+// ScalePivotXY 绕 (px,py) 非等比缩放 (sx,sy) 并预乘到当前矩阵。
+// 用于 RN transform:scaleX/scaleY（CSS transform-origin 默认盒子中心）。
+func (c Canvas) ScalePivotXY(sx, sy, px, py float32) {
 	c.c.Translate(px, py)
-	c.c.Scale(s, s)
+	c.c.Scale(sx, sy)
 	c.c.Translate(-px, -py)
 }
 func toClipOp(op ClipOp) cr.ClipOp {

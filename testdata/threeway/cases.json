@@ -1727,6 +1727,120 @@
           "tol": 10
         }
       ]
+    },
+    {
+      "name": "transform-scale-xy-nonuniform",
+      "_comment": "RN 非等比缩放 transform:[{scaleX:2},{scaleY:0.5}]（常见于卡片压扁/拉伸动画、水平镜像 scaleX:-1）。修复前 Skia/Rust 只解析等比 scale()，scaleX/scaleY 被完全忽略（sx=sy=1）；Web 靠 CSS 透传天然支持。三端须解析并记录 scaleX/scaleY 有效值，Skia/Rust 绘制端把非等比缩放烘焙进几何。",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "300",
+          "height": "220"
+        },
+        "children": [
+          {
+            "kind": "div",
+            "name": "squashCard",
+            "props": {
+              "bg": "#f43f5e",
+              "width": "200",
+              "height": "120",
+              "transform": "scaleX(2) scaleY(0.5)"
+            }
+          }
+        ]
+      },
+      "expect": [
+        {
+          "kind": "transform",
+          "bg": "#f43f5e",
+          "sx": 2,
+          "sy": 0.5,
+          "tol": 1
+        },
+        {
+          "kind": "style",
+          "name": "squashCard",
+          "prop": "transform",
+          "value": "scaleX(2) scaleY(0.5)"
+        }
+      ]
+    },
+    {
+      "name": "transform-scale-x-mirror",
+      "_comment": "RN 水平镜像 transform:[{scaleX:-1}]（排序箭头翻转、RTL 布局常见）。三端须解析负 scaleX 并记录有效值 sx；绘制端几何宽度取绝对值、内容方向翻转，不得因负宽高丢弃图元。",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "300",
+          "height": "220"
+        },
+        "children": [
+          {
+            "kind": "div",
+            "name": "mirrorCard",
+            "props": {
+              "bg": "#14b8a6",
+              "width": "200",
+              "height": "120",
+              "transform": "scaleX(-1.2) scaleY(0.7)"
+            }
+          }
+        ]
+      },
+      "expect": [
+        {
+          "kind": "transform",
+          "bg": "#14b8a6",
+          "sx": -1.2,
+          "sy": 0.7,
+          "tol": 1
+        },
+        {
+          "kind": "style",
+          "name": "mirrorCard",
+          "prop": "transform",
+          "value": "scaleX(-1.2) scaleY(0.7)"
+        }
+      ]
+    },
+    {
+      "name": "transform-scale-css-two-args",
+      "_comment": "CSS scale(sx,sy) 双参数非等比写法。三端须解析第二参数为 scaleY；与 RN scaleX/scaleY 等价路径。",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "300",
+          "height": "220"
+        },
+        "children": [
+          {
+            "kind": "div",
+            "name": "cssScaleCard",
+            "props": {
+              "bg": "#3b82f6",
+              "width": "200",
+              "height": "120",
+              "transform": "scale(1.5, 0.75)"
+            }
+          }
+        ]
+      },
+      "expect": [
+        {
+          "kind": "transform",
+          "bg": "#3b82f6",
+          "sx": 1.5,
+          "sy": 0.75,
+          "tol": 1
+        },
+        {
+          "kind": "style",
+          "name": "cssScaleCard",
+          "prop": "transform",
+          "value": "scale(1.5, 0.75)"
+        }
+      ]
     }
   ]
 }

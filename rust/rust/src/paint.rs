@@ -513,6 +513,9 @@ pub(crate) struct ShapeDraw {
     pub(crate) translate_y: f32,
     /// transform:scale 等比缩放（默认 1）。构建 GPUFrame 时绕盒中心烘焙进几何。
     pub(crate) scale: f32,
+    /// transform:scaleX/scaleY 非等比分量（默认 1）。与 scale 相乘后烘焙进几何。
+    pub(crate) scale_x: f32,
+    pub(crate) scale_y: f32,
 }
 
 /// text-decoration:line-through 的删除线矩形（覆盖文字内容宽度，x-height 中线）。
@@ -543,6 +546,8 @@ fn strikethrough_shape(x: f32, baseline_y: f32, width: f32, font_size: f32, colo
         translate_x: 0.0,
         translate_y: 0.0,
         scale: 1.0,
+        scale_x: 1.0,
+        scale_y: 1.0,
     }
 }
 
@@ -1882,6 +1887,8 @@ impl DisplayList {
                         translate_x: st.transform.translate_x,
                         translate_y: st.transform.translate_y,
                         scale: st.transform.scale,
+                        scale_x: st.transform.scale_x,
+                        scale_y: st.transform.scale_y,
                     });
                 }
                 // pointer-events:none：节点自身不作为鼠标目标（仍绘制，后代照常

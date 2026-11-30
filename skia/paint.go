@@ -24,6 +24,8 @@ type DrawOp struct {
 	TranslateX float32 // transform:translateX（像素，右为正）
 	TranslateY float32 // transform:translateY（像素，下为正）
 	Scale      float32 // transform:scale 等比缩放（默认 1）
+	ScaleX     float32 // transform:scaleX 水平缩放（默认 1）
+	ScaleY     float32 // transform:scaleY 垂直缩放（默认 1）
 }
 
 func (o DrawOp) String() string {
@@ -340,7 +342,8 @@ func (p *painter) paintTree(n *gxscene.Node, inherited textStyle) {
 	// Save/…/Restore 包裹绘制，矩阵只影响这段指令；观测面 DrawOp 与命中框仍用
 	// 未变换的布局矩形（与 Rust/Web threeway 一致性测试口径相同）。
 	tr := parseStyle(n.Props).transform
-	hasTransform := tr.rotate != 0 || tr.scale != 1 || tr.translateX != 0 || tr.translateY != 0
+	effSX, effSY := tr.scale*tr.scaleX, tr.scale*tr.scaleY
+	hasTransform := tr.rotate != 0 || effSX != 1 || effSY != 1 || tr.translateX != 0 || tr.translateY != 0
 	if hasTransform && box.W > 0 && box.H > 0 {
 		p.canvas.Save()
 		// 调用顺序 = CSS transform 列表从外到内（平移 → 旋转 → 缩放）；
@@ -352,8 +355,8 @@ func (p *painter) paintTree(n *gxscene.Node, inherited textStyle) {
 		if tr.rotate != 0 {
 			p.canvas.RotatePivot(tr.rotate, cx, cy)
 		}
-		if tr.scale != 1 {
-			p.canvas.ScalePivot(tr.scale, cx, cy)
+		if effSX != 1 || effSY != 1 {
+			p.canvas.ScalePivotXY(effSX, effSY, cx, cy)
 		}
 		defer p.canvas.Restore()
 	}
@@ -611,7 +614,7 @@ func (p *painter) paintElement(n *gxscene.Node, box layoutBox) {
 	}
 	// log/hits 始终记录完整（不受脏区裁剪影响），保证对调用方/命中测试透明。
 	if s.hasBg {
-		*p.log = append(*p.log, DrawOp{Kind: "rect", Name: n.Kind, X: box.X, Y: box.Y, W: box.W, H: box.H, ARGB: s.bg, Radius: radiusClamp(resolveRadius(s, box.W, box.H), box.W, box.H), Rotate: s.transform.rotate, TranslateX: s.transform.translateX, TranslateY: s.transform.translateY, Scale: s.transform.scale})
+		*p.log = append(*p.log, DrawOp{Kind: "rect", Name: n.Kind, X: box.X, Y: box.Y, W: box.W, H: box.H, ARGB: s.bg, Radius: radiusClamp(resolveRadius(s, box.W, box.H), box.W, box.H), Rotate: s.transform.rotate, TranslateX: s.transform.translateX, TranslateY: s.transform.translateY, Scale: s.transform.scale, ScaleX: s.transform.scale * s.transform.scaleX, ScaleY: s.transform.scale * s.transform.scaleY})
 	}
 	if p.hits != nil {
 		p.hitAppend(n, box)

@@ -47,6 +47,8 @@ type twExpect struct {
 	TranslateX *float64 `json:"tx"` // transform 校验：指针区分未给/给 0
 	TranslateY *float64 `json:"ty"`
 	Scale      *float64 `json:"scale"`
+	ScaleX     *float64 `json:"sx"`
+	ScaleY     *float64 `json:"sy"`
 	Tol    float64  `json:"tol"`
 	Bgs    []string `json:"bgs"`
 	Target string   `json:"target"`
@@ -125,6 +127,8 @@ type twRect struct {
 	TranslateX float32 `json:"tx,omitempty"`
 	TranslateY float32 `json:"ty,omitempty"`
 	Scale      float32 `json:"scale,omitempty"`
+	ScaleX     float32 `json:"sx,omitempty"`
+	ScaleY     float32 `json:"sy,omitempty"`
 }
 
 type twText struct {
@@ -145,7 +149,7 @@ func twObserve(w *Window) twObservations {
 	for _, op := range w.log {
 		switch op.Kind {
 		case "rect":
-			obs.Rects = append(obs.Rects, twRect{Bg: twHex(op.ARGB), X: op.X, Y: op.Y, W: op.W, H: op.H, Rotate: op.Rotate, TranslateX: op.TranslateX, TranslateY: op.TranslateY, Scale: op.Scale})
+			obs.Rects = append(obs.Rects, twRect{Bg: twHex(op.ARGB), X: op.X, Y: op.Y, W: op.W, H: op.H, Rotate: op.Rotate, TranslateX: op.TranslateX, TranslateY: op.TranslateY, Scale: op.Scale, ScaleX: op.ScaleX, ScaleY: op.ScaleY})
 		case "text":
 			obs.Texts = append(obs.Texts, twText{Text: op.Name, X: op.X, Y: op.Y})
 		}
@@ -218,6 +222,16 @@ func twEvalSkia(c twCase, o *twObservations) []string {
 			if e.Scale != nil {
 				if d := abs(r.Scale - float32(*e.Scale)); d > float32(e.Tol) {
 					fails = append(fails, fmt.Sprintf("transform %s scale=%.2f want %.2f", e.Bg, r.Scale, *e.Scale))
+				}
+			}
+			if e.ScaleX != nil {
+				if d := abs(r.ScaleX - float32(*e.ScaleX)); d > float32(e.Tol) {
+					fails = append(fails, fmt.Sprintf("transform %s sx=%.2f want %.2f", e.Bg, r.ScaleX, *e.ScaleX))
+				}
+			}
+			if e.ScaleY != nil {
+				if d := abs(r.ScaleY - float32(*e.ScaleY)); d > float32(e.Tol) {
+					fails = append(fails, fmt.Sprintf("transform %s sy=%.2f want %.2f", e.Bg, r.ScaleY, *e.ScaleY))
 				}
 			}
 		case "rect":

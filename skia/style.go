@@ -240,10 +240,13 @@ type boxShadow struct {
 	color            uint32 // ARGB（含 alpha）
 }
 
-// transformSpec 是 2D 变换（translate + 等比 scale + rotate）。
+// transformSpec 是 2D 变换（translate + scale + rotate）。
+// scale 为等比因子，scaleX/scaleY 为RN 非等比分量（默认均 1）；
+// 最终水平/垂直缩放 = scale*scaleX / scale*scaleY。
 type transformSpec struct {
 	translateX, translateY float32
-	scale                  float32 // 默认 1
+	scale                  float32 // 等比因子，默认 1
+	scaleX, scaleY         float32 // 非等比分量，默认 1（RN scaleX/scaleY）
 	rotate                 float32 // 度，顺时针；默认 0
 }
 
@@ -330,7 +333,7 @@ func defaultStyle() style {
 	// 内容区被悄悄压缩，子元素溢出错位；Web/Rust 从无此行为。
 	return style{
 		color: argb(255, 0, 0, 0), fontSize: 16,
-		opacity: 1, transform: transformSpec{scale: 1},
+		opacity: 1, transform: transformSpec{scale: 1, scaleX: 1, scaleY: 1},
 		flexBasis: float32(math.NaN()),
 		widthPct:  float32(math.NaN()), heightPct: float32(math.NaN()),
 		radiusPct: float32(math.NaN()),
@@ -791,9 +794,10 @@ func propNumAuto(v any) float32 {
 	return float32(math.NaN())
 }
 
-// parseTransform 解析 transform 字符串，支持 translate(x,y) / translateX/Y / scale。
+// parseTransform 解析 transform 字符串，支持 translate(x,y) / translateX/Y /
+// scale(s) / scale(sx,sy) / scaleX(x) / scaleY(y) / rotate。
 func parseTransform(s string) transformSpec {
-	t := transformSpec{scale: 1}
+	t := transformSpec{scale: 1, scaleX: 1, scaleY: 1}
 	low := strings.ToLower(s)
 	// translate(10px, -4px)
 	if i := strings.Index(low, "translate("); i >= 0 {
@@ -828,8 +832,31 @@ func parseTransform(s string) transformSpec {
 	}
 	if i := strings.Index(low, "scale("); i >= 0 {
 		if j := strings.Index(s[i:], ")"); j > 0 {
-			if v, ok := propNum(s[i+len("scale(") : i+j]); ok && v > 0 {
+			inner := s[i+len("scale(") : i+j]
+			parts := strings.Split(inner, ",")
+			if v, ok := propNum(parts[0]); ok && v > 0 {
 				t.scale = float32(v)
+			}
+			// CSS scale(sx, sy) 双参数：第二参数落到 scaleY。
+			if len(parts) >= 2 {
+				if v, ok := propNum(parts[1]); ok && v > 0 {
+					t.scaleY = float32(v) / t.scale
+				}
+			}
+		}
+	}
+	// RN transform:[{scaleX:x}] / [{scaleY:y}]，非等比缩放。
+	if i := strings.Index(low, "scalex("); i >= 0 {
+		if j := strings.Index(s[i:], ")"); j > 0 {
+			if v, ok := propNum(s[i+len("scalex(") : i+j]); ok {
+				t.scaleX = float32(v)
+			}
+		}
+	}
+	if i := strings.Index(low, "scaley("); i >= 0 {
+		if j := strings.Index(s[i:], ")"); j > 0 {
+			if v, ok := propNum(s[i+len("scaley(") : i+j]); ok {
+				t.scaleY = float32(v)
 			}
 		}
 	}
