@@ -112,8 +112,7 @@ type Window struct {
 	fonts      map[int]sk.Font
 	hits       []skia.HitBox
 
-	touchStart  TouchEvent
-	touchActive bool
+	touchGate TouchGate // 手势判定（tap vs drag），逻辑见 touch_gate.go
 
 	// nativeWindow 由 Kotlin 经 JNI 直传并缓存，surface 重建时换新指针。
 	// 生命周期由 Kotlin 宿主拥有：surfaceDestroyed 必须先 OnSurfaceLost 再释放。
@@ -396,35 +395,22 @@ func (w *Window) OnTouch(e TouchEvent) {
 	switch e.Action {
 	case TouchBegin:
 		w.mu.Lock()
-		w.touchStart, w.touchActive = e, true
+		w.touchGate.Reset(e.Y)
 		w.mu.Unlock()
 	case TouchMove:
 		w.mu.Lock()
-		start, active := w.touchStart, w.touchActive
+		dragging, dy := w.touchGate.Move(e.Y)
 		w.mu.Unlock()
-		if !active || sink == nil {
-			return
-		}
-		dy := e.Y - start.Y
-		if dy < -8 || dy > 8 {
+		if dragging && sink != nil {
 			sink.OnDrag(w, e.X, e.Y, dy)
-			w.mu.Lock()
-			w.touchStart = e
-			w.mu.Unlock()
 		}
 	case TouchEnd, TouchCancel:
 		w.mu.Lock()
-		start, active := w.touchStart, w.touchActive
-		w.touchActive = false
+		isTap := w.touchGate.End(e.Y)
 		w.mu.Unlock()
-		if active && sink != nil {
-			dy := e.Y - start.Y
-			if dy < -20 || dy > 20 {
-				return // 明显拖动手势，结束时不做点击
-			}
-			if e.Action == TouchEnd {
-				sink.OnTap(w, e.X, e.Y)
-			}
+		// TouchGate.End 已保证：本次手势拖动过就不返回 tap（滚动不误触编辑器）。
+		if isTap && e.Action == TouchEnd && sink != nil {
+			sink.OnTap(w, e.X, e.Y)
 		}
 	}
 }
