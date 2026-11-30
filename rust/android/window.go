@@ -114,6 +114,14 @@ type Window struct {
 
 	touchGate TouchGate // 手势判定（tap vs drag），逻辑见 touch_gate.go
 
+	// 触摸链路诊断计数：判断交互失效卡在哪一层（Kotlin→JNI→OnTouch→sink→hits）。
+	// down/move/up 为原始事件数；tap/drag 为 TouchGate 判定后真正回调 sink 的次数。
+	touchDown uint64
+	touchMove uint64
+	touchUp   uint64
+	touchTap  uint64
+	touchDrag uint64
+
 	// nativeWindow 由 Kotlin 经 JNI 直传并缓存，surface 重建时换新指针。
 	// 生命周期由 Kotlin 宿主拥有：surfaceDestroyed 必须先 OnSurfaceLost 再释放。
 	nativeWindow unsafe.Pointer
@@ -387,6 +395,15 @@ func (w *Window) OnTouch(e TouchEvent) {
 	w.mu.Lock()
 	dpr := w.dpr
 	sink := w.sink
+	switch e.Action {
+	case TouchBegin:
+		w.touchDown++
+		w.touchGate.Reset(e.Y)
+	case TouchMove:
+		w.touchMove++
+	case TouchEnd, TouchCancel:
+		w.touchUp++
+	}
 	w.mu.Unlock()
 	if dpr <= 0 {
 		dpr = 1
@@ -394,12 +411,13 @@ func (w *Window) OnTouch(e TouchEvent) {
 	e.X, e.Y = e.X/dpr, e.Y/dpr
 	switch e.Action {
 	case TouchBegin:
-		w.mu.Lock()
-		w.touchGate.Reset(e.Y)
-		w.mu.Unlock()
+		// Reset 已在上面持锁完成
 	case TouchMove:
 		w.mu.Lock()
 		dragging, dy := w.touchGate.Move(e.Y)
+		if dragging {
+			w.touchDrag++
+		}
 		w.mu.Unlock()
 		if dragging && sink != nil {
 			sink.OnDrag(w, e.X, e.Y, dy)
@@ -407,6 +425,9 @@ func (w *Window) OnTouch(e TouchEvent) {
 	case TouchEnd, TouchCancel:
 		w.mu.Lock()
 		isTap := w.touchGate.End(e.Y)
+		if isTap {
+			w.touchTap++
+		}
 		w.mu.Unlock()
 		// TouchGate.End 已保证：本次手势拖动过就不返回 tap（滚动不误触编辑器）。
 		if isTap && e.Action == TouchEnd && sink != nil {
@@ -489,6 +510,16 @@ func (w *Window) FullDiag() string {
 	b.WriteString(fmt.Sprintf("物理: %dx%d  逻辑: %dx%d\n", pw, ph, lw, lh))
 	b.WriteString(fmt.Sprintf("字体LCD(subpixel): %v\n", skia.TextSubpixelEnabled()))
 	b.WriteString(fmt.Sprintf("C ABI 版本: %s\n", Version()))
+	// 触摸链路计数：down/move/up 是原生事件，tap/drag 是判定后回调 sink 的次数。
+	// 场景：down 有值但 tap=0 → 手势判定吞掉点击；tap>0 但界面不动 → hits/命中问题。
+	w.mu.Lock()
+	td, tm, tu, tt, tg := w.touchDown, w.touchMove, w.touchUp, w.touchTap, w.touchDrag
+	sinkSet := w.sink != nil
+	hitN := len(w.hits)
+	w.mu.Unlock()
+	b.WriteString("\n=== 触摸链路 ===\n")
+	b.WriteString(fmt.Sprintf("down=%d move=%d up=%d | tap=%d drag=%d\n", td, tm, tu, tt, tg))
+	b.WriteString(fmt.Sprintf("sink已注入=%v hits=%d\n", sinkSet, hitN))
 	// V2 懒初始化状态与最后失败原因：路径停在 init 时，从这里看为什么。
 	if !v2Ready() && !v2Disabled() && v2r.lastErr != "" {
 		b.WriteString(fmt.Sprintf("V2 初始化失败(尝试%d次): %s\n", V2InitTries(), V2LastErr()))

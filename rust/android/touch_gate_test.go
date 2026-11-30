@@ -83,3 +83,35 @@ func TestTouchGateScrollUp(t *testing.T) {
 		t.Fatal("向上滚动应触发 drag")
 	}
 }
+
+// 场景（本轮真机回归）：点击按钮时手指抖动超过单帧阈值再回到原位。
+// 人眼是一次点击；必须判定为 tap，否则所有按钮点不动。
+func TestTouchGateClickWithJitterStillTaps(t *testing.T) {
+	var g TouchGate
+	g.Reset(100)
+	g.Move(112) // 抖动 +12px（超过 DragThreshold=8）触发增量滚动
+	g.Move(105) // 手指往回
+	if !g.End(101) { // 抬手总位移 1px = 点击
+		t.Fatal("带抖动的点击应判定为 tap（真机按钮点不动的根因）")
+	}
+}
+
+// 场景：点击时抖动到接近上限但没超过，仍算 tap。
+func TestTouchGateClickJitterWithinLimitTaps(t *testing.T) {
+	var g TouchGate
+	g.Reset(100)
+	g.Move(115) // 中途抖动 15px < TapMoveLimit
+	if !g.End(100) {
+		t.Fatal("抖动后回到原位的点击应判定为 tap")
+	}
+}
+
+// 场景：抖动过程中确实滑出 TapMoveLimit 再回来，仍不算 tap（是滚动意图）。
+func TestTouchGateBigJitterBackIsScroll(t *testing.T) {
+	var g TouchGate
+	g.Reset(100)
+	g.Move(130) // 总位移 30 > 20 → moved=true，即使回到原位也不 tap
+	if g.End(100) {
+		t.Fatal("总位移曾超过上限的手势不应判定为 tap")
+	}
+}
