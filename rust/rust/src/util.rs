@@ -11,6 +11,8 @@ pub(crate) struct TextMeasure {
     pub(crate) line_height: f32,
     /// white-space:nowrap → 不自动折行（仍按显式 \n）。
     pub(crate) nowrap: bool,
+    /// letter-spacing 字间距（像素）。measure 口径：宽度 = Σ字符 advance + (字符数-1)×spacing。
+    pub(crate) letter_spacing: f32,
 }
 
 pub(crate) fn measure_text(
@@ -38,9 +40,18 @@ pub(crate) fn measure_text(
         _ => 0.0,
     };
     let lines = crate::wrap::wrap_text(&c.text, c.size, max_width, c.nowrap);
+    // 每行宽度 = Σ字符 advance + (该行字符数-1)×letter-spacing（CSS/cosmic 同口径，
+    // 最后一字后不加）。取最长行作为测量宽度，行数由 wrap_text 统一决定。
     let line_w = lines
         .iter()
-        .map(|l| crate::wrap::text_width(l, c.size))
+        .map(|l| {
+            let mut lw = crate::wrap::text_width(l, c.size);
+            let n = l.chars().count() as f32;
+            if n > 1.0 {
+                lw += (n - 1.0) * c.letter_spacing;
+            }
+            lw
+        })
         .fold(0.0f32, f32::max);
     let line_h = if c.line_height > 0.0 {
         c.line_height

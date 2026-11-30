@@ -41,6 +41,9 @@ type Driver interface {
 	// Listen 为元素注册事件监听。event 是规范化事件名（click/input/...，无 on 前缀）。
 	// 回调 fired 由浏览器/测试触发，携带合成事件字段；后端据此构造 SyntheticEvent 回投。
 	Listen(e ElemID, event string, cb func(fired FiredEvent))
+	// ListenGlobal 注册 window 级全局事件（resize / scroll）。js 驱动用
+	// window.addEventListener；mem 驱动记录回调供测试手动触发。
+	ListenGlobal(name string, cb func(fired FiredEvent))
 	// Focus 让元素获得焦点。
 	Focus(e ElemID)
 	// Rect 读取元素最近一次布局矩形，ok=false 表示无布局（未挂载/隐藏）。
@@ -56,14 +59,51 @@ type Driver interface {
 // FiredEvent 是浏览器事件回投到 Go 的统一载荷。字段与 gxscene.SyntheticEvent 对齐，
 // 驱动只负责把平台原生事件映射进来，后端核心据此构造合成事件。
 type FiredEvent struct {
-	Name   string // 规范化事件名（click/input/keydown/...）
-	NodeID gxscene.NodeID
-	X, Y   float64
-	Button int
-	Key    string
-	Mods   uint8 // gxscene.Modifier 位掩码
-	Value  string // input/textarea 的当前值
-	Raw    any   // 平台原生对象，原样放进 SyntheticEvent.Raw
+	Name       string // 规范化事件名（click/input/keydown/...）
+	NodeID     gxscene.NodeID
+	X, Y       float64
+	Button     int
+	Key        string
+	Mods       uint8 // gxscene.Modifier 位掩码
+	Value      string // input/textarea 的当前值
+	ScrollTop  float64 // scroll 事件：元素/文档滚动偏移
+	ScrollLeft float64
+	Width      float64 // resize 事件：新视口尺寸
+	Height     float64
+	Raw        any // 平台原生对象，原样放进 SyntheticEvent.Raw
+
+	// 核心交互事件的扩展字段（对齐 gxscene.EventField* / SyntheticEvent getter）。
+	DeltaX, DeltaY float64 // wheel：滚动量
+	DeltaMode      int     // wheel：0=像素 1=行 2=页
+	Code           string  // 键盘物理键码（KeyboardEvent.code）
+	Repeat         bool    // 键盘长按重复
+	Detail         int     // 鼠标连击计数
+	Buttons        int     // 鼠标按键位掩码
+	RelatedTarget  string  // 焦点/移入移出的相关目标 ID
+	PointerID      int     // 指针 ID
+	PointerType    string  // "mouse"/"pen"/"touch"
+	Pressure       float64 // 指针压力 0..1
+	IsPrimary      bool    // 是否主指针
+	Touches        []gxscene.TouchPoint // touch：全部触点
+	ChangedTouches []gxscene.TouchPoint // touch：本次变化的触点
+	InputType      string               // beforeInput/input：输入类型
+	Data           string               // InputEvent.data
+	Checked        bool                 // change：复选框/单选选中态
+
+	// 全量事件扩展字段（对齐 gxscene.EventField* / SyntheticEvent getter）。
+	DataTransfer   string  // drag/drop：序列化数据（JSON 字符串）
+	AnimationName  string  // animation*：动画名
+	PropertyName   string  // transition*：过渡属性名
+	ElapsedTime    float64 // animation*/transition*：已运行秒数
+	PseudoElement  string  // animation*/transition*：伪元素名
+	VisibilityState string // visibilityChange："visible"/"hidden"
+	Persisted      bool    // pageShow/pageHide：是否来自 bfcache
+	CurrentTime    float64 // 媒体：当前时间
+	Duration       float64 // 媒体：总时长
+	Volume         float64 // 媒体：音量
+	Muted          bool    // 媒体：静音
+	ClipboardData  string  // copy/cut/paste：剪贴板文本
+	CompositionData string // composition*：正在组合的文本
 }
 
 var (

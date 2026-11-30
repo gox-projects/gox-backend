@@ -1,0 +1,5 @@
+# wasm 编译产物与采样中间文件
+demo.wasm
+wasm_exec.js
+samples.json
+frames/

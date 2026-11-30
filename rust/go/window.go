@@ -13,6 +13,7 @@ package rustbackend
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 	"unsafe"
@@ -172,11 +173,30 @@ func (w *Window) consumeEvents() {
 		fn := w.dispatcher
 		w.mu.Unlock()
 		if fn != nil {
-			fn(InputEvent{
-				Kind: ev.Kind, NodeID: ev.NodeID, Event: ev.Event,
-				Text: ev.Text, X: ev.X, Y: ev.Y, Mods: ev.Mods,
-			})
+			fn(ev.toPublic())
 		}
+	}
+}
+
+// toPublic 把 Rust wire 结构 inputEvent 转成对外的 InputEvent。
+// 提取为独立方法以便单测覆盖全字段拷贝（漏拷字段会导致事件字段静默丢失）。
+func (ev inputEvent) toPublic() InputEvent {
+	return InputEvent{
+		Kind: ev.Kind, NodeID: ev.NodeID, Event: ev.Event,
+		Text: ev.Text, X: ev.X, Y: ev.Y, Mods: ev.Mods,
+		Value: ev.Value, ScrollTop: ev.ScrollTop, ScrollLeft: ev.ScrollLeft,
+		Width: ev.Width, Height: ev.Height,
+		DeltaX: ev.DeltaX, DeltaY: ev.DeltaY, DeltaMode: ev.DeltaMode,
+		Code: ev.Code, Repeat: ev.Repeat, Detail: ev.Detail, Buttons: ev.Buttons,
+		RelatedTarget: ev.RelatedTarget, PointerID: ev.PointerID, PointerType: ev.PointerType,
+		Pressure: ev.Pressure, IsPrimary: ev.IsPrimary,
+		InputType: ev.InputType, Data: ev.Data, Checked: ev.Checked,
+		TouchesJSON: ev.TouchesJSON, ChangedTouchesJSON: ev.ChangedTouchesJSON,
+		DataTransfer: ev.DataTransfer, AnimationName: ev.AnimationName,
+		PropertyName: ev.PropertyName, ElapsedTime: ev.ElapsedTime, PseudoElement: ev.PseudoElement,
+		VisibilityState: ev.VisibilityState, Persisted: ev.Persisted,
+		CurrentTime: ev.CurrentTime, Duration: ev.Duration, Volume: ev.Volume, Muted: ev.Muted,
+		ClipboardData: ev.ClipboardData, CompositionData: ev.CompositionData,
 	}
 }
 
@@ -520,13 +540,192 @@ func (w *Window) Focus(id gxscene.NodeID) {
 
 // InputEvent 是导出给业务的事件类型。
 type InputEvent struct {
-	Kind   string // "click" / "pointer_down" / "pointer_up" / "pointer_move" / "wheel" / "key" / "ime_preedit" / "ime_commit" / "focus" / "backspace" / "ime_enabled"
-	NodeID string
-	Event  string  // click: 事件名；pointer: "left"；key: "down"/"repeat"
-	Text   string  // ime 文本 / key: 键名（"Left"/"Home"/"a"…）
-	X      float32 // 点击/指针坐标；wheel: 行增量
-	Y      float32
-	Mods   string // 修饰键（key/pointer）：空串或 "ctrl+shift+alt+super" 的子串
+	Kind       string // "click" / "pointer_down" / "pointer_up" / "pointer_move" / "wheel" / "key" / "ime_preedit" / "ime_commit" / "focus" / "backspace" / "ime_enabled" / "scroll" / "submit" / "input" / "resize"
+	NodeID     string
+	Event      string  // click: 事件名；pointer: "left"；key: "down"/"repeat"
+	Text       string  // ime 文本 / key: 键名（"Left"/"Home"/"a"…）
+	X          float32 // 点击/指针坐标；wheel: 行增量
+	Y          float32
+	Mods       string  // 修饰键（key/pointer）：空串或 "ctrl+shift+alt+super" 的子串
+	Value      string  // onInput/onChange 控件值
+	ScrollTop  float32 // onScroll 垂直偏移
+	ScrollLeft float32 // onScroll 水平偏移
+	Width      float32 // onResize 视口宽
+	Height     float32 // onResize 视口高
+
+	DeltaX    float32 // onWheel 水平滚动量
+	DeltaY    float32 // onWheel 垂直滚动量
+	DeltaMode int     // onWheel 单位：0=像素 1=行 2=页
+	Code      string  // 键盘物理键码
+	Repeat    bool    // 键盘长按重复
+	Detail    int     // 鼠标连击计数
+	Buttons   int     // 鼠标按键位掩码
+	RelatedTarget string // 焦点/移入移出相关目标 ID
+	PointerID     int     // 指针 ID
+	PointerType   string  // "mouse"/"pen"/"touch"
+	Pressure      float32 // 指针压力 0..1
+	IsPrimary     bool    // 是否主指针
+	InputType     string  // beforeInput 输入类型
+	Data          string  // beforeInput 插入文本
+	Checked       bool    // change 选中态
+	// TouchesJSON / ChangedTouchesJSON 为触点 JSON 数组，EventContext 解析成 []gxscene.TouchPoint。
+	TouchesJSON        string
+	ChangedTouchesJSON string
+
+	// 全量事件扩展字段（对齐 gxscene.EventField*）。
+	DataTransfer    string  // drag/drop 序列化数据
+	AnimationName   string  // animation* 动画名
+	PropertyName    string  // transition* 过渡属性名
+	ElapsedTime     float32 // animation*/transition* 已运行秒数
+	PseudoElement   string  // animation*/transition* 伪元素
+	VisibilityState string  // visibilityChange 可见性状态
+	Persisted       bool    // pageShow/pageHide bfcache 标记
+	CurrentTime     float32 // 媒体当前时间
+	Duration        float32 // 媒体总时长
+	Volume          float32 // 媒体音量
+	Muted           bool    // 媒体静音
+	ClipboardData   string  // copy/cut/paste 剪贴板文本
+	CompositionData string  // composition* 组合文本
+}
+
+// EventContext 把 Rust 回投的 InputEvent 转成统一合成事件上下文，供业务一行派发到
+// 场景树（node.DispatchBubble(ev.Event, ctx)）。字段按 gxscene.EventField* 约定填入，
+// 与 Skia/Web 端口径一致，业务 handler 只读 SyntheticEvent 即可跨后端复用。
+func (ev InputEvent) EventContext(target *gxscene.Node) gxscene.EventContext {
+	native := ev.Event
+	if native == "" {
+		// 兜底：click → onClick（首字母大写，NormalizeEventName 才会去 on 前缀）。
+		k := ev.Kind
+		if k == "" {
+			k = "click"
+		}
+		native = "on" + strings.ToUpper(k[:1]) + k[1:]
+	}
+	se := gxscene.NewSyntheticEvent(native, target, ev)
+	se.X, se.Y = float64(ev.X), float64(ev.Y)
+	if ev.Kind == "key" {
+		se.Key = ev.Text // key 类事件：Text 存键名；IME 类事件 Text 是输入文本，不填 Key
+	}
+	if ev.Value != "" {
+		se.SetData(gxscene.EventFieldValue, ev.Value)
+	}
+	if ev.Kind == "scroll" || ev.Kind == "wheel" {
+		se.SetData(gxscene.EventFieldScrollTop, float64(ev.ScrollTop))
+		se.SetData(gxscene.EventFieldScrollLeft, float64(ev.ScrollLeft))
+	}
+	if ev.Kind == "resize" {
+		se.SetData(gxscene.EventFieldWidth, float64(ev.Width))
+		se.SetData(gxscene.EventFieldHeight, float64(ev.Height))
+	}
+	// 核心交互事件扩展字段（与 Skia/Web 同口径）。
+	if ev.DeltaX != 0 || ev.DeltaY != 0 || ev.DeltaMode != 0 {
+		se.SetData(gxscene.EventFieldDeltaX, float64(ev.DeltaX))
+		se.SetData(gxscene.EventFieldDeltaY, float64(ev.DeltaY))
+		se.SetData(gxscene.EventFieldDeltaMode, float64(ev.DeltaMode))
+	}
+	if ev.Code != "" {
+		se.SetData(gxscene.EventFieldCode, ev.Code)
+	}
+	if ev.Repeat {
+		se.SetData(gxscene.EventFieldRepeat, true)
+	}
+	if ev.Detail != 0 || ev.Buttons != 0 {
+		se.SetData(gxscene.EventFieldDetail, float64(ev.Detail))
+		se.SetData(gxscene.EventFieldButtons, float64(ev.Buttons))
+	}
+	if ev.RelatedTarget != "" {
+		se.SetData(gxscene.EventFieldRelatedTarget, ev.RelatedTarget)
+	}
+	if ev.PointerID != 0 || ev.PointerType != "" || ev.Pressure != 0 || ev.IsPrimary {
+		se.SetData(gxscene.EventFieldPointerID, float64(ev.PointerID))
+		se.SetData(gxscene.EventFieldPointerType, ev.PointerType)
+		se.SetData(gxscene.EventFieldPressure, float64(ev.Pressure))
+		se.SetData(gxscene.EventFieldIsPrimary, ev.IsPrimary)
+	}
+	if ev.InputType != "" || ev.Data != "" {
+		se.SetData(gxscene.EventFieldInputType, ev.InputType)
+		se.SetData(gxscene.EventFieldInputData, ev.Data)
+	}
+	if gxscene.NormalizeEventName(native).Is(gxscene.EvChange) {
+		se.SetData(gxscene.EventFieldChecked, ev.Checked)
+	}
+	if ev.TouchesJSON != "" || ev.ChangedTouchesJSON != "" {
+		se.SetData(gxscene.EventFieldTouches, parseTouchPoints(ev.TouchesJSON))
+		se.SetData(gxscene.EventFieldChangedTouches, parseTouchPoints(ev.ChangedTouchesJSON))
+	}
+	// 全量事件扩展字段（与 Skia/Web 同口径，只写有值的字段）。
+	if ev.DataTransfer != "" {
+		se.SetData(gxscene.EventFieldDataTransfer, ev.DataTransfer)
+	}
+	if ev.AnimationName != "" {
+		se.SetData(gxscene.EventFieldAnimationName, ev.AnimationName)
+	}
+	if ev.PropertyName != "" {
+		se.SetData(gxscene.EventFieldPropertyName, ev.PropertyName)
+	}
+	if ev.ElapsedTime != 0 {
+		se.SetData(gxscene.EventFieldElapsedTime, float64(ev.ElapsedTime))
+	}
+	if ev.PseudoElement != "" {
+		se.SetData(gxscene.EventFieldPseudoElement, ev.PseudoElement)
+	}
+	if ev.VisibilityState != "" {
+		se.SetData(gxscene.EventFieldVisibilityState, ev.VisibilityState)
+	}
+	if ev.Persisted {
+		se.SetData(gxscene.EventFieldPersisted, true)
+	}
+	if ev.CurrentTime != 0 {
+		se.SetData(gxscene.EventFieldCurrentTime, float64(ev.CurrentTime))
+	}
+	if ev.Duration != 0 {
+		se.SetData(gxscene.EventFieldDuration, float64(ev.Duration))
+	}
+	if ev.Volume != 0 {
+		se.SetData(gxscene.EventFieldVolume, float64(ev.Volume))
+	}
+	if ev.Muted {
+		se.SetData(gxscene.EventFieldMuted, true)
+	}
+	if ev.ClipboardData != "" {
+		se.SetData(gxscene.EventFieldClipboardData, ev.ClipboardData)
+	}
+	if ev.CompositionData != "" {
+		se.SetData(gxscene.EventFieldCompositionData, ev.CompositionData)
+	}
+	return gxscene.EventContext{Raw: ev, Synthetic: se}
+}
+
+// touchWire 是 Rust 触点 JSON 元素（与 protocol::InputEvent.touches_json 约定）。
+type touchWire struct {
+	ID       float64 `json:"id"`
+	X        float64 `json:"x"`
+	Y        float64 `json:"y"`
+	PageX    float64 `json:"pageX"`
+	PageY    float64 `json:"pageY"`
+	RadiusX  float64 `json:"radiusX"`
+	RadiusY  float64 `json:"radiusY"`
+	Force    float64 `json:"force"`
+	TargetID string  `json:"targetId"`
+}
+
+// parseTouchPoints 把触点 JSON 数组解析成统一结构；空串/坏 JSON 返回 nil（可选字段）。
+func parseTouchPoints(s string) []gxscene.TouchPoint {
+	if s == "" {
+		return nil
+	}
+	var wire []touchWire
+	if err := json.Unmarshal([]byte(s), &wire); err != nil {
+		return nil
+	}
+	out := make([]gxscene.TouchPoint, 0, len(wire))
+	for _, t := range wire {
+		out = append(out, gxscene.TouchPoint{
+			ID: t.ID, X: t.X, Y: t.Y, PageX: t.PageX, PageY: t.PageY,
+			RadiusX: t.RadiusX, RadiusY: t.RadiusY, Force: t.Force, TargetID: t.TargetID,
+		})
+	}
+	return out
 }
 
 // FrameClock 返回统一帧时钟（BACKEND_ARCHITECTURE_V2 阶段 1）：惰性创建。

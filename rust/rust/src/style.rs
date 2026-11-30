@@ -9,6 +9,8 @@ use std::collections::HashMap;
 pub enum Position {
     Relative,
     Absolute,
+    /// 参与 flex 流，滚动时相对最近 overflow 祖先吸附到 inset 指定的边缘。
+    Sticky,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -58,7 +60,14 @@ pub struct BoxShadow {
 pub struct Transform {
     pub translate_x: f32,
     pub translate_y: f32,
+    /// 等比因子（默认 1）。CSS scale(s)。
     pub scale: f32,
+    /// RN 非等比分量（默认 1）。transform:[{scaleX:x},{scaleY:y}]。
+    /// 最终水平/垂直缩放 = scale*scale_x / scale*scale_y。
+    pub scale_x: f32,
+    pub scale_y: f32,
+    /// 旋转角度（度，顺时针）。RN transform: [{rotate:'180deg'}] 排序箭头翻转。
+    pub rotate: f32,
 }
 impl Default for Transform {
     fn default() -> Self {
@@ -66,6 +75,9 @@ impl Default for Transform {
             translate_x: 0.0,
             translate_y: 0.0,
             scale: 1.0,
+            scale_x: 1.0,
+            scale_y: 1.0,
+            rotate: 0.0,
         }
     }
 }
@@ -90,6 +102,8 @@ pub struct Style {
     pub transform: Transform,
     pub shadow: Option<BoxShadow>,
     pub transition: Vec<TransitionItem>,
+    /// CSS 背景图链路（background-image/size/position/repeat）。
+    pub bg_image: crate::background::BackgroundImage,
     /// 绘制层级（z-index）：不影响 Taffy 布局，emit 时按值稳定排序绘制/命中顺序。
     pub z_index: i32,
 }
@@ -105,6 +119,7 @@ impl Default for Style {
             transform: Transform::default(),
             shadow: None,
             transition: vec![],
+            bg_image: crate::background::BackgroundImage::default(),
             z_index: 0,
         }
     }
@@ -418,6 +433,14 @@ pub fn parse_px(s: &str) -> Option<f32> {
     s.trim().trim_end_matches("px").trim().parse::<f32>().ok()
 }
 
+/// 解析 CSS 百分比（如 "50%" → 50），返回 0..100 的百分数值（非 0..1）。
+/// 用于 border-radius:50% 等相对盒子尺寸的样式；非百分比返回 None。
+pub fn parse_percent(s: &str) -> Option<f32> {
+    let s = s.trim();
+    s.strip_suffix('%')
+        .and_then(|v| v.trim().parse::<f32>().ok())
+}
+
 /// CSS 1~4 值简写解析（padding/margin 通用）：1 值=四边，2 值=上下/左右，
 /// 3 值=上/左右/下，4 值=上右下左。返回 [top, right, bottom, left]。
 /// 任一分量非法则整体返回 None（与 Go 端 cssbox.Float32s 语义一致）。
@@ -462,6 +485,14 @@ pub fn white_space_collapses(v: &str) -> bool {
 /// 报告 white-space 值是否禁止自动折行（nowrap / pre 不折，仍按显式 \n）。
 pub fn white_space_nowrap(v: &str) -> bool {
     matches!(v.trim().to_ascii_lowercase().as_str(), "nowrap" | "pre")
+}
+
+/// 报告 text-decoration / text-decoration-line 值是否含删除线（line-through）。
+/// 大小写不敏感，支持空格分隔多值（如 "underline line-through"）；与 Skia 端
+/// hasStrikethrough、Web 浏览器原生语义一致。
+pub fn has_strikethrough_str(v: &str) -> bool {
+    v.split_whitespace()
+        .any(|tok| tok.eq_ignore_ascii_case("line-through"))
 }
 
 /// 从 props 解析字重：font-weight（CSS 标准）优先，weight（仓库历史约定）兜底。
@@ -533,8 +564,11 @@ pub fn parse_style(n: &SceneNode) -> Style {
         s.opacity = v.clamp(0.0, 1.0);
     }
     if let Some(v) = prop(n, "position") {
-        if v.trim().eq_ignore_ascii_case("absolute") {
+        let v = v.trim().to_ascii_lowercase();
+        if v == "absolute" {
             s.position = Position::Absolute;
+        } else if v == "sticky" {
+            s.position = Position::Sticky;
         }
     }
     for (i, k) in ["top", "right", "bottom", "left"].iter().enumerate() {
@@ -563,9 +597,19 @@ pub fn parse_style(n: &SceneNode) -> Style {
     if let Some(v) = prop(n, "transform") {
         s.transform = parse_transform(v);
     }
+    let mut has_box_shadow = false;
     if let Some(v) = prop(n, "box-shadow") {
         if !v.trim().is_empty() && !v.trim().eq_ignore_ascii_case("none") {
             s.shadow = parse_box_shadow(v);
+            has_box_shadow = s.shadow.is_some();
+        }
+    }
+    // RN 拆分阴影（shadowColor/shadowOffset{x,y}/shadowOpacity/shadowRadius）：
+    // GX 静态 prop 只传字符串，offset 扁平化为 shadow-offset-x/y。无显式 box-shadow
+    // 时合成到 BoxShadow，复用现有绘制管线（与 Skia rnShadowFromProps 同口径）。
+    if !has_box_shadow {
+        if let Some(sh) = rn_shadow_from_node(n) {
+            s.shadow = Some(sh);
         }
     }
     if let Some(v) = prop(n, "transition") {
@@ -574,6 +618,7 @@ pub fn parse_style(n: &SceneNode) -> Style {
     if let Some(v) = prop(n, "z-index").and_then(num) {
         s.z_index = v as i32;
     }
+    s.bg_image = crate::background::parse_background_image(&n.props);
     s
 }
 
@@ -608,17 +653,87 @@ pub fn parse_transform(s: &str) -> Transform {
     }
     if let Some(i) = low.find("scale(") {
         if let Some(j) = s[i..].find(')') {
-            if let Some(v) = num(&s[i + "scale(".len()..i + j]) {
+            let inner = &s[i + "scale(".len()..i + j];
+            let parts: Vec<&str> = inner.split(',').collect();
+            if let Some(v) = parts.get(0).and_then(|x| num(x)) {
                 if v > 0.0 {
                     t.scale = v;
                 }
             }
+            // CSS scale(sx, sy) 双参数：第二参数落到 scale_y 比值。
+            if let Some(v) = parts.get(1).and_then(|x| num(x)) {
+                if v > 0.0 {
+                    t.scale_y = v / t.scale;
+                }
+            }
+        }
+    }
+    // RN transform:[{scaleX:x}] / [{scaleY:y}]，非等比缩放。
+    if let Some(i) = low.find("scalex(") {
+        if let Some(j) = s[i..].find(')') {
+            if let Some(v) = num(&s[i + "scalex(".len()..i + j]) {
+                t.scale_x = v;
+            }
+        }
+    }
+    if let Some(i) = low.find("scaley(") {
+        if let Some(j) = s[i..].find(')') {
+            if let Some(v) = num(&s[i + "scaley(".len()..i + j]) {
+                t.scale_y = v;
+            }
+        }
+    }
+    if let Some(i) = low.find("rotate(") {
+        if let Some(j) = s[i..].find(')') {
+            t.rotate = parse_angle(&s[i + "rotate(".len()..i + j]);
         }
     }
     t
 }
 
+/// 解析 CSS/RN 角度：deg（默认）、rad、turn，返回度数。
+fn parse_angle(v: &str) -> f32 {
+    let s = v.trim().to_ascii_lowercase();
+    let (num_s, factor) = if let Some(x) = s.strip_suffix("deg") {
+        (x.trim(), 1.0)
+    } else if let Some(x) = s.strip_suffix("rad") {
+        (x.trim(), 180.0 / std::f32::consts::PI)
+    } else if let Some(x) = s.strip_suffix("turn") {
+        (x.trim(), 360.0)
+    } else {
+        (s.as_str(), 1.0)
+    };
+    num(num_s).map(|n| n * factor).unwrap_or(0.0)
+}
+
 /// 解析 "offsetX offsetY blur spread color"；spread/color 可省略。
+/// 把 RN 拆分阴影属性合成 BoxShadow（对齐 React Native View shadow props）：
+/// shadowColor → 颜色，shadowOpacity(0..1) → alpha，shadow-offset-x/y → offset，
+/// shadowRadius → blur，spread 恒 0（RN 无 spread 概念）。
+/// 至少声明 offset 或 radius 之一才生效。
+fn rn_shadow_from_node(n: &crate::scene::SceneNode) -> Option<BoxShadow> {
+    let ox = prop(n, "shadow-offset-x").and_then(num);
+    let oy = prop(n, "shadow-offset-y").and_then(num);
+    let radius = prop(n, "shadow-radius").and_then(num);
+    let opacity = prop(n, "shadow-opacity").and_then(num);
+    if ox.is_none() && oy.is_none() && radius.is_none() {
+        return None;
+    }
+    let mut color = prop(n, "shadow-color")
+        .and_then(parse_color_rgba)
+        .unwrap_or((0, 0, 0, 255)); // RN 默认黑色
+    if let Some(op) = opacity {
+        color.3 = (op.clamp(0.0, 1.0) * 255.0) as u8;
+    }
+    Some(BoxShadow {
+        offset_x: ox.unwrap_or(0.0),
+        offset_y: oy.unwrap_or(0.0),
+        blur: radius.unwrap_or(0.0),
+        spread: 0.0,
+        color,
+    })
+}
+
 pub fn parse_box_shadow(s: &str) -> Option<BoxShadow> {
     let fields: Vec<&str> = s.split_whitespace().collect();
     if fields.len() < 2 {
@@ -1146,6 +1261,9 @@ impl AnimValue {
                 translate_x: a.translate_x + (b.translate_x - a.translate_x) * t,
                 translate_y: a.translate_y + (b.translate_y - a.translate_y) * t,
                 scale: a.scale + (b.scale - a.scale) * t,
+                scale_x: a.scale_x + (b.scale_x - a.scale_x) * t,
+                scale_y: a.scale_y + (b.scale_y - a.scale_y) * t,
+                rotate: a.rotate + (b.rotate - a.rotate) * t,
             }),
             _ => self.clone(), // 类型不一致（不该发生）：保守保持起点
         }
@@ -1158,8 +1276,8 @@ impl AnimValue {
             Self::Number(v) => format!("{:.3}", v),
             Self::Color((r, g, b, a)) => format!("#{:02x}{:02x}{:02x}{:02x}", r, g, b, a),
             Self::Transform(t) => format!(
-                "translate({:.3}px, {:.3}px) scale({:.3})",
-                t.translate_x, t.translate_y, t.scale
+                "translate({:.3}px, {:.3}px) rotate({:.3}deg) scale({:.3}) scaleX({:.3}) scaleY({:.3})",
+                t.translate_x, t.translate_y, t.rotate, t.scale, t.scale_x, t.scale_y
             ),
         }
     }
@@ -1359,6 +1477,29 @@ impl Animator {
     }
 }
 
+/// 把 CSS opacity 的组语义应用到整棵子树：每个节点的有效 alpha =
+/// 祖先累积 alpha × 自身 opacity。结果写回临时树的 props["opacity"]，
+/// 使下游 parse_style / emit 的 shape、text alpha 全部按组透明度绘制。
+///
+/// 与 Skia 端 applyGroupOpacity 同构。输入应是被 Animator / pseudo-state
+/// 处理过的临时树（clone），本函数只改临时树、不污染常驻镜像树。
+///
+/// 调用方须在布局/绘制之前调用：opacity 影响绘制 alpha，但不影响布局尺寸。
+pub fn apply_group_opacity(root: &mut SceneNode) {
+    fn walk(n: &mut SceneNode, parent_alpha: f32) {
+        let self_opacity = prop(n, "opacity")
+            .and_then(num)
+            .map(|v| v.clamp(0.0, 1.0))
+            .unwrap_or(1.0);
+        let effective = (parent_alpha * self_opacity).clamp(0.0, 1.0);
+        n.props.insert("opacity".to_string(), format!("{:.4}", effective));
+        for c in &mut n.children {
+            walk(c, effective);
+        }
+    }
+    walk(root, 1.0);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1379,6 +1520,51 @@ mod tests {
             events: vec![],
             children: vec![],
         }
+    }
+
+    /// CSS opacity 组语义：祖先 opacity 乘进整棵子树，而非只作用于节点自身。
+    #[test]
+    fn group_opacity_propagates_to_subtree() {
+        let mut root = node(&[("opacity", "0.5")]);
+        let mut child = node(&[]); // 自身无 opacity
+        let grand = node(&[("bg", "#ff0000")]);
+        child.children.push(grand);
+        root.children.push(child);
+        apply_group_opacity(&mut root);
+        let ca: f32 = root.props["opacity"].parse().unwrap();
+        let cb: f32 = root.children[0].props["opacity"].parse().unwrap();
+        let cg: f32 = root.children[0].children[0].props["opacity"].parse().unwrap();
+        assert!((ca - 0.5).abs() < 0.001, "根 alpha={}", ca);
+        assert!((cb - 0.5).abs() < 0.001, "子节点应继承 0.5, got {}", cb);
+        assert!((cg - 0.5).abs() < 0.001, "孙节点应继承 0.5, got {}", cg);
+    }
+
+    /// 多层祖先 opacity 相乘：0.5 × 0.4 = 0.2。
+    #[test]
+    fn group_opacity_multiplies_chain() {
+        let mut root = node(&[("opacity", "0.5")]);
+        let mut child = node(&[("opacity", "0.4")]);
+        let grand = node(&[]);
+        child.children.push(grand);
+        root.children.push(child);
+        apply_group_opacity(&mut root);
+        let cb: f32 = root.children[0].props["opacity"].parse().unwrap();
+        let cg: f32 = root.children[0].children[0].props["opacity"].parse().unwrap();
+        assert!((cb - 0.2).abs() < 0.001, "子 alpha=0.5×0.4, got {}", cb);
+        assert!((cg - 0.2).abs() < 0.001, "孙 alpha 继承 0.2, got {}", cg);
+    }
+
+    /// 祖先不透明时，节点自身 opacity（caret blink 依赖）仍原样生效。
+    #[test]
+    fn group_opacity_preserves_own_when_ancestors_opaque() {
+        let mut root = node(&[]);
+        let child = node(&[("opacity", "0.25")]);
+        root.children.push(child);
+        apply_group_opacity(&mut root);
+        let ra: f32 = root.props["opacity"].parse().unwrap();
+        let ca: f32 = root.children[0].props["opacity"].parse().unwrap();
+        assert!((ra - 1.0).abs() < 0.001, "无 opacity 的祖先应为 1, got {}", ra);
+        assert!((ca - 0.25).abs() < 0.001, "自身 alpha 应保留, got {}", ca);
     }
 
     #[test]
@@ -1480,6 +1666,39 @@ mod tests {
         assert!(s.inset[1].is_nan());
         assert_eq!(s.overflow, Overflow::Scroll);
         assert_eq!(s.scroll_top, 42.0);
+    }
+
+    #[test]
+    fn parse_transform_rotate() {
+        // RN Animated.Image 排序箭头翻转：rotate(180deg)。
+        assert_eq!(parse_transform("rotate(180deg)").rotate, 180.0);
+        assert_eq!(parse_transform("rotate(90)").rotate, 90.0);
+        assert_eq!(parse_transform("rotate(-45deg)").rotate, -45.0);
+        let rad = parse_transform("rotate(3.14159rad)").rotate;
+        assert!((rad - 180.0).abs() < 1.0, "rad -> deg = {}", rad);
+        let turn = parse_transform("rotate(0.5turn)").rotate;
+        assert!((turn - 180.0).abs() < 1.0, "turn -> deg = {}", turn);
+        let combo = parse_transform("translate(4px, 5px) rotate(90deg) scale(1.5)");
+        assert_eq!(combo.rotate, 90.0);
+        assert_eq!(combo.translate_x, 4.0);
+        assert_eq!(combo.translate_y, 5.0);
+        assert_eq!(combo.scale, 1.5);
+    }
+
+    #[test]
+    fn parse_transform_scale_xy() {
+        let t = parse_transform("scaleX(2) scaleY(0.5)");
+        assert_eq!(t.scale_x, 2.0);
+        assert_eq!(t.scale_y, 0.5);
+        assert_eq!(t.scale, 1.0);
+        // RN 水平镜像 scaleX:-1（负值必须保留，不能当作非法丢弃）。
+        let m = parse_transform("scaleX(-1.2) scaleY(0.7)");
+        assert_eq!(m.scale_x, -1.2, "负 scaleX 应被解析保留");
+        assert_eq!(m.scale_y, 0.7);
+        // CSS scale(sx,sy) 双参数。
+        let c = parse_transform("scale(1.5, 0.75)");
+        assert_eq!(c.scale, 1.5);
+        assert!((c.scale_y - 0.5).abs() < 1e-6);
     }
 
     #[test]

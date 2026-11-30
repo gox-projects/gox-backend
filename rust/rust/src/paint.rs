@@ -339,6 +339,11 @@ pub(crate) struct TextDraw {
     pub(crate) align: u8,
     /// 文本已被预折行（含 \n）：绘制端须关闭 glyphon 自动折行并按行对齐。
     pub(crate) multiline: bool,
+    /// text-decoration:line-through（CSS 继承 / RN textDecorationLine）：渲染时叠加横线。
+    pub(crate) strikethrough: bool,
+    /// letter-spacing 字间距（像素，0=无间距）。cosmic-text Attrs 以 EM 为单位，
+    /// 绘制端换算成 px/size；纳入 text_sig 触发重新 shape。
+    pub(crate) letter_spacing: f32,
 }
 
 /// object-fit：图片如何映射进布局盒（与 Skia 端 image.go 语义一致）。
@@ -417,6 +422,10 @@ pub(crate) fn text_sig(t: &TextDraw) -> String {
     if t.multiline {
         s.push_str(&format!("@a{}", t.align));
     }
+    // letter-spacing 改变 glyph 位置，纳入签名避免缓存复用导致间距不生效。
+    if t.letter_spacing != 0.0 {
+        s.push_str(&format!("@ls{:.2}", t.letter_spacing));
+    }
     if !t.spans.is_empty() {
         s.push('@');
         for (seg, c) in &t.spans {
@@ -484,10 +493,21 @@ pub(crate) struct ShapeDraw {
     /// 描边色（含 alpha）与线宽。CSS border 可为半透明高光（如 #ffffff14），
     /// alpha 必须保留并在 draw 时乘入，否则发丝高光被画成纯白实线。
     pub(crate) border: Option<((u8, u8, u8, u8), f32)>,
+    /// 单边边框（RN 列表分隔线 borderBottomWidth:0.5 + borderColor）。
+    /// 索引 0..3 = top/right/bottom/left，每项是 (RGBA, width)；width=0 表示该边不画。
+    /// Some 时与统一 border 互斥（逐边矩形代替统一 stroke）。
+    pub(crate) edges: Option<[((u8, u8, u8, u8), f32); 4]>,
     pub(crate) shadow: Option<crate::style::BoxShadow>,
     pub(crate) clip: ClipRect,
     /// img 原语：解码后的图片 + object-fit；None 表示普通矩形。
     pub(crate) img: Option<(std::sync::Arc<tiny_skia::Pixmap>, ObjectFit)>,
+    /// CSS 背景图：解码后的 pixmap + size/position/repeat 参数；None 表示无背景图。
+    pub(crate) bg_image: Option<(
+        std::sync::Arc<tiny_skia::Pixmap>,
+        crate::background::BgSize,
+        crate::background::BgPosition,
+        crate::background::BgRepeat,
+    )>,
     /// canvas 原语：命令式绘制指令；None 表示普通节点。
     pub(crate) canvas: Option<std::sync::Arc<Vec<crate::canvas::CanvasOp>>>,
     /// opacity（含声明式动画采样后的值）用于背景 alpha，1.0 为不透明。
@@ -496,6 +516,49 @@ pub(crate) struct ShapeDraw {
     pub(crate) video: Option<std::sync::Arc<crate::video::VideoFrame>>,
     /// video 节点 ID（用于取帧）；普通节点为空。
     pub(crate) video_id: String,
+    /// transform:rotate 角度（度，顺时针；0=未旋转）。绘制时由 GPU/CPU 后端绕中心旋转。
+    pub(crate) rotate: f32,
+    /// transform:translateX/translateY（像素，右/下为正）。构建 GPUFrame 时烘焙进几何。
+    pub(crate) translate_x: f32,
+    pub(crate) translate_y: f32,
+    /// transform:scale 等比缩放（默认 1）。构建 GPUFrame 时绕盒中心烘焙进几何。
+    pub(crate) scale: f32,
+    /// transform:scaleX/scaleY 非等比分量（默认 1）。与 scale 相乘后烘焙进几何。
+    pub(crate) scale_x: f32,
+    pub(crate) scale_y: f32,
+}
+
+/// text-decoration:line-through 的删除线矩形（覆盖文字内容宽度，x-height 中线）。
+/// 作为普通 ShapeDraw 参与绘制，复用 quad 管线，无需改 GPU pass。
+fn strikethrough_shape(x: f32, baseline_y: f32, width: f32, font_size: f32, color: (u8, u8, u8), alpha: f32, clip: ClipRect) -> ShapeDraw {
+    let strike_y = baseline_y - font_size * 0.28;
+    let strike_h = (font_size * 0.06).max(1.0);
+    ShapeDraw {
+        x,
+        y: strike_y,
+        w: width,
+        h: strike_h,
+        bg: color,
+        bg_present: true,
+        bg_gradient: None,
+        radius: 0.0,
+        border: None,
+        edges: None,
+        shadow: None,
+        clip,
+        img: None,
+        bg_image: None,
+        canvas: None,
+        alpha,
+        video: None,
+        video_id: String::new(),
+        rotate: 0.0,
+        translate_x: 0.0,
+        translate_y: 0.0,
+        scale: 1.0,
+        scale_x: 1.0,
+        scale_y: 1.0,
+    }
 }
 
 /// 苹果风格滚动条的几何（overlay，不占布局；画在容器右内侧）。
@@ -584,6 +647,8 @@ const EMIT_INHERIT_PROPS: &[&str] = &[
     "text-align",
     "line-height",
     "white-space",
+    "text-decoration",
+    "text-decoration-line",
     "gradient-text",
     "background-clip",
     "-webkit-background-clip",
@@ -629,6 +694,88 @@ pub(crate) fn child_clip_of(
     } else {
         parent_clip
     }
+}
+
+/// sticky 坐标修正：把滚动后的自然位置 (x,y) clamp 到最近 overflow 祖先的
+/// 视口（parent_clip）内，按 inset 指定的边吸附。inset 为 NaN(auto) 的边不吸附。
+/// 与 Skia 端 layout.go 的 sticky 逻辑严格对齐。
+///
+/// parent_clip 是继承来的裁剪矩形，恰好就是 sticky 要吸附的滚动视口；无
+/// overflow 祖先时退化为 relative（不吸附）。调用方必须让 emit 缓存签名
+/// 也走本函数，否则签名不含 sticky 偏移、命中旧槽会画在未吸附的位置。
+/// 无父包含块约束的入口（保留给既有单元测试与纯视口场景）。
+fn sticky_adjust(
+    st: &crate::style::Style,
+    parent_clip: ClipRect,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+) -> (f32, f32) {
+    sticky_adjust_cb(st, parent_clip, None, x, y, w, h)
+}
+
+/// CSS Positioned Layout：sticky 先按 inset 吸附到最近 overflow 视口，再被
+/// 直接父包含块 cb 夹住（元素不得超出父块内容区）。cb 为 None 时退化为仅视口
+/// 吸附。cb 是随滚动移动后的父内容盒（overflow 容器取滚动内容底），因此 sticky
+/// 滚到父块末尾会随父块离开视口，而不是无限钉在视口边缘。
+fn sticky_adjust_cb(
+    st: &crate::style::Style,
+    parent_clip: ClipRect,
+    cb: ClipRect,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+) -> (f32, f32) {
+    if st.position != crate::style::Position::Sticky {
+        return (x, y);
+    }
+    let (cx, cy, cw, ch) = match parent_clip {
+        Some(c) => c,
+        None => return (x, y),
+    };
+    let inset = st.inset; // [top, right, bottom, left]，NaN = auto
+    let mut nx = x;
+    let mut ny = y;
+    // 垂直：top 吸附到视口顶 + 偏移；bottom 吸附到视口底 - 偏移 - 自身高。
+    let mut lo_y = if inset[0].is_nan() { f32::NEG_INFINITY } else { cy + inset[0] };
+    let mut hi_y = if inset[2].is_nan() { f32::INFINITY } else { cy + ch - inset[2] - h };
+    if let Some((bx, by, bw, bh)) = cb {
+        // 父包含块：元素顶 ∈ [父顶, 父底 - 自身高]。
+        if by > lo_y { lo_y = by; }
+        if by + bh - h < hi_y { hi_y = by + bh - h; }
+    }
+    if lo_y > hi_y {
+        if let Some((_bx, by, _bw, bh)) = cb {
+            // 约束冲突：以父块为硬边界（Skia 端同口径）。
+            lo_y = by;
+            hi_y = by + bh - h;
+            if lo_y > hi_y { lo_y = hi_y; }
+        } else {
+            lo_y = hi_y; // 视口装不下时以 bottom 为准，避免来回跳
+        }
+    }
+    ny = ny.max(lo_y).min(hi_y);
+    // 水平：left 吸附到视口左 + 偏移；right 吸附到视口右 - 偏移 - 自身宽。
+    let mut lo_x = if inset[3].is_nan() { f32::NEG_INFINITY } else { cx + inset[3] };
+    let mut hi_x = if inset[1].is_nan() { f32::INFINITY } else { cx + cw - inset[1] - w };
+    if let Some((bx, by, bw, bh)) = cb {
+        if bx > lo_x { lo_x = bx; }
+        if bx + bw - w < hi_x { hi_x = bx + bw - w; }
+        let _ = (by, bh);
+    }
+    if lo_x > hi_x {
+        if let Some((bx, _by, bw, _bh)) = cb {
+            lo_x = bx;
+            hi_x = bx + bw - w;
+            if lo_x > hi_x { lo_x = hi_x; }
+        } else {
+            lo_x = hi_x;
+        }
+    }
+    nx = nx.max(lo_x).min(hi_x);
+    (nx, ny)
 }
 
 #[derive(Clone)]
@@ -805,6 +952,10 @@ impl DisplayList {
             preserve_nl: bool,
             /// white-space:nowrap|pre → 不自动折行（CSS 继承属性）。
             nowrap: bool,
+            /// text-decoration:line-through（CSS 继承 / RN textDecorationLine）。
+            strikethrough: bool,
+            /// letter-spacing 字间距（像素，CSS 继承属性）。绘制端换算成 EM 传给 cosmic-text。
+            letter_spacing: f32,
         }
 
         impl TextInherit {
@@ -833,12 +984,18 @@ impl DisplayList {
                         None
                     })
                     .unwrap_or(0.0);
+                // letter-spacing：CSS 继承属性，RN letterSpacing 数值(px)。解析支持纯数值与 px 后缀。
+                let letter_spacing = props
+                    .get("letter-spacing")
+                    .and_then(|s| crate::style::parse_px(s))
+                    .unwrap_or(parent.letter_spacing);
                 Self {
                     weight: crate::style::font_weight_from_props(props).or(parent.weight),
                     align: props
                         .get("text-align")
                         .map(|s| crate::style::text_align_of(s))
                         .unwrap_or(parent.align),
+                    letter_spacing,
                     line_h,
                     collapse_ws: props
                         .get("white-space")
@@ -852,6 +1009,13 @@ impl DisplayList {
                         .get("white-space")
                         .map(|s| crate::style::white_space_nowrap(s))
                         .unwrap_or(parent.nowrap),
+                    // text-decoration / text-decoration-line（含 RN textDecorationLine）
+                    // 为 CSS 继承属性；父节点声明时子节点继承。
+                    strikethrough: ["text-decoration", "text-decoration-line"]
+                        .iter()
+                        .find_map(|k| props.get(*k))
+                        .map(|s| crate::style::has_strikethrough_str(s))
+                        .unwrap_or(parent.strikethrough),
                 }
             }
         }
@@ -895,6 +1059,7 @@ impl DisplayList {
                             size,
                             line_height: my_tinh.line_h,
                             nowrap: my_tinh.nowrap,
+                            letter_spacing: my_tinh.letter_spacing,
                         },
                     )
                     .expect("taffy text leaf");
@@ -902,7 +1067,7 @@ impl DisplayList {
 
             // padding：1~4 值 CSS 简写（与 Skia/Web 对齐）；负值无意义裁到 0。
             let zero = length(0.0);
-            let pad_rect: taffy::geometry::Rect<taffy::style::LengthPercentage> = p("padding")
+            let mut pad_rect: taffy::geometry::Rect<taffy::style::LengthPercentage> = p("padding")
                 .and_then(crate::style::parse_edges)
                 .map(|e| Rect {
                     top: length(e[0].max(0.0)),
@@ -916,6 +1081,41 @@ impl DisplayList {
                     bottom: zero,
                     left: zero,
                 });
+            // padding 逐边 + RN 水平/垂直简写（paddingHorizontal/paddingVertical）：
+            // 级联顺序与 Skia/Web/margin 一致——padding 简写 → horizontal/vertical
+            // → 逐边最高优先级。过去三端都忽略这些键，RN app 内边距失效。
+            if let Some(v) = p("padding-horizontal").and_then(parse_px) {
+                if v >= 0.0 {
+                    let d = length(v);
+                    pad_rect.right = d;
+                    pad_rect.left = d;
+                }
+            }
+            if let Some(v) = p("padding-vertical").and_then(parse_px) {
+                if v >= 0.0 {
+                    let d = length(v);
+                    pad_rect.top = d;
+                    pad_rect.bottom = d;
+                }
+            }
+            for (key, edge) in [
+                ("padding-top", 0),
+                ("padding-right", 1),
+                ("padding-bottom", 2),
+                ("padding-left", 3),
+            ] {
+                if let Some(v) = p(key).and_then(parse_px) {
+                    if v >= 0.0 {
+                        let d = length(v);
+                        match edge {
+                            0 => pad_rect.top = d,
+                            1 => pad_rect.right = d,
+                            2 => pad_rect.bottom = d,
+                            _ => pad_rect.left = d,
+                        }
+                    }
+                }
+            }
             // margin：1~4 值简写 + 四边单独覆盖（CSS 级联顺序），负值裁到 0。
             // taffy 的 margin 是 Rect<LengthPercentageAuto>，与 padding 类型不同。
             let auto_zero = taffy::style_helpers::length(0.0);
@@ -934,6 +1134,18 @@ impl DisplayList {
                         bottom: auto_zero,
                         left: auto_zero,
                     });
+            // RN marginHorizontal/marginVertical：简写之后、逐边之前覆盖（CSS 级联顺序）。
+            // cavos-mobile 等 RN app 用它做 scrollView 横向内缩，过去三端静默忽略。
+            if let Some(v) = p("margin-horizontal").and_then(parse_px) {
+                let d = length(v.max(0.0));
+                margin_rect.right = d;
+                margin_rect.left = d;
+            }
+            if let Some(v) = p("margin-vertical").and_then(parse_px) {
+                let d = length(v.max(0.0));
+                margin_rect.top = d;
+                margin_rect.bottom = d;
+            }
             for (i, key) in ["margin-top", "margin-right", "margin-bottom", "margin-left"]
                 .iter()
                 .enumerate()
@@ -981,12 +1193,54 @@ impl DisplayList {
                 flex_shrink: if parent_scrollable { 0.0 } else { 1.0 },
                 ..Default::default()
             };
-            // 显式 flex-grow / flex-shrink 属性覆盖默认（补齐与 Skia/Web 的消费差）。
+            // flex 简写（CSS / React Native Yoga 标准写法）：
+            //   flex:1 == flex-grow:1 flex-shrink:1 flex-basis:0
+            // Taffy 默认 flex_basis=auto（按内容宽度打底），等分容器必须设 0，
+            // 否则 4 个按钮在 400px 行里挤成内容宽度（RN Calculator 布局 bug）。
+            if let Some(raw) = p("flex") {
+                let s = raw.trim();
+                match s {
+                    "none" => {
+                        style.flex_grow = 0.0;
+                        style.flex_shrink = 0.0;
+                    }
+                    "auto" => {
+                        style.flex_grow = 1.0;
+                        style.flex_shrink = 1.0;
+                    }
+                    _ => {
+                        let parts: Vec<&str> = s.split_whitespace().collect();
+                        if parts.len() == 1 {
+                            if let Ok(n) = parts[0].parse::<f32>() {
+                                style.flex_grow = n.max(0.0);
+                                style.flex_shrink = 1.0;
+                                style.flex_basis = Dimension::Length(0.0);
+                            }
+                        } else if parts.len() >= 2 {
+                            if let (Ok(g), Ok(sh)) =
+                                (parts[0].parse::<f32>(), parts[1].parse::<f32>())
+                            {
+                                style.flex_grow = g.max(0.0);
+                                style.flex_shrink = sh.max(0.0);
+                            }
+                            if parts.len() >= 3 {
+                                if let Some(b) = parse_px(parts[2]) {
+                                    style.flex_basis = Dimension::Length(b);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            // 显式 flex-grow / flex-shrink / flex-basis 覆盖简写值。
             if let Some(v) = p("flex-grow").and_then(parse_px) {
                 style.flex_grow = v.max(0.0);
             }
             if let Some(v) = p("flex-shrink").and_then(parse_px) {
                 style.flex_shrink = v.max(0.0);
+            }
+            if let Some(v) = p("flex-basis").and_then(parse_px) {
+                style.flex_basis = Dimension::Length(v);
             }
             // min/max 尺寸约束。
             if let Some(v) = p("min-width").and_then(parse_px) {
@@ -1018,15 +1272,28 @@ impl DisplayList {
                 }
             }
             // 显式宽高；根节点即使未声明也填满窗口。
-            let exp_w = p("width").and_then(parse_px);
-            let exp_h = p("height").and_then(parse_px);
-            let w = exp_w.or(if is_root { Some(avail_w) } else { None });
-            let h = exp_h.or(if is_root { Some(avail_h) } else { None });
-            if let Some(v) = w {
-                style.size.width = length(v);
+            // 百分比宽度（RN 井字棋格子 width:"33.3%"）用 Taffy Dimension::Percent，
+            // 值为 0..1；parse_px 不认 "%"，需单独解析。
+            let parse_dim = |raw: Option<&str>| -> Option<Dimension> {
+                let r = raw?;
+                let t = r.trim();
+                if let Some(pct) = t.strip_suffix('%') {
+                    pct.trim().parse::<f32>().ok().map(|v| Dimension::Percent(v / 100.0))
+                } else {
+                    parse_px(t).map(Dimension::Length)
+                }
+            };
+            let dim_w = parse_dim(p("width"));
+            let dim_h = parse_dim(p("height"));
+            if let Some(d) = dim_w {
+                style.size.width = d;
+            } else if is_root {
+                style.size.width = length(avail_w);
             }
-            if let Some(v) = h {
-                style.size.height = length(v);
+            if let Some(d) = dim_h {
+                style.size.height = d;
+            } else if is_root {
+                style.size.height = length(avail_h);
             }
 
             // 摊平 Fragment：透明包装不引入布局节点，其 children 直接挂到当前父节点。
@@ -1113,6 +1380,7 @@ impl DisplayList {
                 ctx: &BuildCtx,
                 inh: u64,
                 parent_clip: ClipRect,
+                cb: ClipRect,
                 ox: f32,
                 oy: f32,
                 sigs: &mut std::collections::HashMap<taffy::NodeId, (u64, bool)>,
@@ -1127,17 +1395,27 @@ impl DisplayList {
                 // parse_style 的字符串解析——默认语义（Visible/0.0）与之一致。
                 let needs_style = node.props.contains_key("overflow")
                     || node.props.contains_key("scroll-left")
-                    || node.props.contains_key("scroll-top");
-                let (st_cl, st_sl) = if needs_style {
+                    || node.props.contains_key("scroll-top")
+                    || node.props.contains_key("position");
+                let (st, st_cl, st_sl) = if needs_style {
                     let st = crate::style::parse_style(node);
-                    (st.overflow, (st.scroll_left, st.scroll_top))
+                    let cl = st.overflow;
+                    let sl = (st.scroll_left, st.scroll_top);
+                    (st, cl, sl)
                 } else {
-                    (crate::style::Overflow::Visible, (0.0, 0.0))
+                    (
+                        crate::style::Style::default(),
+                        crate::style::Overflow::Visible,
+                        (0.0, 0.0),
+                    )
                 };
-                let x = ox + lay.location.x;
-                let y = oy + lay.location.y;
+                let x0 = ox + lay.location.x;
+                let y0 = oy + lay.location.y;
                 let w = lay.size.width;
                 let h = lay.size.height;
+                // 与 emit 同口径应用 sticky 吸附，否则签名不含 sticky 偏移、
+                // 命中旧槽会画在未吸附位置（滚动时表头不跟随）。
+                let (x, y) = sticky_adjust_cb(&st, parent_clip, cb, x0, y0, w, h);
                 let my_clip =
                     if node.typ == NodeType::Div && st_cl != crate::style::Overflow::Visible {
                         clip_intersect(parent_clip, Some((x, y, w, h)))
@@ -1162,12 +1440,27 @@ impl DisplayList {
                 flat_children(node, &mut kids);
                 let child_ox = x - st_sl.0;
                 let child_oy = y - st_sl.1;
+                // 本节点作为直接父的内容盒：overflow 容器取滚动内容底（随
+                // scrollTop 移动），其余节点用自身矩形。签名与 emit 同口径。
+                let child_cb: ClipRect = if node.typ == NodeType::Div
+                    && st_cl != crate::style::Overflow::Visible
+                {
+                    let mut content_bottom = 0.0f32;
+                    for (i, _) in kids.iter().enumerate() {
+                        let ct = ctx.taffy.child_at_index(tnode, i).expect("taffy child");
+                        let lay = ctx.taffy.layout(ct).expect("taffy layout");
+                        content_bottom = content_bottom.max(lay.location.y + lay.size.height);
+                    }
+                    Some((x, y, w, (content_bottom - st_sl.1).max(0.0)))
+                } else {
+                    Some((x, y, w, h))
+                };
                 // 孩子签名先算（组合需要），返回值聚合成孩子列表哈希。
                 let mut kid_h = std::collections::hash_map::DefaultHasher::new();
                 for (i, c) in kids.iter().enumerate() {
                     let ct = ctx.taffy.child_at_index(tnode, i).expect("taffy child");
                     let (cs, cv) =
-                        render_sig(c, ct, ctx, inh_child, my_clip, child_ox, child_oy, sigs);
+                        render_sig(c, ct, ctx, inh_child, my_clip, child_cb, child_ox, child_oy, sigs);
                     cs.hash(&mut kid_h);
                     has_video |= cv;
                 }
@@ -1202,7 +1495,8 @@ impl DisplayList {
                 sigs.insert(tnode, (sig, has_video));
                 (sig, has_video)
             }
-            let (sig, has_video) = render_sig(root, *root_node, &ctx, 0, None, 0.0, 0.0, &mut sigs);
+            let (sig, has_video) =
+                render_sig(root, *root_node, &ctx, 0, None, None, 0.0, 0.0, &mut sigs);
             debug_assert!(sigs.contains_key(root_node) && sigs.len() >= 1);
             let _ = (sig, has_video);
             sigs
@@ -1337,6 +1631,7 @@ impl DisplayList {
             avail_h: f32,
             skip_overlays: bool,
             parent_clip: ClipRect,
+            cb: ClipRect,
             inherited_gradient: Option<crate::text_effects::LinearGradient>,
             inherited_selection: Option<SelectionDraw>,
             inherited_family: Option<String>,
@@ -1385,7 +1680,7 @@ impl DisplayList {
             let my_tinh = TextInherit::derive(&node.props, size, tinh);
             let lay = ctx.taffy.layout(tnode).expect("taffy layout");
             // 浮层根用第二遍算出的目标坐标；其余节点沿用 Taffy 相对坐标累加。
-            let (x, y) = overrides
+            let (rx, ry) = overrides
                 .get(&ov_key(node))
                 .copied()
                 .unwrap_or((ox + lay.location.x, oy + lay.location.y));
@@ -1395,6 +1690,9 @@ impl DisplayList {
                 w = avail_w;
                 h = avail_h; // 遮罩覆盖整个画布
             }
+            // sticky：先按 inset 吸附到 overflow 视口，再被父包含块夹住。
+            let st = crate::style::parse_style(node);
+            let (x, y) = sticky_adjust_cb(&st, parent_clip, cb, rx, ry, w, h);
 
             // 回流实测尺寸：按稳定 node.id 上报最终布局宽高。虚拟列表等组件
             // 按 item 根节点 ID 订阅，据此修正 offsets 与锚定（对齐 virtua）。
@@ -1403,7 +1701,6 @@ impl DisplayList {
             }
 
             // overflow 容器：本节点矩形成为子树的新裁剪边界；子树坐标减 scroll 偏移。
-            let st = crate::style::parse_style(node);
             let my_clip = child_clip_of(node, parent_clip, x, y, w, h);
             let child_ox = x - st.scroll_left;
             let child_oy = y - st.scroll_top;
@@ -1434,9 +1731,20 @@ impl DisplayList {
                 let lines = crate::wrap::wrap_text(&folded, size, w, my_tinh.nowrap);
                 let text = lines.join("\n");
                 let multiline = lines.len() > 1;
-                // text-align：单行沿用 x 平移（近似测宽，兼容既有口径）；多行由
-                // glyphon 逐行 set_align（真实字形宽度，对齐浏览器）。
-                let tw = crate::wrap::text_width(&folded, size);
+                // 测宽：取最长行的 Σadvance + (行内字符数-1)×letter-spacing，
+                // 与 measure_text 同口径（CSS/cosmic：最后一字后不加间距）。
+                let tw = lines
+                    .iter()
+                    .map(|l| {
+                        let mut lw = crate::wrap::text_width(l, size);
+                        let n = l.chars().count() as f32;
+                        if n > 1.0 {
+                            lw += (n - 1.0) * my_tinh.letter_spacing;
+                        }
+                        lw
+                    })
+                    .fold(0.0f32, f32::max);
+                // text-align：单行沿用 x 平移；多行由 glyphon 逐行 set_align（真实字形宽度）。
                 let dx = if multiline {
                     0.0
                 } else {
@@ -1478,7 +1786,21 @@ impl DisplayList {
                         line_height: my_tinh.line_h,
                         align: my_tinh.align,
                         multiline,
+                        strikethrough: my_tinh.strikethrough,
+                        letter_spacing: my_tinh.letter_spacing,
                     });
+                    // text-decoration:line-through：叠加一条删除线矩形，复用 quad 绘制。
+                    if my_tinh.strikethrough && tw > 0.0 {
+                        dl.shapes.push(strikethrough_shape(
+                            x + dx,
+                            y + size, // 行盒顶部 + 字号 ≈ 基线（与 glyphon Metrics 口径近似）
+                            tw,
+                            size,
+                            color,
+                            st.opacity,
+                            my_clip,
+                        ));
+                    }
                 }
                 return y + block_h;
             }
@@ -1509,7 +1831,15 @@ impl DisplayList {
                 } else {
                     bg_raw.and_then(crate::text_effects::parse_linear_gradient)
                 };
-                let radius = p("border-radius").and_then(parse_px).unwrap_or(0.0);
+                // border-radius：数值/px 为绝对值；"50%" 按盒子短边换算（CSS 圆形头像，
+                // 与 Skia resolveRadius 同口径）。parse_px 不认 %，需单独解析。
+                let radius = p("border-radius")
+                    .and_then(|v| {
+                        crate::style::parse_percent(v)
+                            .map(|pct| w.min(h).max(0.0) * pct / 100.0)
+                            .or_else(|| parse_px(v))
+                    })
+                    .unwrap_or(0.0);
                 let border = p("border").map(|c| {
                     let bw = p("border-width").and_then(parse_px).unwrap_or(1.0);
                     // 与背景色同理：border 可能是半透明高光 token（#ffffff14 = 8% 白），
@@ -1518,6 +1848,31 @@ impl DisplayList {
                     let rgba = crate::style::parse_color_rgba(c).unwrap_or((255, 255, 255, 255));
                     (rgba, bw)
                 });
+                // 单边边框（RN borderBottomWidth:0.5 + borderColor）：
+                // border-color / border 为四边默认色，border-width 为默认宽，单边属性覆盖。
+                // 与 Skia 同口径；有单边声明时统一 border 让位（互斥）。
+                let def_color = p("border-color")
+                    .and_then(crate::style::parse_color_rgba)
+                    .or_else(|| border.map(|b| b.0))
+                    .unwrap_or((0, 0, 0, 255));
+                let def_width = p("border-width").and_then(parse_px).unwrap_or(0.0);
+                let mut edges: [((u8, u8, u8, u8), f32); 4] =
+                    [(def_color, def_width), (def_color, def_width), (def_color, def_width), (def_color, def_width)];
+                let mut has_edge = false;
+                for (i, k) in ["border-top-width", "border-right-width", "border-bottom-width", "border-left-width"].iter().enumerate() {
+                    if let Some(v) = p(k).and_then(parse_px) {
+                        edges[i].1 = v;
+                        has_edge = true;
+                    }
+                }
+                for (i, k) in ["border-top-color", "border-right-color", "border-bottom-color", "border-left-color"].iter().enumerate() {
+                    if let Some(c) = p(k).and_then(crate::style::parse_color_rgba) {
+                        edges[i].0 = c;
+                        has_edge = true;
+                    }
+                }
+                let edges = if has_edge { Some(edges) } else { None };
+                let border = if has_edge { None } else { border };
                 if !clip_rejects(my_clip, x, y, w, h) {
                     // img 原语：<img src> 走原生解码（data URI / 本地路径），与 Go 端
                     // runtime/imgutil 的 src 语义一致。解码按 src 缓存（image.rs）。
@@ -1527,6 +1882,20 @@ impl DisplayList {
                         })
                     } else {
                         None
+                    };
+                    // CSS 背景图：background-image 的 src 解码按 src 缓存（image.rs），
+                    // 与 <img> 共用解码器；size/position/repeat 已在 st.bg_image 解析。
+                    let bg_image = if st.bg_image.src.is_empty() {
+                        None
+                    } else {
+                        crate::image::load(&st.bg_image.src).map(|pix| {
+                            (
+                                std::sync::Arc::new(pix),
+                                st.bg_image.size,
+                                st.bg_image.pos,
+                                st.bg_image.repeat,
+                            )
+                        })
                     };
                     // canvas 原语：解析 Props["canvas-ops"]（runtime/canvas 协议）。
                     let canvas = if node.kind.eq_ignore_ascii_case("canvas") {
@@ -1557,9 +1926,11 @@ impl DisplayList {
                         bg_gradient,
                         radius,
                         border,
+                        edges,
                         shadow: st.shadow.clone(),
                         clip: my_clip,
                         img,
+                        bg_image,
                         canvas,
                         alpha: st.opacity * bg_alpha,
                         video: video_frame,
@@ -1568,6 +1939,12 @@ impl DisplayList {
                         } else {
                             String::new()
                         },
+                        rotate: st.transform.rotate,
+                        translate_x: st.transform.translate_x,
+                        translate_y: st.transform.translate_y,
+                        scale: st.transform.scale,
+                        scale_x: st.transform.scale_x,
+                        scale_y: st.transform.scale_y,
                     });
                 }
                 // pointer-events:none：节点自身不作为鼠标目标（仍绘制，后代照常
@@ -1608,12 +1985,27 @@ impl DisplayList {
                 v.sort_by_key(|&(_, c)| crate::style::parse_style(c).z_index);
                 v
             };
+            // 本节点作为直接父的内容盒：overflow 容器取滚动内容底（随 scrollTop
+            // 移动），其余节点用自身矩形。与 render_sig 的 child_cb 同口径。
+            let child_cb: ClipRect = if node.typ == NodeType::Div
+                && st.overflow != crate::style::Overflow::Visible
+            {
+                let mut content_bottom = 0.0f32;
+                for (i, _) in kids.iter().enumerate() {
+                    let ct = ctx.taffy.child_at_index(tnode, i).expect("taffy child");
+                    let lay = ctx.taffy.layout(ct).expect("taffy layout");
+                    content_bottom = content_bottom.max(lay.location.y + lay.size.height);
+                }
+                Some((x, y, w, (content_bottom - st.scroll_top).max(0.0)))
+            } else {
+                Some((x, y, w, h))
+            };
             for &(orig_i, c) in ordered.iter() {
                 let child_tnode = ctx
                     .taffy
                     .child_at_index(tnode, orig_i)
                     .expect("taffy child");
-                let cb = emit(
+                let child_bottom = emit(
                     c,
                     child_tnode,
                     ctx,
@@ -1627,6 +2019,7 @@ impl DisplayList {
                     avail_h,
                     skip_overlays,
                     my_clip,
+                    child_cb,
                     my_gradient.clone(),
                     my_selection.clone(),
                     my_family.clone(),
@@ -1634,8 +2027,8 @@ impl DisplayList {
                     emit_sigs,
                     &mut *ecache,
                 );
-                if cb > subtree_bottom {
-                    subtree_bottom = cb;
+                if child_bottom > subtree_bottom {
+                    subtree_bottom = child_bottom;
                 }
             }
 
@@ -1702,6 +2095,7 @@ impl DisplayList {
             None,
             None,
             None,
+            None,
             TextInherit::default(),
             &emit_sig_map,
             &mut cache.emit,
@@ -1721,6 +2115,7 @@ impl DisplayList {
                 avail_w,
                 avail_h,
                 false,
+                None,
                 None,
                 None,
                 None,
@@ -1748,6 +2143,7 @@ impl DisplayList {
                     avail_w,
                     avail_h,
                     false,
+                    None,
                     None,
                     None,
                     None,
@@ -2056,6 +2452,8 @@ mod text_sig_tests {
             alpha: 1.0,
             align: 0,
             multiline: false,
+            strikethrough: false,
+            letter_spacing: 0.0,
         }
     }
 
@@ -2456,6 +2854,8 @@ mod selection_tests {
             alpha: 1.0,
             align: 0,
             multiline: false,
+            strikethrough: false,
+            letter_spacing: 0.0,
         };
         let mut a = base.clone();
         let mut b = base;
@@ -2526,6 +2926,8 @@ mod selection_tests {
             alpha: 1.0,
             align: 0,
             multiline: false,
+            strikethrough: false,
+            letter_spacing: 0.0,
         };
         let mut mono = base.clone();
         mono.family = Some("DejaVu Sans Mono".into());
@@ -2534,5 +2936,299 @@ mod selection_tests {
             text_sig(&mono),
             "字体族变化应触发重新 shape"
         );
+    }
+}
+
+#[cfg(test)]
+mod sticky_tests {
+    use super::*;
+    use crate::binprotocol::NodeType;
+    use crate::style::{Overflow, Position, Style};
+
+    fn sticky_style(top: f32) -> Style {
+        let mut st = Style::default();
+        st.position = Position::Sticky;
+        st.inset = [top, f32::NAN, f32::NAN, f32::NAN];
+        st
+    }
+
+    #[test]
+    fn sticky_top_clamps_to_viewport() {
+        // 视口 (0,0,100,60)，sticky top=10，自然 y=-20 → 吸附到 10。
+        let st = sticky_style(10.0);
+        let (x, y) = sticky_adjust(&st, Some((0.0, 0.0, 100.0, 60.0)), 5.0, -20.0, 50.0, 20.0);
+        assert!((x - 5.0).abs() < 0.01, "水平未声明 inset 不应改动 x");
+        assert!((y - 10.0).abs() < 0.01, "应吸附到视口顶 + 10, y={}", y);
+    }
+
+    #[test]
+    fn sticky_no_scroll_keeps_natural() {
+        // 自然 y=40 在吸附线 10 之下 → 保持原位（未滚到阈值）。
+        let st = sticky_style(10.0);
+        let (_, y) = sticky_adjust(&st, Some((0.0, 0.0, 100.0, 60.0)), 0.0, 40.0, 50.0, 20.0);
+        assert!((y - 40.0).abs() < 0.01, "未到阈值应保持自然位置, y={}", y);
+    }
+
+    #[test]
+    fn sticky_without_overflow_viewport_is_noop() {
+        // 无 overflow 祖先（parent_clip=None）→ 退化为 relative，不吸附。
+        let st = sticky_style(10.0);
+        let (x, y) = sticky_adjust(&st, None, 7.0, -99.0, 50.0, 20.0);
+        assert!((x - 7.0).abs() < 0.01 && (y + 99.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn sticky_bottom_clamps() {
+        // bottom=5，视口高 60，自身高 20 → 吸附到 60-5-20=35。
+        let mut st = Style::default();
+        st.position = Position::Sticky;
+        st.inset = [f32::NAN, f32::NAN, 5.0, f32::NAN];
+        let (_, y) = sticky_adjust(&st, Some((0.0, 0.0, 100.0, 60.0)), 0.0, 100.0, 50.0, 20.0);
+        assert!((y - 35.0).abs() < 0.01, "应吸附到视口底 - 5 - 20, y={}", y);
+    }
+
+    #[test]
+    fn parse_position_sticky() {
+        let node = crate::scene::SceneNode {
+            typ: NodeType::Div,
+            kind: "div".into(),
+            id: String::new(),
+            nid: 1,
+            text: String::new(),
+            props: [("position".to_string(), " sticky ".to_string())]
+                .into_iter()
+                .collect(),
+            events: vec![],
+            children: vec![],
+        };
+        assert_eq!(crate::style::parse_style(&node).position, Position::Sticky);
+    }
+
+    /// 端到端：overflow 容器 scroll-top=60，含 4 个高 40 子块；第 2 个 sticky
+    /// top=10、bg=#ff0000。滚动后其绘制形状 y 应≈10（视口顶 + top）。
+    fn sticky_scene(scroll_top: f32) -> crate::scene::SceneNode {
+        let mut kids = Vec::new();
+        for i in 0..4 {
+            let mut props: std::collections::HashMap<String, String> = [
+                ("height".to_string(), "40".to_string()),
+                ("bg".to_string(), "#00ff00".to_string()),
+            ]
+            .into_iter()
+            .collect();
+            if i == 1 {
+                props.insert("position".into(), "sticky".into());
+                props.insert("top".into(), "10".into());
+                props.insert("bg".into(), "#ff0000".into());
+            }
+            kids.push(crate::scene::SceneNode {
+                typ: NodeType::Div,
+                kind: "div".into(),
+                id: format!("item{}", i),
+                nid: 2000 + i as u64,
+                text: String::new(),
+                props,
+                events: vec![],
+                children: vec![],
+            });
+        }
+        let mut props: std::collections::HashMap<String, String> = [
+            ("width".to_string(), "100".to_string()),
+            ("height".to_string(), "60".to_string()),
+            ("overflow".to_string(), "scroll".to_string()),
+            ("scroll-top".to_string(), format!("{}", scroll_top)),
+        ]
+        .into_iter()
+        .collect();
+        crate::scene::SceneNode {
+            typ: NodeType::Div,
+            kind: "div".into(),
+            id: "vp".into(),
+            text: String::new(),
+            nid: 1999,
+            props,
+            events: vec![],
+            children: kids,
+        }
+    }
+
+    fn sticky_shape_y(scroll_top: f32) -> f32 {
+        let dl = DisplayList::from_scene(
+            &sticky_scene(scroll_top),
+            800.0,
+            600.0,
+            &mut crate::layout::LayoutCache::new(),
+        );
+        // 找 bg = #ff0000 (255,0,0) 的 shape
+        let shapes: Vec<&ShapeDraw> = dl
+            .shapes
+            .iter()
+            .filter(|s| s.bg_present && s.bg == (255, 0, 0))
+            .collect();
+        assert_eq!(shapes.len(), 1, "应只有一个红色 sticky shape");
+        shapes[0].y
+    }
+
+    #[test]
+    fn from_scene_sticky_sticks_when_scrolled() {
+        // scrollTop=60：第 2 块自然 y=40-60=-20 → 吸附到视口顶 + top = 10。
+        let y = sticky_shape_y(60.0);
+        assert!((y - 10.0).abs() < 1.0, "滚动后 sticky 应吸附到 y≈10, got {}", y);
+    }
+
+    #[test]
+    fn from_scene_sticky_natural_when_not_scrolled() {
+        // scrollTop=0：自然 y=40，吸附线 10 → 保持 40。
+        let y = sticky_shape_y(0.0);
+        assert!((y - 40.0).abs() < 1.0, "未滚动 sticky 应保持 y≈40, got {}", y);
+    }
+
+    #[test]
+    fn sticky_parent_block_clamps_sticky_offset() {
+        // 视口顶吸附线=10；父块滚动后顶 -15、高 40，自身高 20 → 顶最多 5。
+        let st = sticky_style(10.0);
+        let (_, y) = sticky_adjust_cb(
+            &st,
+            Some((0.0, 0.0, 100.0, 60.0)),
+            Some((0.0, -15.0, 100.0, 40.0)),
+            5.0,
+            10.0,
+            50.0,
+            20.0,
+        );
+        assert!((y - 5.0).abs() < 0.01, "吸附到 10 会超出父块底，应被夹到 5, got {}", y);
+    }
+
+    /// 端到端：滚动容器 vp(高 60) 内 wrapper(高 40)，sticky 在 wrapper 内
+    /// 自然 y=20、高 20、top=10。scrollTop=40 时 wrapper 滚出视口，sticky
+    /// 必须随父块离开（y≈-20），而不是钉在视口顶 y=10。
+    fn sticky_parent_scene(scroll_top: f32) -> crate::scene::SceneNode {
+        fn div(
+            id: &str,
+            nid: u64,
+            props: Vec<(&str, String)>,
+            children: Vec<crate::scene::SceneNode>,
+        ) -> crate::scene::SceneNode {
+            crate::scene::SceneNode {
+                typ: NodeType::Div,
+                kind: "div".into(),
+                id: id.into(),
+                nid,
+                text: String::new(),
+                props: props.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
+                events: vec![],
+                children,
+            }
+        }
+        let sticky = div(
+            "sticky",
+            3002,
+            vec![
+                ("width", "100".into()),
+                ("height", "20".into()),
+                ("position", "sticky".into()),
+                ("top", "10".into()),
+                ("bg", "#ff0000".into()),
+            ],
+            vec![],
+        );
+        let wrapper = div(
+            "wrapper",
+            3001,
+            vec![("width", "100".into()), ("height", "40".into())],
+            vec![
+                div("lead", 3003, vec![("width", "100".into()), ("height", "20".into())], vec![]),
+                sticky,
+            ],
+        );
+        let filler = div(
+            "filler",
+            3004,
+            vec![("width", "100".into()), ("height", "160".into())],
+            vec![],
+        );
+        div(
+            "vp",
+            3000,
+            vec![
+                ("width", "100".into()),
+                ("height", "60".into()),
+                ("overflow", "scroll".into()),
+                ("scroll-top", format!("{}", scroll_top)),
+            ],
+            vec![wrapper, filler],
+        )
+    }
+
+    #[test]
+    fn from_scene_sticky_constrained_by_parent_block() {
+        let dl = DisplayList::from_scene(
+            &sticky_parent_scene(40.0),
+            800.0,
+            600.0,
+            &mut crate::layout::LayoutCache::new(),
+        );
+        let shapes: Vec<&ShapeDraw> = dl
+            .shapes
+            .iter()
+            .filter(|s| s.bg_present && s.bg == (255, 0, 0))
+            .collect();
+        assert_eq!(shapes.len(), 1, "应只有一个红色 sticky shape");
+        assert!(
+            (shapes[0].y - (-20.0)).abs() < 1.0,
+            "sticky 应随父块离开视口 y≈-20, got {}",
+            shapes[0].y
+        );
+    }
+}
+
+#[cfg(test)]
+mod background_tests {
+    use super::*;
+    use crate::binprotocol::NodeType;
+
+    const RED_PNG: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEUlEQVR4nGP4z8DwH4QZYAwAR8oH+WdZbrcAAAAASUVORK5CYII=";
+
+    fn bg_scene() -> crate::scene::SceneNode {
+        crate::scene::SceneNode {
+            typ: NodeType::Div,
+            kind: "div".into(),
+            id: "bg".into(),
+            nid: 4001,
+            text: String::new(),
+            props: [
+                ("width".to_string(), "200".to_string()),
+                ("height".to_string(), "100".to_string()),
+                ("background-image".to_string(), format!("url({})", RED_PNG)),
+                ("background-size".to_string(), "cover".to_string()),
+                ("background-position".to_string(), "center".to_string()),
+                ("background-repeat".to_string(), "no-repeat".to_string()),
+            ].into_iter().collect(),
+            events: vec![],
+            children: vec![],
+        }
+    }
+
+    #[test]
+    fn from_scene_decodes_background_image() {
+        let dl = DisplayList::from_scene(
+            &bg_scene(), 800.0, 600.0, &mut crate::layout::LayoutCache::new(),
+        );
+        assert_eq!(dl.shapes.len(), 1, "应生成一个 shape");
+        let bg = &dl.shapes[0].bg_image;
+        assert!(bg.is_some(), "应解码出背景图");
+        let (_, sz, pos, rep) = bg.as_ref().unwrap();
+        assert_eq!(*sz, crate::background::BgSize { kind: crate::background::BgSizeKind::Cover, w: 0.0, h: 0.0 });
+        assert_eq!(pos.x.v, 0.5, "center → 50%");
+        assert_eq!(*rep, crate::background::BgRepeat::None);
+    }
+
+    #[test]
+    fn from_scene_bad_src_has_no_background() {
+        let mut scene = bg_scene();
+        scene.props.insert("background-image".into(), "data:image/png;base64,bm90LWFuLWltYWdl".into());
+        let dl = DisplayList::from_scene(
+            &scene, 800.0, 600.0, &mut crate::layout::LayoutCache::new(),
+        );
+        assert!(dl.shapes[0].bg_image.is_none(), "坏 src 不应有背景图");
     }
 }

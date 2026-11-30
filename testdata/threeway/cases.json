@@ -982,6 +982,867 @@
       ]
     },
     {
+      "name": "flex-shorthand-rnw-calculator",
+      "_comment": "React Native Yoga 标准写法 flex:1（RNW 官方 Calculator 用）。CSS/RN 语义 flex:1 == grow:1 shrink:1 basis:0；4 个按钮在 400px 行里应各 100px。修复前 Skia/Yoga 与 Rust/Taffy 只认 flex-grow 展开属性，忽略简写 → 按钮宽度 0 挤成一团（截图实证）。Web 端浏览器原生支持 flex:1。",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "400",
+          "height": "120",
+          "flex-direction": "row"
+        },
+        "children": [
+          {
+            "kind": "div",
+            "props": {
+              "bg": "#ef1000",
+              "height": "120",
+              "flex": "1"
+            },
+            "name": "btn0"
+          },
+          {
+            "kind": "div",
+            "props": {
+              "bg": "#ef1001",
+              "height": "120",
+              "flex": "1"
+            },
+            "name": "btn1"
+          },
+          {
+            "kind": "div",
+            "props": {
+              "bg": "#ef1002",
+              "height": "120",
+              "flex": "1"
+            },
+            "name": "btn2"
+          },
+          {
+            "kind": "div",
+            "props": {
+              "bg": "#ef1003",
+              "height": "120",
+              "flex": "1"
+            },
+            "name": "btn3"
+          }
+        ]
+      },
+      "expect": [
+        {
+          "kind": "rect",
+          "bg": "#ef1000",
+          "x": 0,
+          "y": 0,
+          "w": 100,
+          "h": 120,
+          "tol": 1.5
+        },
+        {
+          "kind": "rect",
+          "bg": "#ef1001",
+          "x": 100,
+          "y": 0,
+          "w": 100,
+          "h": 120,
+          "tol": 1.5
+        },
+        {
+          "kind": "rect",
+          "bg": "#ef1002",
+          "x": 200,
+          "y": 0,
+          "w": 100,
+          "h": 120,
+          "tol": 1.5
+        },
+        {
+          "kind": "rect",
+          "bg": "#ef1003",
+          "x": 300,
+          "y": 0,
+          "w": 100,
+          "h": 120,
+          "tol": 1.5
+        },
+        {
+          "kind": "style",
+          "name": "btn0",
+          "prop": "flex",
+          "value": "1"
+        }
+      ]
+    },
+    {
+      "name": "percent-size-tictactoe",
+      "_comment": "React Native 井字棋格子用 width/height:\"33.3%\" + flex-wrap，300px 棋盘每行 3 格各 100px。修复前 Skia propNum/Rust parse_px 不认 % 后缀 → 宽度退化成 0，格子挤成一团。Web 浏览器原生支持百分比。",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "300",
+          "height": "300",
+          "flex-direction": "row",
+          "flex-wrap": "wrap"
+        },
+        "children": [
+          {
+            "name": "cell0",
+            "kind": "div",
+            "props": {
+              "bg": "#e20000",
+              "width": "33.3%",
+              "height": "33.3%"
+            }
+          },
+          {
+            "name": "cell1",
+            "kind": "div",
+            "props": {
+              "bg": "#e20001",
+              "width": "33.3%",
+              "height": "33.3%"
+            }
+          },
+          {
+            "name": "cell2",
+            "kind": "div",
+            "props": {
+              "bg": "#e20002",
+              "width": "33.3%",
+              "height": "33.3%"
+            }
+          },
+          {
+            "name": "cell3",
+            "kind": "div",
+            "props": {
+              "bg": "#e20003",
+              "width": "33.3%",
+              "height": "33.3%"
+            }
+          },
+          {
+            "name": "cell4",
+            "kind": "div",
+            "props": {
+              "bg": "#e20004",
+              "width": "33.3%",
+              "height": "33.3%"
+            }
+          },
+          {
+            "name": "cell5",
+            "kind": "div",
+            "props": {
+              "bg": "#e20005",
+              "width": "33.3%",
+              "height": "33.3%"
+            }
+          },
+          {
+            "name": "cell6",
+            "kind": "div",
+            "props": {
+              "bg": "#e20006",
+              "width": "33.3%",
+              "height": "33.3%"
+            }
+          },
+          {
+            "name": "cell7",
+            "kind": "div",
+            "props": {
+              "bg": "#e20007",
+              "width": "33.3%",
+              "height": "33.3%"
+            }
+          },
+          {
+            "name": "cell8",
+            "kind": "div",
+            "props": {
+              "bg": "#e20008",
+              "width": "33.3%",
+              "height": "33.3%"
+            }
+          }
+        ]
+      },
+      "expect": [
+        {
+          "kind": "rect",
+          "bg": "#e20000",
+          "x": 0,
+          "y": 0,
+          "w": 100,
+          "h": 100,
+          "tol": 1.5
+        },
+        {
+          "kind": "rect",
+          "bg": "#e20001",
+          "x": 100,
+          "y": 0,
+          "w": 100,
+          "h": 100,
+          "tol": 1.5
+        },
+        {
+          "kind": "rect",
+          "bg": "#e20002",
+          "x": 200,
+          "y": 0,
+          "w": 100,
+          "h": 100,
+          "tol": 1.5
+        },
+        {
+          "kind": "rect",
+          "bg": "#e20003",
+          "x": 0,
+          "y": 100,
+          "w": 100,
+          "h": 100,
+          "tol": 1.5
+        },
+        {
+          "kind": "rect",
+          "bg": "#e20004",
+          "x": 100,
+          "y": 100,
+          "w": 100,
+          "h": 100,
+          "tol": 1.5
+        },
+        {
+          "kind": "rect",
+          "bg": "#e20005",
+          "x": 200,
+          "y": 100,
+          "w": 100,
+          "h": 100,
+          "tol": 1.5
+        },
+        {
+          "kind": "rect",
+          "bg": "#e20006",
+          "x": 0,
+          "y": 200,
+          "w": 100,
+          "h": 100,
+          "tol": 1.5
+        },
+        {
+          "kind": "rect",
+          "bg": "#e20007",
+          "x": 100,
+          "y": 200,
+          "w": 100,
+          "h": 100,
+          "tol": 1.5
+        },
+        {
+          "kind": "rect",
+          "bg": "#e20008",
+          "x": 200,
+          "y": 200,
+          "w": 100,
+          "h": 100,
+          "tol": 1.5
+        },
+        {
+          "kind": "style",
+          "name": "cell0",
+          "prop": "width",
+          "value": "33.3%"
+        }
+      ]
+    },
+    {
+      "name": "text-decoration-line-through",
+      "_comment": "RN Todo 完成项 textDecorationLine:\"line-through\"（Web 标准 text-decoration）。CSS 继承属性；Web 浏览器原生渲染，Skia/Rust 需自画横线（见各自单元测试）。",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "200",
+          "height": "40"
+        },
+        "children": [
+          {
+            "name": "task",
+            "kind": "div",
+            "props": {
+              "text-decoration": "line-through"
+            },
+            "children": [
+              {
+                "kind": "text",
+                "text": "done task",
+                "props": {}
+              }
+            ]
+          }
+        ]
+      },
+      "expect": [
+        {
+          "kind": "style",
+          "name": "task",
+          "prop": "text-decoration",
+          "value": "line-through"
+        }
+      ]
+    },
+    {
+      "name": "border-radius-percent-avatar",
+      "_comment": "圆形头像 border-radius:50%（CSS/RN 常用）。Web 浏览器原生；Skia/Rust 的 propNum/parse_px 不认 %，已在各自单元测试验证按盒子短边换算圆角。",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "200",
+          "height": "40"
+        },
+        "children": [
+          {
+            "name": "avatar",
+            "kind": "div",
+            "props": {
+              "width": "100",
+              "height": "100",
+              "bg": "#ff0000",
+              "border-radius": "50%"
+            },
+            "children": []
+          }
+        ]
+      },
+      "expect": [
+        {
+          "kind": "style",
+          "name": "avatar",
+          "prop": "border-radius",
+          "value": "50%"
+        }
+      ]
+    },
+    {
+      "name": "edge-border-list-divider",
+      "_comment": "RN 列表分隔线 borderBottomWidth:0.5 + borderColor。Web 浏览器原生；Skia/Rust 的 parseNum 只认统一 border，新增单边解析（各自单元测试验证绘制）。",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "200",
+          "height": "40"
+        },
+        "children": [
+          {
+            "name": "row",
+            "kind": "div",
+            "props": {
+              "width": "200",
+              "height": "40",
+              "border-bottom-width": "0.5",
+              "border-color": "#cccccc"
+            },
+            "children": []
+          }
+        ]
+      },
+      "expect": [
+        {
+          "kind": "style",
+          "name": "row",
+          "prop": "border-bottom-width",
+          "value": "0.5"
+        },
+        {
+          "kind": "style",
+          "name": "row",
+          "prop": "border-color",
+          "value": "#cccccc"
+        }
+      ]
+    },
+    {
+      "name": "rn-split-shadow",
+      "_comment": "RN 拆分阴影 shadowColor/shadowOffset/shadowOpacity/shadowRadius（Shop-React-Native 卡片写法）。GX 静态 prop 只传字符串，offset 扁平化为 shadow-offset-x/y；三端合成到 box-shadow（Skia/Rust 单测 + Web rnShadowCSS 单测验证绘制）。",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "200",
+          "height": "40"
+        },
+        "children": [
+          {
+            "name": "card",
+            "kind": "div",
+            "props": {
+              "width": "200",
+              "height": "40",
+              "bg": "#ffffff",
+              "shadow-color": "gray",
+              "shadow-offset-x": "1.5",
+              "shadow-offset-y": "1",
+              "shadow-opacity": "0.5",
+              "shadow-radius": "2"
+            },
+            "children": []
+          }
+        ]
+      },
+      "expect": [
+        {
+          "kind": "style",
+          "name": "card",
+          "prop": "shadow-color",
+          "value": "gray"
+        },
+        {
+          "kind": "style",
+          "name": "card",
+          "prop": "shadow-opacity",
+          "value": "0.5"
+        }
+      ]
+    },
+    {
+      "name": "padding-edge-sides",
+      "_comment": "逐边 padding（Shop-React-Native FoodInfo.js paddingHorizontal 拆成 padding-left/right 的等价写法）。三端 Layout 必须消费 padding-left/top/right/bottom，否则子节点贴到左上角。",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "200",
+          "height": "100"
+        },
+        "children": [
+          {
+            "kind": "div",
+            "props": {
+              "width": "200",
+              "height": "100",
+              "padding-top": "10",
+              "padding-right": "30",
+              "padding-bottom": "15",
+              "padding-left": "20"
+            },
+            "children": [
+              {
+                "kind": "div",
+                "props": {
+                  "bg": "#22c55e",
+                  "width": "10",
+                  "height": "10"
+                }
+              },
+              {
+                "kind": "text",
+                "text": "PADTXT",
+                "props": {}
+              }
+            ],
+            "name": "padbox"
+          }
+        ]
+      },
+      "expect": [
+        {
+          "kind": "rect",
+          "bg": "#22c55e",
+          "x": 20,
+          "y": 10,
+          "w": 10,
+          "h": 10,
+          "tol": 1
+        },
+        {
+          "kind": "style",
+          "name": "padbox",
+          "prop": "padding-left",
+          "value": "20"
+        },
+        {
+          "kind": "style",
+          "name": "padbox",
+          "prop": "padding-top",
+          "value": "10"
+        },
+        {
+          "kind": "text-dx",
+          "text": "PADTXT",
+          "x": 20,
+          "tol": 1
+        }
+      ]
+    },
+    {
+      "name": "padding-rn-horizontal-vertical",
+      "_comment": "RN paddingHorizontal/paddingVertical 简写（FoodInfo.js headerSection 真实用法）。等价于左右/上下逐边，子节点 x/y 应偏移。",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "200",
+          "height": "100"
+        },
+        "children": [
+          {
+            "kind": "div",
+            "props": {
+              "width": "200",
+              "height": "100",
+              "padding-horizontal": "20",
+              "padding-vertical": "10"
+            },
+            "children": [
+              {
+                "kind": "div",
+                "props": {
+                  "bg": "#3b82f6",
+                  "width": "10",
+                  "height": "10"
+                }
+              },
+              {
+                "kind": "text",
+                "text": "RNTXT",
+                "props": {}
+              }
+            ],
+            "name": "padbox2"
+          }
+        ]
+      },
+      "expect": [
+        {
+          "kind": "rect",
+          "bg": "#3b82f6",
+          "x": 20,
+          "y": 10,
+          "w": 10,
+          "h": 10,
+          "tol": 1
+        },
+        {
+          "kind": "text-dx",
+          "text": "RNTXT",
+          "x": 20,
+          "tol": 1
+        }
+      ]
+    },
+    {
+      "name": "transform-rotate-180",
+      "_comment": "RN Animated.Image 排序箭头翻转（FoodsList.js/Search.js transform:[{rotate:'180deg'}], interpolate 0→180）。三端必须解析 transform:rotate 并记录到绘制指令；Web 原样透传给 CSS。",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "300",
+          "height": "200"
+        },
+        "children": [
+          {
+            "kind": "div",
+            "name": "arrow",
+            "props": {
+              "bg": "#ef4444",
+              "width": "16",
+              "height": "16",
+              "transform": "rotate(180deg)"
+            }
+          }
+        ]
+      },
+      "expect": [
+        {
+          "kind": "transform",
+          "bg": "#ef4444",
+          "rotate": 180,
+          "tol": 1
+        },
+        {
+          "kind": "style",
+          "name": "arrow",
+          "prop": "transform",
+          "value": "rotate(180deg)"
+        }
+      ]
+    },
+    {
+      "name": "transform-translate-scale-card",
+      "_comment": "RN 入场动画（cavos-labs/cavos-mobile app/Investments.js mainCard：transform:[{translateY:slideAnim 30→0},{scale:scaleAnim 0.95→1}]，卡片滑入+放大）。三端须解析 translateY/scale 并记录到绘制指令；Skia/Rust 绘制端须把仿射变换烘焙进几何；Web 原样透传 CSS。",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "300",
+          "height": "220"
+        },
+        "children": [
+          {
+            "kind": "div",
+            "name": "mainCard",
+            "props": {
+              "bg": "#1e293b",
+              "width": "200",
+              "height": "120",
+              "transform": "translateY(30px) scale(0.95)"
+            }
+          }
+        ]
+      },
+      "expect": [
+        {
+          "kind": "transform",
+          "bg": "#1e293b",
+          "ty": 30,
+          "scale": 0.95,
+          "tol": 1
+        },
+        {
+          "kind": "style",
+          "name": "mainCard",
+          "prop": "transform",
+          "value": "translateY(30px) scale(0.95)"
+        }
+      ]
+    },
+    {
+      "name": "transform-translate-x",
+      "_comment": "RN 侧滑入场（translateX 常见于抽屉/slide-in，如 styleobj.js keyframe translateX）。三端须解析 translateX 并记录到绘制指令；Web 原样透传 CSS。",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "300",
+          "height": "120"
+        },
+        "children": [
+          {
+            "kind": "div",
+            "name": "slide",
+            "props": {
+              "bg": "#2563eb",
+              "width": "80",
+              "height": "40",
+              "transform": "translateX(-40px)"
+            }
+          }
+        ]
+      },
+      "expect": [
+        {
+          "kind": "transform",
+          "bg": "#2563eb",
+          "tx": -40,
+          "tol": 1
+        },
+        {
+          "kind": "style",
+          "name": "slide",
+          "prop": "transform",
+          "value": "translateX(-40px)"
+        }
+      ]
+    },
+    {
+      "name": "margin-rn-horizontal-vertical",
+      "_comment": "RN marginHorizontal/marginVertical 简写（cavos-mobile Investments.js:437 scrollView marginHorizontal:10、Send.js:955 summaryDivider marginVertical:12，全 App 出现 14 次）。三端必须展开成逐边 margin 并参与布局，否则卡片贴边/分割线无间距。",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "200",
+          "height": "100"
+        },
+        "children": [
+          {
+            "kind": "div",
+            "name": "marginCard",
+            "props": {
+              "bg": "#a855f7",
+              "width": "10",
+              "height": "10",
+              "margin-horizontal": "20",
+              "margin-vertical": "10"
+            }
+          }
+        ]
+      },
+      "expect": [
+        {
+          "kind": "rect",
+          "bg": "#a855f7",
+          "x": 20,
+          "y": 10,
+          "w": 10,
+          "h": 10,
+          "tol": 1
+        },
+        {
+          "kind": "style",
+          "name": "marginCard",
+          "prop": "margin-horizontal",
+          "value": "20"
+        },
+        {
+          "kind": "style",
+          "name": "marginCard",
+          "prop": "margin-vertical",
+          "value": "10"
+        }
+      ]
+    },
+    {
+      "name": "letter-spacing-rn-tracking",
+      "_comment": "RN letterSpacing 字间距（cavos-mobile 全 App 27 处，如标题/金额 tracking）。三端须把 letter-spacing 计入文本 measure 宽度：flex row 中首段文本加字间距后变宽，后段文本被右推。此前 Skia/Rust 只在属性白名单、measure 与绘制均忽略，后段文本紧贴首段。",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "300",
+          "height": "60",
+          "flex-direction": "row",
+          "align-items": "flex-start"
+        },
+        "children": [
+          {
+            "kind": "text",
+            "text": "AB",
+            "props": {
+              "font-size": "20",
+              "letter-spacing": "20"
+            }
+          },
+          {
+            "kind": "text",
+            "text": "Z",
+            "props": {
+              "font-size": "20"
+            }
+          }
+        ]
+      },
+      "expect": [
+        {
+          "kind": "text-dx",
+          "text": "Z",
+          "x": 42,
+          "tol": 10
+        }
+      ]
+    },
+    {
+      "name": "transform-scale-xy-nonuniform",
+      "_comment": "RN 非等比缩放 transform:[{scaleX:2},{scaleY:0.5}]（常见于卡片压扁/拉伸动画、水平镜像 scaleX:-1）。修复前 Skia/Rust 只解析等比 scale()，scaleX/scaleY 被完全忽略（sx=sy=1）；Web 靠 CSS 透传天然支持。三端须解析并记录 scaleX/scaleY 有效值，Skia/Rust 绘制端把非等比缩放烘焙进几何。",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "300",
+          "height": "220"
+        },
+        "children": [
+          {
+            "kind": "div",
+            "name": "squashCard",
+            "props": {
+              "bg": "#f43f5e",
+              "width": "200",
+              "height": "120",
+              "transform": "scaleX(2) scaleY(0.5)"
+            }
+          }
+        ]
+      },
+      "expect": [
+        {
+          "kind": "transform",
+          "bg": "#f43f5e",
+          "sx": 2,
+          "sy": 0.5,
+          "tol": 1
+        },
+        {
+          "kind": "style",
+          "name": "squashCard",
+          "prop": "transform",
+          "value": "scaleX(2) scaleY(0.5)"
+        }
+      ]
+    },
+    {
+      "name": "transform-scale-x-mirror",
+      "_comment": "RN 水平镜像 transform:[{scaleX:-1}]（排序箭头翻转、RTL 布局常见）。三端须解析负 scaleX 并记录有效值 sx；绘制端几何宽度取绝对值、内容方向翻转，不得因负宽高丢弃图元。",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "300",
+          "height": "220"
+        },
+        "children": [
+          {
+            "kind": "div",
+            "name": "mirrorCard",
+            "props": {
+              "bg": "#14b8a6",
+              "width": "200",
+              "height": "120",
+              "transform": "scaleX(-1.2) scaleY(0.7)"
+            }
+          }
+        ]
+      },
+      "expect": [
+        {
+          "kind": "transform",
+          "bg": "#14b8a6",
+          "sx": -1.2,
+          "sy": 0.7,
+          "tol": 1
+        },
+        {
+          "kind": "style",
+          "name": "mirrorCard",
+          "prop": "transform",
+          "value": "scaleX(-1.2) scaleY(0.7)"
+        }
+      ]
+    },
+    {
+      "name": "transform-scale-css-two-args",
+      "_comment": "CSS scale(sx,sy) 双参数非等比写法。三端须解析第二参数为 scaleY；与 RN scaleX/scaleY 等价路径。",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "300",
+          "height": "220"
+        },
+        "children": [
+          {
+            "kind": "div",
+            "name": "cssScaleCard",
+            "props": {
+              "bg": "#3b82f6",
+              "width": "200",
+              "height": "120",
+              "transform": "scale(1.5, 0.75)"
+            }
+          }
+        ]
+      },
+      "expect": [
+        {
+          "kind": "transform",
+          "bg": "#3b82f6",
+          "sx": 1.5,
+          "sy": 0.75,
+          "tol": 1
+        },
+        {
+          "kind": "style",
+          "name": "cssScaleCard",
+          "prop": "transform",
+          "value": "scale(1.5, 0.75)"
+        }
+      ]
+    },
+    {
       "name": "explicit-newline-raw",
       "scene": {
         "kind": "div",

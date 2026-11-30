@@ -398,3 +398,56 @@ func TestMarginAppliesToLayout(t *testing.T) {
 		t.Errorf("margin-right 应产生 20 间距: got %.1f", b.X-a.X-a.W)
 	}
 }
+
+// TestFlexShorthand_RNWCalculator：复现 React Native 官方 Calculator 的
+// flex:1 简写。RN/Yoga 语义下 flex:1 == flex-grow:1 + flex-shrink:1 +
+// flex-basis:0，4 个按钮在 400px 行里应各 100px。
+// 后端若只认 flex-grow 不认 flex 简写，按钮会退化成内容宽度 → 挤成一团。
+func TestFlexShorthand_RNWCalculator(t *testing.T) {
+	row := boxNode("div", map[string]any{
+		"flex-direction": "row", "width": 400, "height": 120,
+	},
+		boxNode("btn", map[string]any{"flex": 1}),
+		boxNode("btn", map[string]any{"flex": 1}),
+		boxNode("btn", map[string]any{"flex": 1}),
+		boxNode("btn", map[string]any{"flex": 1}),
+	)
+	cache := computeLayout(row, 400, 120, fixedMeasure)
+	widths := make([]float32, 4)
+	for i, c := range row.Children {
+		widths[i] = cache[c].W
+	}
+	for i, w := range widths {
+		if !near(w, 100, 1) {
+			t.Errorf("RN flex:1 按钮[%d] 宽度=%.1f, want 100（4 等分 400px）; 实际 widths=%v", i, w, widths)
+		}
+	}
+}
+
+// TestPercentWidth_RNW TicTacToe：RN 井字棋格子用 width:"33.3%" + flexWrap:"wrap"，
+// 300px 棋盘每行 3 格，每格应 100px。Skia 若只解析 px/数值、不认百分比，
+// 宽度退化成内容宽 → 9 格挤成一团。
+func TestPercentWidth_TicTacToe(t *testing.T) {
+	board := boxNode("div", map[string]any{
+		"width": 300, "height": 300,
+		"flex-direction": "row", "flex-wrap": "wrap",
+	})
+	for i := 0; i < 9; i++ {
+		board.Children = append(board.Children, boxNode("cell", map[string]any{
+			"width": "33.3%", "height": "33.3%", "bg": "#ffffff",
+		}))
+	}
+	cache := computeLayout(board, 300, 300, fixedMeasure)
+	for i, c := range board.Children {
+		r := cache[c]
+		if !near(r.W, 100, 1) {
+			t.Fatalf("格子[%d] 宽度=%.1f, want 100（300px 每行 3 格）; 全部=%v", i, r.W, widthsOf(cache, board.Children))
+		}
+	}
+}
+
+func widthsOf(cache layoutCache, nodes []*gxscene.Node) []float32 {
+	out := make([]float32, len(nodes))
+	for i, n := range nodes { out[i] = cache[n].W }
+	return out
+}

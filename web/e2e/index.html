@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+  <meta charset="utf-8">
+  <title>GoX Web E2E — full events</title>
+  <style>
+    #gx-target { width: 200px; height: 200px; background: #eef; }
+  </style>
+</head>
+<body>
+  <!-- gxweb.MustOpen("#root") 的挂载点 -->
+  <div id="root"></div>
+
+  <script src="wasm_exec.js"></script>
+  <script>
+    const go = new Go();
+    __gxReady = false;
+    __gxError = "";
+
+    WebAssembly.instantiateStreaming(fetch("e2e.wasm"), go.importObject)
+      .then((result) => {
+        go.run(result.instance);
+      })
+      .catch((err) => {
+        __gxError = String(err);
+        __gxReady = true;
+      });
+  </script>
+</body>
+</html>

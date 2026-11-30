@@ -2,6 +2,7 @@ package skia
 
 import (
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -18,6 +19,13 @@ type DrawOp struct {
 	X, Y float32 // 绘制起点
 	W, H float32 // 尺寸（text 时 W/H 为估算）
 	ARGB uint32  // 颜色
+	Radius float32 // 背景圆角半径（rect 时，0=直角）
+	Rotate float32 // transform:rotate 角度（度，顺时针；0=未旋转）
+	TranslateX float32 // transform:translateX（像素，右为正）
+	TranslateY float32 // transform:translateY（像素，下为正）
+	Scale      float32 // transform:scale 等比缩放（默认 1）
+	ScaleX     float32 // transform:scaleX 水平缩放（默认 1）
+	ScaleY     float32 // transform:scaleY 垂直缩放（默认 1）
 }
 
 func (o DrawOp) String() string {
@@ -144,6 +152,11 @@ func (p *painter) paintWithLayout(root *gxscene.Node) {
 	if root == nil {
 		return
 	}
+	// CSS opacity 组语义：祖先 opacity 作用于整棵子树。绘制前把累积 alpha
+	// 临时写进每个节点 props，绘制后恢复——不污染 host 场景树，也不影响上方
+	// 已算好的帧缓存签名（签名在 renderCached 进入本函数前计算）。
+	restoreOpacity := applyGroupOpacity(root)
+	defer restoreOpacity()
 	// video 节点：确保解码器与当前树同步（src/playing 变化重建，消失的清理）。
 	// key 未变时是廉价的树遍历，多次调用（脏区分遍）无副作用。
 	videos.syncFromTree(root)
@@ -209,6 +222,11 @@ type textStyle struct {
 	lineHeightPx     float32
 	// white-space 原始值（空串=默认逐字节渲染，与 pre 等效）。
 	whiteSpace string
+	// text-decoration 删除线（CSS 继承属性，RN textDecorationLine:"line-through"）。
+	strikethrough bool
+	// letter-spacing 字间距（像素，CSS 继承属性，RN letterSpacing 数值）。
+	// measure 与绘制同口径：n 字符的内容宽 = Σadvance + (n-1)×spacing。
+	letterSpacing float32
 }
 
 // lineH 返回以 fontSize 折算后的行盒高度（像素）。
@@ -277,6 +295,17 @@ func inheritedStyle(n *gxscene.Node, parent textStyle) textStyle {
 		if v, ok := propString(n.Props[propWhiteSpace]); ok {
 			s.whiteSpace = v
 		}
+		// letter-spacing（CSS 继承，RN letterSpacing 数值 px）：文本 measure 与绘制同口径。
+		if v, ok := propNum(n.Props[propLetterSpacing]); ok {
+			s.letterSpacing = float32(v)
+		}
+		// text-decoration / text-decoration-line（CSS 继承）：删除线由文本子节点继承。
+		if _, ok := n.Props[propTextDecoration]; ok {
+			s.strikethrough = hasStrikethrough(n.Props)
+		}
+		if _, ok := n.Props[propTextDecorationLine]; ok {
+			s.strikethrough = hasStrikethrough(n.Props)
+		}
 	}
 	return s
 }
@@ -308,6 +337,29 @@ func (p *painter) paintTree(n *gxscene.Node, inherited textStyle) {
 		return
 	}
 	box := p.layout[n]
+	// transform（translate/rotate/scale）：作用于节点自身及其整棵子树。
+	// CSS transform-origin 默认 50% 50%，故 rotate/scale 绕盒子中心。
+	// Save/…/Restore 包裹绘制，矩阵只影响这段指令；观测面 DrawOp 与命中框仍用
+	// 未变换的布局矩形（与 Rust/Web threeway 一致性测试口径相同）。
+	tr := parseStyle(n.Props).transform
+	effSX, effSY := tr.scale*tr.scaleX, tr.scale*tr.scaleY
+	hasTransform := tr.rotate != 0 || effSX != 1 || effSY != 1 || tr.translateX != 0 || tr.translateY != 0
+	if hasTransform && box.W > 0 && box.H > 0 {
+		p.canvas.Save()
+		// 调用顺序 = CSS transform 列表从外到内（平移 → 旋转 → 缩放）；
+		// canvas 矩阵后乘，越晚调用越先作用于点，正好匹配 CSS 的右结合语义。
+		if tr.translateX != 0 || tr.translateY != 0 {
+			p.canvas.Translate(tr.translateX, tr.translateY)
+		}
+		cx, cy := box.X+box.W/2, box.Y+box.H/2
+		if tr.rotate != 0 {
+			p.canvas.RotatePivot(tr.rotate, cx, cy)
+		}
+		if effSX != 1 || effSY != 1 {
+			p.canvas.ScalePivotXY(effSX, effSY, cx, cy)
+		}
+		defer p.canvas.Restore()
+	}
 	switch n.Type {
 	case gxscene.NodeFragment:
 		// 透明包装：不画自己，只递归 children。
@@ -437,7 +489,7 @@ func (p *painter) paintElement(n *gxscene.Node, box layoutBox) {
 		rect := sk.RectMakeXYWH(box.X, box.Y, box.W, h)
 		// box-shadow：在背景之前画多层半透明圆角矩形近似（与 Rust 端同算法）。
 		if s.hasShadow {
-			p.paintShadow(s.shadow, box, s.radius)
+			p.paintShadow(s.shadow, box, resolveRadius(s, box.W, h))
 		}
 		if s.hasBg {
 			paint := sk.NewPaint()
@@ -449,12 +501,17 @@ func (p *painter) paintElement(n *gxscene.Node, box layoutBox) {
 			if a := s.opacity; a >= 0 && a < 1 {
 				paint.SetAlpha(uint32(a * 255))
 			}
-			if r := radiusClamp(s.radius, box.W, h); r > 0 {
+			if r := radiusClamp(resolveRadius(s, box.W, h), box.W, h); r > 0 {
 				p.canvas.DrawRoundRect(rect, r, r, paint)
 			} else {
 				p.canvas.DrawRect(rect, paint)
 			}
 			paint.Delete()
+		}
+		// 背景图：background-image:url(...) 画在纯色背景之上、渐变之下。
+		// size/position/repeat 由 parseBackgroundImage 解析（与 Rust/Web 同口径）。
+		if s.bgImage.src != "" {
+			paintBackgroundImage(p, box, s.bgImage, s.radius, s.opacity)
 		}
 		// 通用 CSS 渐变背景：所有 div 的 bg=linear-gradient(...) 都在此绘制。
 		// 带 gradient-text 标记的节点（编辑器代码行）例外——它们的渐变映射到文字，
@@ -514,23 +571,50 @@ func (p *painter) paintElement(n *gxscene.Node, box layoutBox) {
 			*p.log = append(*p.log, DrawOp{Kind: "rich-text", Name: coloredText, X: box.X, Y: box.Y, W: box.W, H: box.H, ARGB: s.color})
 		}
 		// 描边：用 stroke 样式沿矩形（或圆角矩形）边缘绘制。
-		if s.hasBorder && s.borderWidth > 0 {
+		// hasEdge 时改由下方逐边矩形绘制（单边边框，RN 列表分隔线写法）。
+		if s.hasBorder && s.borderWidth > 0 && !s.hasEdge {
 			paint := sk.NewPaint()
 			paint.SetColor(sk.Color(s.border))
 			paint.SetStyle(sk.PaintStyleStroke)
 			paint.SetStrokeWidth(s.borderWidth)
 			paint.SetAntiAlias(true)
-			if r := radiusClamp(s.radius, box.W, h); r > 0 {
+			// CSS opacity 组语义：边框与背景同受 effective opacity 影响。
+			if a := s.opacity; a >= 0 && a < 1 {
+				paint.SetAlpha(uint32(a * 255))
+			}
+			if r := radiusClamp(resolveRadius(s, box.W, h), box.W, h); r > 0 {
 				p.canvas.DrawRoundRect(rect, r, r, paint)
 			} else {
 				p.canvas.DrawRect(rect, paint)
 			}
 			paint.Delete()
 		}
+		// 单边边框：每边按宽度画细矩形，只画 width>0 的边。与统一 border 互斥。
+		if s.hasEdge {
+			edgeRect := func(x, y, w, hh float32, c uint32, i int) {
+				if w <= 0 || hh <= 0 {
+					return
+				}
+				paint := sk.NewPaint()
+				paint.SetColor(sk.Color(c))
+				paint.SetAntiAlias(true)
+				if a := s.opacity; a >= 0 && a < 1 {
+					paint.SetAlpha(uint32(a * 255))
+				}
+				p.canvas.DrawRect(sk.RectMakeXYWH(x, y, w, hh), paint)
+				paint.Delete()
+				*p.log = append(*p.log, DrawOp{Kind: "border-edge", Name: []string{"top", "right", "bottom", "left"}[i], X: x, Y: y, W: w, H: hh, ARGB: c})
+			}
+			// 索引 0..3 = top/right/bottom/left
+			edgeRect(box.X, box.Y, box.W, s.edgeW[0], s.edgeC[0], 0)
+			edgeRect(box.X+box.W-s.edgeW[1], box.Y, s.edgeW[1], box.H, s.edgeC[1], 1)
+			edgeRect(box.X, box.Y+box.H-s.edgeW[2], box.W, s.edgeW[2], s.edgeC[2], 2)
+			edgeRect(box.X, box.Y, s.edgeW[3], box.H, s.edgeC[3], 3)
+		}
 	}
 	// log/hits 始终记录完整（不受脏区裁剪影响），保证对调用方/命中测试透明。
 	if s.hasBg {
-		*p.log = append(*p.log, DrawOp{Kind: "rect", Name: n.Kind, X: box.X, Y: box.Y, W: box.W, H: box.H, ARGB: s.bg})
+		*p.log = append(*p.log, DrawOp{Kind: "rect", Name: n.Kind, X: box.X, Y: box.Y, W: box.W, H: box.H, ARGB: s.bg, Radius: radiusClamp(resolveRadius(s, box.W, box.H), box.W, box.H), Rotate: s.transform.rotate, TranslateX: s.transform.translateX, TranslateY: s.transform.translateY, Scale: s.transform.scale, ScaleX: s.transform.scale * s.transform.scaleX, ScaleY: s.transform.scale * s.transform.scaleY})
 	}
 	if p.hits != nil {
 		p.hitAppend(n, box)
@@ -620,6 +704,15 @@ func (p *painter) paintText(n *gxscene.Node, box layoutBox, st textStyle) {
 		paint := sk.NewPaint()
 		paint.SetColor(sk.Color(st.color))
 		paint.SetAntiAlias(true)
+		// CSS opacity 组语义：effective opacity（祖先累积 × 自身）作用于文字 alpha。
+		// applyGroupOpacity 已在绘制前把该值写入每个节点 props；此前 paintText
+		// 完全没读 opacity，父节点淡入时子树文字仍是实心，暴露为桌面 fade 失效。
+		// 注意：逐 run 绘制前会 SetColor（选区前景/继承色），而底层 SetAlpha 是
+		// 写进 paint.Color 的，故每次 SetColor 后都要重设 alpha（见下方循环）。
+		textAlpha := parseStyle(n.Props).opacity
+		if textAlpha >= 0 && textAlpha < 1 {
+			paint.SetAlpha(uint32(textAlpha * 255))
+		}
 		// 行高：显式 line-height 时基线在行盒内垂直居中（默认 1.3 倍行为不变）。
 		lineH := st.lineH()
 		baseline := box.Y + float32(st.fontSize) + (lineH-float32(st.fontSize)*1.3)/2
@@ -677,10 +770,20 @@ func (p *painter) paintText(n *gxscene.Node, box layoutBox, st textStyle) {
 				runePos += utf8.RuneCountInString(r.text)
 				continue
 			}
-			w := r.font.MeasureText([]byte(r.text), uint32(len(r.text)), sk.TextEncodingUTF8, nil)
-			segs = append(segs, seg{text: r.text, font: r.font, x0: x, w: w, r0: runePos, r1: runePos + utf8.RuneCountInString(r.text)})
+			baseW := r.font.MeasureText([]byte(r.text), uint32(len(r.text)), sk.TextEncodingUTF8, nil)
+			n := utf8.RuneCountInString(r.text)
+			// letter-spacing：run 内 n-1 个间距；run 间还要补 1 个（衔接相邻 run 的最后一字与下一字）。
+			spacingW := float32(0)
+			if n > 1 {
+				spacingW = float32(n-1) * st.letterSpacing
+			}
+			w := baseW + spacingW
+			segs = append(segs, seg{text: r.text, font: r.font, x0: x, w: w, r0: runePos, r1: runePos + n})
 			x += w
-			runePos += utf8.RuneCountInString(r.text)
+			if st.letterSpacing != 0 {
+				x += st.letterSpacing // run 间衔接间距
+			}
+			runePos += n
 		}
 
 		// 选区背景（先画，被文字覆盖）。
@@ -710,7 +813,37 @@ func (p *painter) paintText(n *gxscene.Node, box layoutBox, st textStyle) {
 			} else {
 				paint.SetColor(sk.Color(st.color))
 			}
-			p.canvas.DrawString(s.text, s.x0+dx, lineBaseline, s.font, paint)
+			// SetColor 会冲掉 alpha（底层 SetAlpha 写进 paint.Color），需重设。
+			if textAlpha >= 0 && textAlpha < 1 {
+				paint.SetAlpha(uint32(textAlpha * 255))
+			}
+			if st.letterSpacing == 0 {
+				p.canvas.DrawString(s.text, s.x0+dx, lineBaseline, s.font, paint)
+			} else {
+				// letter-spacing：逐 rune 绘制，每个字符后累加 advance + spacing。
+				cx := s.x0 + dx
+				for _, ch := range s.text {
+					cb := []byte(string(ch))
+					p.canvas.DrawString(string(ch), cx, lineBaseline, s.font, paint)
+					cx += s.font.MeasureText(cb, uint32(len(cb)), sk.TextEncodingUTF8, nil) + st.letterSpacing
+				}
+			}
+		}
+		// text-decoration:line-through（CSS 继承 / RN textDecorationLine）：
+		// 在 x-height 中线画横线覆盖整行内容宽度。用当前文字色，与文字同色是 CSS 规范默认。
+		if st.strikethrough && len(segs) > 0 {
+			lineW := segs[len(segs)-1].x0 + segs[len(segs)-1].w - segs[0].x0
+			strikeY := lineBaseline - float32(st.fontSize)*0.28
+			strikeH := float32(st.fontSize) * 0.06
+			if strikeH < 1 {
+				strikeH = 1
+			}
+			sp := sk.NewPaint()
+			sp.SetColor(sk.Color(st.color))
+			sp.SetAntiAlias(true)
+			p.canvas.DrawRect(sk.RectMakeXYWH(segs[0].x0+dx, strikeY, lineW, strikeH), sp)
+			sp.Delete()
+			*p.log = append(*p.log, DrawOp{Kind: "strikethrough", Name: text, X: segs[0].x0 + dx, Y: strikeY, W: lineW, H: strikeH, ARGB: st.color})
 		}
 	}
 	paint.Delete()
@@ -731,11 +864,21 @@ func minInt(a, b int) int { if a < b { return a }; return b }
 // textRunWidth 按 splitRuns 分段累加一行文本的绘制宽度（与 paintText 落笔同口径）。
 func textRunWidth(text string, st textStyle) float32 {
 	var w float32
+	var nruns int
 	for _, r := range splitRuns(text, st.fontSize, st.bold, st.family) {
 		if r.text == "" || r.font.IsNil() {
 			continue
 		}
 		w += r.font.MeasureText([]byte(r.text), uint32(len(r.text)), sk.TextEncodingUTF8, nil)
+		n := utf8.RuneCountInString(r.text)
+		if n > 1 {
+			w += float32(n-1) * st.letterSpacing
+		}
+		nruns++
+	}
+	// run 间衔接间距（nruns-1 个）。
+	if nruns > 1 {
+		w += float32(nruns-1) * st.letterSpacing
 	}
 	return w
 }
@@ -841,6 +984,9 @@ func (p *painter) paintRichText(n *gxscene.Node, rt gxscene.RichText, box layout
 	paint := sk.NewPaint()
 	defer paint.Delete()
 	paint.SetAntiAlias(true)
+	// CSS opacity 组语义：富文本同样受 effective opacity 影响（与 paintText 一致）。
+	// SetColor 会冲掉 alpha，故逐段绘制时在 SetColor 后重设。
+	richAlpha := parseStyle(n.Props).opacity
 	for _, seg := range segs {
 		segX := seg.x0 + dx
 		for _, r := range seg.runs {
@@ -848,6 +994,9 @@ func (p *painter) paintRichText(n *gxscene.Node, rt gxscene.RichText, box layout
 				continue
 			}
 			paint.SetColor(sk.Color(seg.col))
+			if richAlpha >= 0 && richAlpha < 1 {
+				paint.SetAlpha(uint32(richAlpha * 255))
+			}
 			p.canvas.DrawString(r.text, segX, baseline, r.font, paint)
 			segX += r.font.MeasureText([]byte(r.text), uint32(len(r.text)), sk.TextEncodingUTF8, nil)
 		}
@@ -862,6 +1011,19 @@ func maxF(a, b float32) float32 {
 }
 
 // radiusClamp 把圆角半径限制在短边一半以内（避免圆角重叠产生伪影）。
+// resolveRadius 把 style 的圆角（绝对值或百分比）解析为像素半径。
+// 百分比按盒子短边换算：CSS border-radius:50% 在正方形上画正圆、长条上画胶囊端。
+func resolveRadius(s style, w, h float32) float32 {
+	if !math.IsNaN(float64(s.radiusPct)) {
+		short := minF(w, h)
+		if short < 0 {
+			short = 0
+		}
+		return short * s.radiusPct / 100
+	}
+	return s.radius
+}
+
 func radiusClamp(r, w, h float32) float32 {
 	if r <= 0 {
 		return 0

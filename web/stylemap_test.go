@@ -4,6 +4,9 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	gxapp "github.com/robertpanvip/gox-core/runtime/app"
+	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
 )
 
 func TestSelectionVars(t *testing.T) {
@@ -368,5 +371,138 @@ func TestContractOutOfOrderOffsetsCSS(t *testing.T) {
 		if !strings.Contains(got, frag) {
 			t.Errorf("乱序帧缺少 %q: %s", frag, got)
 		}
+	}
+}
+
+func TestBackgroundImagePropertiesPassthrough(t *testing.T) {
+	// 4 个背景图属性必须被识别为内联样式键，否则会走 setAttribute 失效。
+	for _, k := range []string{"background-image", "background-size", "background-position", "background-repeat"} {
+		if !isStyleKey(k) {
+			t.Errorf("%q 应被识别为样式键", k)
+		}
+	}
+	// 属性名本身就是合法 CSS 名，cssName 应原样返回。
+	if got := cssName("background-image"); got != "background-image" {
+		t.Errorf("cssName(background-image)=%q", got)
+	}
+	// 值原样透传：url()/cover/百分比/关键字都不应被加 px。
+	for _, tc := range []struct{ key, value, want string }{
+		{"background-image", "url(a.png)", "url(a.png)"},
+		{"background-image", "data:image/png;base64,AAA", "data:image/png;base64,AAA"},
+		{"background-size", "cover", "cover"},
+		{"background-size", "50% 25%", "50% 25%"},
+		{"background-position", "center", "center"},
+		{"background-position", "0% 0%", "0% 0%"},
+		{"background-repeat", "no-repeat", "no-repeat"},
+	} {
+		if got := cssValue(tc.key, tc.value); got != tc.want {
+			t.Errorf("cssValue(%q,%q)=%q want %q", tc.key, tc.value, got, tc.want)
+		}
+	}
+}
+
+// TestRNShadowCSS：RN 拆分阴影合成 box-shadow（Web 浏览器不认拆分属性）。
+// 五值任意顺序到达都应合成同一结果；opacity 0.5 → alpha≈128；无 offset/radius → 空。
+func TestRNShadowCSS(t *testing.T) {
+	got := rnShadowCSS("gray", "1.5", "1", "0.5", "2")
+	if got == "" || !strings.Contains(got, "rgba(") {
+		t.Fatalf("应合成 box-shadow 多层 rgba, got %q", got)
+	}
+	// 24 层展开（与 Skia/Rust 一致）
+	if layers := strings.Count(got, "rgba("); layers != 24 {
+		t.Errorf("应展开 24 层, got %d: %q", layers, got)
+	}
+	// 命名色 gray → rgb(128,128,128)，opacity 0.5 → baseA=128（非默认 90）
+	if !strings.Contains(got, "rgba(128,128,128,") {
+		t.Errorf("shadowColor:gray + opacity:0.5 应得 rgba(128,128,128,..), got %q", got)
+	}
+	// 无任何 offset/radius → 无阴影
+	if got := rnShadowCSS("gray", "", "", "", ""); got != "" {
+		t.Errorf("无 offset/radius 应返回空, got %q", got)
+	}
+	// 仅 radius（RN 常见 shadowRadius 单独）也应合成
+	if got := rnShadowCSS("", "", "", "", "3"); got == "" {
+		t.Error("仅 shadow-radius 也应合成阴影")
+	}
+}
+
+// TestRNShadowSetAttr：mem 驱动逐属性到达（乱序）后合成 box-shadow 写入 styles。
+func TestRNShadowSetAttr(t *testing.T) {
+	d := newMemDriver()
+	w := NewWithDriver(d)
+	if err := w.Open(gxapp.DefaultConfig()); err != nil {
+		t.Fatal(err)
+	}
+	id := d.Create("div", gxscene.NodeID(1))
+	// 乱序到达：radius → color → opacity → offset-y → offset-x
+	d.SetAttr(id, "shadow-radius", "2")
+	d.SetAttr(id, "shadow-color", "gray")
+	d.SetAttr(id, "shadow-opacity", "0.5")
+	d.SetAttr(id, "shadow-offset-y", "1")
+	d.SetAttr(id, "shadow-offset-x", "1.5")
+	css, ok := d.elements[id].styles["box-shadow"]
+	if !ok || !strings.Contains(css, "rgba(") {
+		t.Errorf("合成 box-shadow 应写入 styles, got %q", css)
+	}
+}
+
+// TestRNShadowExplicitPriority：显式 box-shadow 到达后，拆分属性不应覆盖。
+// TestPaddingEdgeSidesStyleKeys：逐边 padding 与 RN 水平/垂直简写必须被识别为
+// 内联样式键。Shop-React-Native FoodInfo.js 用 paddingHorizontal/paddingVertical，
+// 拆成 kebab 后是 padding-horizontal/vertical；另有 padding-left/right/top/bottom
+// 逐边写法。缺白名单会让这些键被静默丢弃 → Web 端内边距为 0（三端不一致）。
+func TestPaddingEdgeSidesStyleKeys(t *testing.T) {
+	for _, k := range []string{
+		"padding-left", "padding-right", "padding-top", "padding-bottom",
+		"padding-horizontal", "padding-vertical",
+	} {
+		if !isStyleKey(k) {
+			t.Errorf("isStyleKey(%q) 应为 true（逐边/RN 简写 padding 必须透传）", k)
+		}
+	}
+}
+
+// TestRNPaddingShorthandSetAttr：RN padding-horizontal/vertical 经 mem 驱动
+// 展开成浏览器认识的逐边 CSS 键（padding-left/right、padding-top/bottom）。
+func TestRNPaddingShorthandSetAttr(t *testing.T) {
+	d := newMemDriver()
+	w := NewWithDriver(d)
+	if err := w.Open(gxapp.DefaultConfig()); err != nil {
+		t.Fatal(err)
+	}
+	id := d.Create("div", gxscene.NodeID(1))
+	d.SetAttr(id, "padding-horizontal", "20")
+	d.SetAttr(id, "padding-vertical", "10")
+	st := d.elements[id].styles
+	for k, want := range map[string]string{
+		"padding-left": "20", "padding-right": "20",
+		"padding-top": "10", "padding-bottom": "10",
+	} {
+		if got := st[k]; got != want {
+			t.Errorf("styles[%q] = %q, want %q", k, got, want)
+		}
+	}
+	// 清空简写应同步删掉两条逐边。
+	d.SetAttr(id, "padding-horizontal", "")
+	if _, ok := d.elements[id].styles["padding-left"]; ok {
+		t.Error("清空 padding-horizontal 应删除 padding-left")
+	}
+}
+
+func TestRNShadowExplicitPriority(t *testing.T) {
+	d := newMemDriver()
+	w := NewWithDriver(d)
+	if err := w.Open(gxapp.DefaultConfig()); err != nil {
+		t.Fatal(err)
+	}
+	id := d.Create("div", gxscene.NodeID(1))
+	d.SetAttr(id, "shadow-color", "gray")
+	d.SetAttr(id, "shadow-offset-x", "1.5")
+	d.SetAttr(id, "box-shadow", "0 2px 4px 0 rgba(0,0,0,0.3)")
+	before := d.elements[id].styles["box-shadow"]
+	d.SetAttr(id, "shadow-offset-y", "9") // 显式 box-shadow 之后的拆分应被忽略
+	after := d.elements[id].styles["box-shadow"]
+	if before != after {
+		t.Errorf("显式 box-shadow 应优先, before=%q after=%q", before, after)
 	}
 }

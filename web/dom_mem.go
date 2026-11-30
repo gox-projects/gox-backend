@@ -17,6 +17,7 @@ type memDriver struct {
 	elements map[ElemID]*memElem
 	root    ElemID
 	events  []memFired // 已触发事件记录（观测面）
+	globalListeners map[string]func(FiredEvent) // window 级事件回调（测试触发）
 }
 
 type memElem struct {
@@ -31,6 +32,9 @@ type memElem struct {
 	// animation / animation-keyframes 顺序不定，缓存后统一重算 CSS animation。
 	animValue  string
 	animFrames string
+	// RN 拆分阴影：五个属性到达顺序不定，缓存后统一合成 box-shadow。
+	shColor, shOX, shOY, shOpacity, shRadius string
+	explicitShadow                          bool // 显式 box-shadow 优先
 	parent   ElemID
 	children []ElemID
 	listeners map[string]func(FiredEvent)
@@ -46,7 +50,7 @@ type memFired struct {
 }
 
 func newMemDriver() *memDriver {
-	d := &memDriver{elements: map[ElemID]*memElem{}}
+	d := &memDriver{elements: map[ElemID]*memElem{}, globalListeners: map[string]func(FiredEvent){}}
 	d.root = d.Create("#root", 0)
 	return d
 }
@@ -176,7 +180,44 @@ func (d *memDriver) SetAttr(e ElemID, key, value string) {
 		}
 		return
 	}
+	// RN 拆分阴影：缓存后统一合成 box-shadow（与 js 驱动 / animation 同构）。
+	if isRNShadowKey(key) && !el.explicitShadow {
+		lk := strings.ToLower(strings.TrimSpace(key))
+		switch lk {
+		case "shadow-color":
+			el.shColor = value
+		case "shadow-offset-x":
+			el.shOX = value
+		case "shadow-offset-y":
+			el.shOY = value
+		case "shadow-opacity":
+			el.shOpacity = value
+		case "shadow-radius":
+			el.shRadius = value
+		}
+		if css := rnShadowCSS(el.shColor, el.shOX, el.shOY, el.shOpacity, el.shRadius); css != "" {
+			el.styles["box-shadow"] = css
+		} else {
+			delete(el.styles, "box-shadow")
+		}
+		return
+	}
+	// RN paddingHorizontal/paddingVertical：CSS 无此属性，展开成逐边键写入
+	// （与 js 驱动同构；逐边键自身不会再触发展开）。存原始值，与通用样式一致。
+	if edges := expandRNPaddingShorthand(key, value); edges != nil {
+		for _, kv := range edges {
+			if kv[1] == "" {
+				delete(el.styles, kv[0])
+			} else {
+				el.styles[kv[0]] = kv[1]
+			}
+		}
+		return
+	}
 	if isStyleKey(key) {
+		if strings.EqualFold(key, "box-shadow") {
+			el.explicitShadow = value != ""
+		}
 		if value == "" {
 			delete(el.styles, key)
 		} else {
@@ -216,6 +257,26 @@ func (d *memDriver) Listen(e ElemID, event string, cb func(FiredEvent)) {
 	defer d.mu.Unlock()
 	if el := d.elements[e]; el != nil {
 		el.listeners[event] = cb
+	}
+}
+
+// ListenGlobal 记录 window 级事件回调（测试用）。
+func (d *memDriver) ListenGlobal(name string, cb func(FiredEvent)) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.globalListeners == nil {
+		d.globalListeners = map[string]func(FiredEvent){}
+	}
+	d.globalListeners[name] = cb
+}
+
+// FireGlobal 触发一个 window 级事件（测试辅助）。
+func (d *memDriver) FireGlobal(name string, ev FiredEvent) {
+	d.mu.Lock()
+	cb := d.globalListeners[name]
+	d.mu.Unlock()
+	if cb != nil {
+		cb(ev)
 	}
 }
 

@@ -444,6 +444,15 @@ impl Renderer {
             if s.w <= 0.0 || s.h <= 0.0 {
                 continue;
             }
+            // transform:rotate：本节点所有图元（背景/阴影/渐变/边框/图片）绕盒中心旋转。
+            // pending_rotate 由 quad/tex/gradient 构造时读取；每个绘制节点在此重设，
+            // 提前 continue 的节点不产生图元，故不会泄漏到下一节点。
+            f.pending_rotate = s.rotate;
+            // transform:translate/scale：仿射几何变换，quad/tex/gradient 构造时
+            // 烘焙进 rect（scale 绕盒中心、translate 平移），C ABI/无 transform
+            // 节点保持 [0,0,1,1] 单位变换。scaleX/scaleY 非等比分量与等比
+            // scale 相乘后作为 sx/sy 传入。本节点所有图元统一消费。
+            f.pending_transform = [s.translate_x, s.translate_y, s.scale * s.scale_x, s.scale * s.scale_y];
             let clip = gx_gpu::clip_of(s.clip);
             // 与祖先 overflow 裁剪矩形求交；完全在外则跳过（与旧管线同口径）。
             let (rx, ry, rw, rh) = match clip_rect_xywh(s.clip, s.x, s.y, s.w, s.h) {
@@ -503,6 +512,51 @@ impl Renderer {
             if let Some(g) = &s.bg_gradient {
                 if let Some(grad) = gradient_model(g, rw, rh) {
                     f.gradient([rx, ry, rw, rh], clip, s.radius, grad);
+                }
+            }
+            // CSS 背景图：background-image + size/position/repeat。画在纯色/渐变
+            // 背景之上、img 原语之下。纹理按源指针跨帧常驻，与 img 共用上传通道。
+            if let Some((pix, sz, pos, repeat)) = &s.bg_image {
+                let iw = pix.width() as f32;
+                let ih = pix.height() as f32;
+                let (tw, th) = crate::background::tile_size(*sz, rw, rh, iw, ih);
+                if tw > 0.0 && th > 0.0 {
+                    let ox = crate::background::origin(pos.x, rw, tw);
+                    let oy = crate::background::origin(pos.y, rh, th);
+                    let (x0, x1, y0, y1) = match repeat {
+                        crate::background::BgRepeat::None => (0, 0, 0, 0),
+                        crate::background::BgRepeat::X => {
+                            let (a, b) = crate::background::tile_range(ox, tw, rw);
+                            (a, b, 0, 0)
+                        }
+                        crate::background::BgRepeat::Y => {
+                            let (a, b) = crate::background::tile_range(oy, th, rh);
+                            (0, 0, a, b)
+                        }
+                        crate::background::BgRepeat::Tile => {
+                            let (a, b) = crate::background::tile_range(ox, tw, rw);
+                            let (c, d) = crate::background::tile_range(oy, th, rh);
+                            (a, b, c, d)
+                        }
+                    };
+                    let logical = std::sync::Arc::as_ptr(pix) as u64;
+                    let id = self.ensure_tex(
+                        &mut f, logical, logical, pix.width(), pix.height(), true,
+                        std::sync::Arc::new(pix.data().to_vec()), true,
+                    );
+                    let uv = [0.0, 0.0, iw, ih];
+                    let a = (s.alpha.clamp(0.0, 1.0) * 255.0) as f32;
+                    for xi in x0..=x1 {
+                        for yi in y0..=y1 {
+                            let dst = [
+                                rx + ox + xi as f32 * tw,
+                                ry + oy + yi as f32 * th,
+                                tw,
+                                th,
+                            ];
+                            f.tex(dst, clip, id, uv, s.radius, a);
+                        }
+                    }
                 }
             }
             // img 原语：解码按 src 缓存（image.rs），纹理按源指针跨帧常驻，
@@ -604,6 +658,23 @@ impl Renderer {
                         bw,
                     );
                 }
+            }
+            // 单边边框（RN 列表分隔线）：每边画细矩形，只画 width>0 的边。
+            // 索引 0..3 = top/right/bottom/left；带 alpha 与 opacity。
+            if let Some(edges) = s.edges {
+                let mut edge_quad = |ex: f32, ey: f32, ew: f32, eh: f32, c: (u8, u8, u8, u8)| {
+                    if ew <= 0.0 || eh <= 0.0 {
+                        return;
+                    }
+                    let a = Self::border_draw_alpha(c.3, s.alpha);
+                    if a > 0.0 {
+                        f.quad([ex, ey, ew, eh], clip, [c.0 as f32, c.1 as f32, c.2 as f32, a], 0.0, 0.0);
+                    }
+                };
+                edge_quad(rx, ry, rw, edges[0].1, edges[0].0);                 // top
+                edge_quad(rx + rw - edges[1].1, ry, edges[1].1, rh, edges[1].0); // right
+                edge_quad(rx, ry + rh - edges[2].1, rw, edges[2].1, edges[2].0); // bottom
+                edge_quad(rx, ry, edges[3].1, rh, edges[3].0);                 // left
             }
         }
         // 三端统一 selection：在文字层之前画选区背景矩形（glyphon 文字随后绘制）。
@@ -742,6 +813,10 @@ impl Renderer {
                 self.active_id.as_deref(),
                 self.focused_id.as_deref(),
             );
+            // CSS opacity 组语义：祖先 opacity 作用于整棵子树（对齐 Skia/Web）。
+            // 在临时树（含动画/伪状态结果）上把有效 alpha 累积写回每个节点，
+            // 使 router 包装节点的 fade 能作用于子树页面；不污染常驻镜像树。
+            crate::style::apply_group_opacity(&mut styled);
             // 布局在逻辑空间进行（CSS px 保持逻辑语义），坐标输出为逻辑像素；
             // 绘制/命中/文本随后按 self.scale 映射到物理 surface。
             let dl = DisplayList::from_scene(
@@ -810,6 +885,13 @@ impl Renderer {
                 let attrs = match t.weight {
                     Some(w) => attrs.weight(Weight(w as u16)),
                     None => attrs,
+                };
+                // letter-spacing：cosmic-text Attrs 以 EM 为单位，把像素间距换算成
+                // spacing/size；与 measure_text 的 (n-1)×px 口径一致。
+                let attrs = if t.letter_spacing != 0.0 && t.size > 0.0 {
+                    attrs.letter_spacing(t.letter_spacing / t.size)
+                } else {
+                    attrs
                 };
                 if t.spans.is_empty() {
                     // 快路径：普通单色文字，颜色走 TextArea.default_color。
@@ -969,6 +1051,7 @@ impl Renderer {
                 x,
                 y,
                 mods: String::new(),
+                ..Default::default()
             })
     }
 
@@ -1199,6 +1282,7 @@ impl Renderer {
                 x,
                 y,
                 mods: String::new(),
+                ..Default::default()
             })
     }
 
@@ -1334,6 +1418,101 @@ pub fn bench_frame(buf: &[u8], width: f32, height: f32, iters: u32) -> Option<u6
     // 防止编译器优化掉结果。
     std::hint::black_box(sink);
     Some(ns)
+}
+
+// ---------- GPU 能力诊断（Android 真机排查 V2 初始化失败用） ----------
+
+/// gpu_probe 主动枚举 wgpu 后端/适配器/设备，把每一步结果拼成可读字符串。
+/// 与 Renderer::new 解耦：即使初始化 panic，本函数仍能在 Go 侧"诊断按钮"里
+/// 被调用，返回为何走 GLES 回退的确切原因。全程 catch_unwind，绝不 panic 穿 FFI。
+pub fn gpu_probe() -> String {
+    fn step(out: &mut String, label: &str, f: impl FnOnce() -> String) {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+            Ok(s) => out.push_str(&format!("[OK] {}: {}\n", label, s)),
+            Err(_) => out.push_str(&format!("[PANIC] {}\n", label)),
+        }
+    }
+    let mut out = String::new();
+    out.push_str("=== wgpu GPU probe ===\n");
+    out.push_str(&format!("backends compiled: {:?}\n", wgpu::Backends::all()));
+
+    // 1) 建 instance
+    let instance = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        Instance::new(&InstanceDescriptor::default())
+    })) {
+        Ok(i) => i,
+        Err(_) => {
+            out.push_str("[PANIC] Instance::new\n");
+            return out;
+        }
+    };
+    out.push_str("[OK] Instance::new\n");
+
+    // 2) 枚举所有 adapter（关键：看 Vulkan/GLES 各有没有设备）
+    step(&mut out, "enumerate_adapters", || {
+        let list = instance.enumerate_adapters(wgpu::Backends::all());
+        if list.is_empty() {
+            return "0 个适配器（wgpu 在本机拿不到任何 GPU 设备）".to_string();
+        }
+        let mut s = format!("{} 个:\n", list.len());
+        for (i, a) in list.iter().enumerate() {
+            let info = a.get_info();
+            s.push_str(&format!(
+                "  #{} name={} backend={:?} device={:?}\n",
+                i, info.name, info.backend, info.device_type
+            ));
+        }
+        s
+    });
+
+    // 3) 默认 request_adapter（Renderer::new 走的就是这条）
+    let adapter = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        pollster::block_on(instance.request_adapter(&RequestAdapterOptions::default()))
+    })) {
+        Ok(Ok(a)) => {
+            let info = a.get_info();
+            out.push_str(&format!(
+                "[OK] request_adapter(default): {} {:?}\n",
+                info.name, info.backend
+            ));
+            Some(a)
+        }
+        Ok(Err(e)) => {
+            out.push_str(&format!("[FAIL] request_adapter(default): {} —— 这就是 Renderer::new 里 expect 崩溃、回退 GLES 的直接原因\n", e));
+            None
+        }
+        Err(_) => {
+            out.push_str("[PANIC] request_adapter(default)\n");
+            None
+        }
+    };
+
+    // 4) 尝试 request_device（adapter 有但 device 也可能失败）
+    if let Some(a) = adapter {
+        step(&mut out, "request_device", || {
+            match pollster::block_on(a.request_device(&DeviceDescriptor::default())) {
+                Ok(_) => "成功拿到 device+queue".to_string(),
+                Err(e) => format!("失败: {}", e),
+            }
+        });
+    }
+
+    // 5) 低能耗/软件回退适配器再试一次（force_fallback_adapter）
+    step(&mut out, "request_adapter(force_fallback)", || {
+        match pollster::block_on(instance.request_adapter(&RequestAdapterOptions {
+            force_fallback_adapter: true,
+            ..Default::default()
+        })) {
+            Ok(a) => {
+                let info = a.get_info();
+                format!("拿到 {} {:?}", info.name, info.backend)
+            }
+            Err(e) => format!("没有 fallback 适配器: {}", e),
+        }
+    });
+
+    out.push_str("=== end probe ===\n");
+    out
 }
 
 /// 缓存命中路径基准：同一棵树重复 from_scene，验证布局复用（签名命中 →
@@ -1633,10 +1812,167 @@ mod parity_tests {
             alpha: 1.0,
             align: 0,
             multiline: false,
+            strikethrough: false,
+            letter_spacing: 0.0,
         };
         assert!(!text_sig(&t).contains("@w"));
         t.weight = Some(700);
         assert!(text_sig(&t).contains("@w700"), "字重变化应触发重新 shape");
+    }
+    /// flex:1 简写（React Native Yoga 标准写法，RNW 官方 Calculator 使用）：
+    /// 4 个按钮在 400px 行里应各 100px。修复前 Taffy 默认 flex_basis=auto，
+    /// 按内容宽度打底 → 命中框窄成内容宽（界面挤成一团）。
+    /// 本用例复现并防回归；修复点是 paint.rs 把 flex 简写展开为 grow/shrink/basis:0。
+    #[test]
+    fn flex_shorthand_rnw_calculator() {
+        let mut buttons = Vec::new();
+        for i in 0..4 {
+            let mut b = div(&format!("btn{}", i), &[("flex", "1")], vec![]);
+            b.events = vec!["on-click".into()];
+            buttons.push(b);
+        }
+        let root = div(
+            "root",
+            &[("width", "400"), ("height", "120"), ("flex-direction", "row")],
+            buttons,
+        );
+        let dl =
+            DisplayList::from_scene(&root, 400.0, 120.0, &mut crate::layout::LayoutCache::new());
+        assert_eq!(dl.hitboxes.len(), 4, "4 个按钮都应登记命中框");
+        let widths: Vec<f32> = dl.hitboxes.iter().map(|h| h.2).collect();
+        for (i, w) in widths.iter().enumerate() {
+            assert!(
+                (*w - 100.0).abs() < 1.0,
+                "RN flex:1 按钮[{}] 宽度={:.1}, want 100（4 等分 400px）; widths={:?}",
+                i,
+                w,
+                widths
+            );
+        }
+    }
+
+    /// 百分比尺寸（RN 井字棋格子 width:"33.3%" + flex-wrap，300px 棋盘每行 3 格各 100px）。
+    /// 修复前 parse_px 不认 "%"，width 未设置 → 命中框宽度退化成 0（界面挤成一团）。
+    #[test]
+    fn percent_size_tic_tac_toe() {
+        let mut cells = Vec::new();
+        for i in 0..9 {
+            let mut c = div(
+                &format!("cell{}", i),
+                &[("width", "33.3%"), ("height", "33.3%")],
+                vec![],
+            );
+            c.events = vec!["on-click".into()];
+            cells.push(c);
+        }
+        let root = div(
+            "board",
+            &[
+                ("width", "300"),
+                ("height", "300"),
+                ("flex-direction", "row"),
+                ("flex-wrap", "wrap"),
+            ],
+            cells,
+        );
+        let dl =
+            DisplayList::from_scene(&root, 300.0, 300.0, &mut crate::layout::LayoutCache::new());
+        assert_eq!(dl.hitboxes.len(), 9, "9 个格子都应登记命中框");
+        let widths: Vec<f32> = dl.hitboxes.iter().map(|h| h.2).collect();
+        for (i, w) in widths.iter().enumerate() {
+            assert!(
+                (*w - 100.0).abs() < 1.5,
+                "格子[{}] 宽度={:.1}, want 100（300px 每行 3 格 33.3%）; widths={:?}",
+                i,
+                w,
+                widths
+            );
+        }
+    }
+
+    /// text-decoration:line-through（RN Todo 完成项 textDecorationLine）：
+    /// 父容器声明 → 文本子节点继承 strikethrough；emit 应额外产出一条细矩形删除线。
+    #[test]
+    fn text_decoration_line_through() {
+        let root = div(
+            "row",
+            &[("text-decoration", "line-through"), ("width", "200"), ("height", "40")],
+            vec![text("t1", "done task", &[])],
+        );
+        let dl =
+            DisplayList::from_scene(&root, 200.0, 40.0, &mut crate::layout::LayoutCache::new());
+        assert_eq!(dl.texts.len(), 1, "应有 1 条文本");
+        assert!(dl.texts[0].strikethrough, "文本应继承 strikethrough=true");
+        // 删除线作为细矩形 ShapeDraw：高度 ≤ fontSize*0.1 且宽度 > 0。
+        let strikes: Vec<_> = dl.shapes.iter().filter(|s| s.h > 0.0 && s.h <= 2.0 && s.w > 0.0).collect();
+        assert!(!strikes.is_empty(), "应产出至少一条删除线矩形, shapes={:?}", dl.shapes.iter().map(|s| (s.x, s.y, s.w, s.h)).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn border_radius_percent() {
+        // CSS border-radius:50% 画圆形头像：100×100 盒子的圆角半径应为 50。
+        // parse_px 不认 %，修复前 radius=0（直角方块）。
+        let root = div(
+            "avatar",
+            &[("width", "100"), ("height", "100"), ("bg", "#ff0000"), ("border-radius", "50%")],
+            vec![],
+        );
+        let dl =
+            DisplayList::from_scene(&root, 200.0, 200.0, &mut crate::layout::LayoutCache::new());
+        let bg = dl.shapes.iter().find(|s| s.w > 0.0 && s.h > 0.0 && (s.radius - 50.0).abs() < 1.5);
+        assert!(
+            bg.is_some(),
+            "border-radius:50%% 的 100×100 盒子应画 r≈50 圆角, shapes={:?}",
+            dl.shapes.iter().map(|s| (s.x, s.y, s.w, s.h, s.radius)).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn edge_border_bottom() {
+        // RN 列表分隔线：borderBottomWidth:0.5 + borderColor:#ccc → 只有底边。
+        // 修复前 GX 忽略单边边框，edges=None（无分隔线）。
+        let root = div(
+            "row",
+            &[("width", "200"), ("height", "40"), ("border-bottom-width", "0.5"), ("border-color", "#cccccc")],
+            vec![],
+        );
+        let dl =
+            DisplayList::from_scene(&root, 300.0, 100.0, &mut crate::layout::LayoutCache::new());
+        let with_edges: Vec<_> = dl.shapes.iter().filter_map(|s| s.edges.as_ref()).collect();
+        assert!(!with_edges.is_empty(), "应有单边边框 ShapeDraw, shapes={:?}", dl.shapes.iter().map(|s| s.edges).collect::<Vec<_>>());
+        let e = with_edges[0];
+        assert!((e[2].1 - 0.5).abs() < 0.01, "bottom 边宽应为 0.5, got {}", e[2].1);
+        assert!(e[0].1 == 0.0 && e[1].1 == 0.0 && e[3].1 == 0.0, "只应有底边, edges={:?}", e);
+        assert_eq!(e[2].0, (204, 204, 204, 255), "底边色应为 #ccc, got {:?}", e[2].0);
+    }
+
+    #[test]
+    fn rn_shadow_props() {
+        // RN 拆分阴影 shadowColor/Offset/Opacity/Radius（Shop-React-Native 卡片写法）→ 合成 BoxShadow。
+        // 修复前 GX 只认 box-shadow，拆分属性被忽略，shadow=None（无阴影）。
+        let root = div(
+            "card",
+            &[
+                ("width", "100"), ("height", "40"), ("bg", "#ffffff"),
+                ("shadow-color", "gray"), ("shadow-offset-x", "1.5"), ("shadow-offset-y", "1"),
+                ("shadow-opacity", "0.5"), ("shadow-radius", "2"),
+            ],
+            vec![],
+        );
+        let dl =
+            DisplayList::from_scene(&root, 300.0, 100.0, &mut crate::layout::LayoutCache::new());
+        let sh = dl.shapes.iter().find_map(|s| s.shadow.as_ref());
+        let sh = sh.expect("拆分阴影应合成 shadow, shapes={:?}");
+        assert!((sh.offset_x - 1.5).abs() < 0.01, "offset_x 应为 1.5, got {}", sh.offset_x);
+        assert!((sh.offset_y - 1.0).abs() < 0.01, "offset_y 应为 1, got {}", sh.offset_y);
+        assert!((sh.blur - 2.0).abs() < 0.01, "blur 应等于 shadow-radius=2, got {}", sh.blur);
+        // gray = (128,128,128)，opacity 0.5 → alpha≈128
+        assert!(sh.color.3 >= 120 && sh.color.3 <= 135, "alpha 应≈128, got {}", sh.color.3);
+        // 显式 box-shadow 优先，不被拆分覆盖
+        let root2 = div("card", &[("box-shadow", "0 2px 4px 0 rgba(0,0,0,0.3)"), ("shadow-offset-x", "5")], vec![]);
+        let dl2 = DisplayList::from_scene(&root2, 300.0, 100.0, &mut crate::layout::LayoutCache::new());
+        let sh2 = dl2.shapes.iter().find_map(|s| s.shadow.as_ref()).unwrap();
+        assert!(sh2.offset_x == 0.0, "显式 box-shadow 应优先, offset_x={}", sh2.offset_x);
     }
 }
 
@@ -1709,6 +2045,12 @@ mod threeway_tests {
         y: f32,
         w: f32,
         h: f32,
+        rotate: f32,
+        tx: f32,
+        ty: f32,
+        scale: f32,
+        sx: f32,
+        sy: f32,
     }
     #[derive(Clone)]
     struct TwText {
@@ -1730,6 +2072,12 @@ mod threeway_tests {
                     y: s.y,
                     w: s.w,
                     h: s.h,
+                    rotate: s.rotate,
+                    tx: s.translate_x,
+                    ty: s.translate_y,
+                    scale: s.scale,
+                    sx: s.scale * s.scale_x,
+                    sy: s.scale * s.scale_y,
                 });
             }
         }
@@ -1813,10 +2161,66 @@ mod threeway_tests {
             for e in case["expect"].as_array().unwrap() {
                 let kind = e["kind"].as_str().unwrap_or("");
                 match kind {
-                    "rect" | "text" | "text-dx" | "text-dy" | "order" | "hit" => {}
+                    "rect" | "text" | "text-dx" | "text-dy" | "order" | "hit" | "transform" => {}
                     _ => continue, // style/css 仅 Web 端评估
                 }
                 match kind {
+                    "transform" => {
+                        // 观测面记录 transform 三分量（真实像素变换由 GPU/CPU
+                        // 后端作用于几何，headless 只断言 transform 被解析并填充到绘制指令）。
+                        let bg = e["bg"].as_str().unwrap_or("");
+                        match first_rect(bg) {
+                            None => case_fails.push(format!(
+                                "[rust] {}: transform {} 矩形未绘制",
+                                name, bg
+                            )),
+                            Some(r) => {
+                                let tol = e["tol"].as_f64().unwrap_or(1.0);
+                                let rot = e["rotate"].as_f64().unwrap_or(0.0);
+                                if !near(r.rotate, rot, tol) {
+                                    case_fails.push(format!(
+                                        "[rust] {}: transform {} rotate={:.1} want {}（transform 未被消费）",
+                                        name, bg, r.rotate, rot
+                                    ));
+                                }
+                                if let Some(want) = e["tx"].as_f64() {
+                                    if !near(r.tx, want, tol) {
+                                        case_fails.push(format!(
+                                            "[rust] {}: transform {} tx={:.1} want {}", name, bg, r.tx, want
+                                        ));
+                                    }
+                                }
+                                if let Some(want) = e["ty"].as_f64() {
+                                    if !near(r.ty, want, tol) {
+                                        case_fails.push(format!(
+                                            "[rust] {}: transform {} ty={:.1} want {}", name, bg, r.ty, want
+                                        ));
+                                    }
+                                }
+                                if let Some(want) = e["scale"].as_f64() {
+                                    if !near(r.scale, want, 0.01) {
+                                        case_fails.push(format!(
+                                            "[rust] {}: transform {} scale={:.2} want {}", name, bg, r.scale, want
+                                        ));
+                                    }
+                                }
+                                if let Some(want) = e["sx"].as_f64() {
+                                    if !near(r.sx, want, 0.01) {
+                                        case_fails.push(format!(
+                                            "[rust] {}: transform {} sx={:.2} want {}", name, bg, r.sx, want
+                                        ));
+                                    }
+                                }
+                                if let Some(want) = e["sy"].as_f64() {
+                                    if !near(r.sy, want, 0.01) {
+                                        case_fails.push(format!(
+                                            "[rust] {}: transform {} sy={:.2} want {}", name, bg, r.sy, want
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                    }
                     "rect" => {
                         let bg = e["bg"].as_str().unwrap_or("");
                         match first_rect(bg) {
@@ -2022,6 +2426,7 @@ fn region_rects(
         let painted = sh.bg_present
             || sh.bg_gradient.is_some()
             || sh.img.is_some()
+            || sh.bg_image.is_some()
             || sh.canvas.is_some()
             || sh.video.is_some()
             || sh.border.is_some();
@@ -2051,13 +2456,21 @@ mod region_tests {
             bg_gradient: None,
             radius: 0.0,
             border: None,
+            edges: None,
             shadow: None,
             clip: ClipRect::default(),
             img: None,
+            bg_image: None,
             canvas: None,
             alpha: 1.0,
             video: None,
             video_id: String::new(),
+            rotate: 0.0,
+            translate_x: 0.0,
+            translate_y: 0.0,
+            scale: 1.0,
+            scale_x: 1.0,
+            scale_y: 1.0,
         });
         // 透明节点（无 bg 无图片）：不算内容。
         dl.shapes.push(ShapeDraw {
@@ -2067,13 +2480,21 @@ mod region_tests {
             bg_gradient: None,
             radius: 0.0,
             border: None,
+            edges: None,
             shadow: None,
             clip: ClipRect::default(),
             img: None,
+            bg_image: None,
             canvas: None,
             alpha: 1.0,
             video: None,
             video_id: String::new(),
+            rotate: 0.0,
+            translate_x: 0.0,
+            translate_y: 0.0,
+            scale: 1.0,
+            scale_x: 1.0,
+            scale_y: 1.0,
         });
         // opacity=0 的内容：整树不可见，剔除。
         dl.shapes.push(ShapeDraw {
@@ -2083,13 +2504,21 @@ mod region_tests {
             bg_gradient: None,
             radius: 0.0,
             border: None,
+            edges: None,
             shadow: None,
             clip: ClipRect::default(),
             img: None,
+            bg_image: None,
             canvas: None,
             alpha: 0.0,
             video: None,
             video_id: String::new(),
+            rotate: 0.0,
+            translate_x: 0.0,
+            translate_y: 0.0,
+            scale: 1.0,
+            scale_x: 1.0,
+            scale_y: 1.0,
         });
         // 无 bg 的可交互命中框：必须可点。
         dl.hitboxes.push((100.0, 200.0, 50.0, 25.0, 7, "onclick".into(), false, ClipRect::default(), String::new()));

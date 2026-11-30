@@ -49,15 +49,37 @@ const (
 	propColor        = "color"
 	propBg           = "bg"
 	propBgAlt        = "background"
+	// 背景图链路（CSS 语义，三端一致）
+	propBgImage    = "background-image"
+	propBgSize     = "background-size"
+	propBgPosition = "background-position"
+	propBgRepeat   = "background-repeat"
 	propWidth        = "width"
 	propHeight       = "height"
 	propFontSize     = "font-size"
 	propFontFamily   = "font-family"
 	propPadding      = "padding"
+	// 逐边 padding 与 RN 水平/垂直简写（paddingHorizontal/paddingVertical → kebab）。
+	propPaddingTop        = "padding-top"
+	propPaddingRight      = "padding-right"
+	propPaddingBottom     = "padding-bottom"
+	propPaddingLeft       = "padding-left"
+	propPaddingHorizontal = "padding-horizontal"
+	propPaddingVertical   = "padding-vertical"
 	propWeight       = "weight"
 	propRadius       = "border-radius"
 	propBorder       = "border"
 	propBorderWidth  = "border-width"
+	// 单边边框（RN 列表分隔线 borderBottomWidth:0.5 + borderColor 的经典写法）
+	propBorderTopWidth    = "border-top-width"
+	propBorderRightWidth  = "border-right-width"
+	propBorderBottomWidth = "border-bottom-width"
+	propBorderLeftWidth   = "border-left-width"
+	propBorderTopColor    = "border-top-color"
+	propBorderRightColor  = "border-right-color"
+	propBorderBottomColor = "border-bottom-color"
+	propBorderLeftColor   = "border-left-color"
+	propBorderColor       = "border-color"
 	propOpacity      = "opacity"
 	propDirection    = "flex-direction"
 	propWrap         = "flex-wrap"
@@ -69,8 +91,10 @@ const (
 	propColumnGap    = "column-gap"
 
 	// flex 弹性与尺寸约束
+	propFlex       = "flex" // CSS/RN 简写：flex:1 == grow:1 shrink:1 basis:0
 	propFlexGrow   = "flex-grow"
 	propFlexShrink = "flex-shrink"
+	propFlexBasis  = "flex-basis"
 	propMinWidth   = "min-width"
 	propMaxWidth   = "max-width"
 	propMinHeight  = "min-height"
@@ -80,6 +104,9 @@ const (
 	propTextAlign  = "text-align"
 	propLineHeight = "line-height"
 	propWhiteSpace = "white-space"
+	propLetterSpacing = "letter-spacing"
+	propTextDecoration = "text-decoration"        // CSS 简写：line-through/underline/none
+	propTextDecorationLine = "text-decoration-line" // CSS 长手（RN textDecorationLine）
 
 	// 交互与层级
 	propZIndex       = "z-index"
@@ -93,6 +120,9 @@ const (
 	propMarginRight  = "margin-right"
 	propMarginBottom = "margin-bottom"
 	propMarginLeft   = "margin-left"
+	// RN marginHorizontal/marginVertical 简写（CSS 无此属性，需展开成逐边）。
+	propMarginHorizontal = "margin-horizontal"
+	propMarginVertical   = "margin-vertical"
 
 	// 定位
 	propPosition = "position"
@@ -111,7 +141,12 @@ const (
 	propTransition = "transition"
 
 	// 阴影
-	propBoxShadow = "box-shadow"
+	propBoxShadow      = "box-shadow"
+	propShadowColor    = "shadow-color"
+	propShadowOffsetX  = "shadow-offset-x"
+	propShadowOffsetY  = "shadow-offset-y"
+	propShadowOpacity  = "shadow-opacity"
+	propShadowRadius   = "shadow-radius"
 )
 
 // flexDirection 是 flex 主轴方向。零值 column 兼容原有纵向布局。
@@ -165,11 +200,13 @@ const (
 )
 
 // positionMode 是定位方式。relative 参与 flex 流（默认），absolute 脱离流并按 inset 定位。
+// sticky 参与 flex 流但在滚动时相对最近 overflow 祖先吸附到 inset 指定的边缘。
 type positionMode int
 
 const (
 	positionRelative positionMode = iota
 	positionAbsolute
+	positionSticky
 )
 
 // overflowMode 是内容溢出策略。
@@ -203,10 +240,14 @@ type boxShadow struct {
 	color            uint32 // ARGB（含 alpha）
 }
 
-// transformSpec 是 2D 变换（translate + 等比 scale）。
+// transformSpec 是 2D 变换（translate + scale + rotate）。
+// scale 为等比因子，scaleX/scaleY 为RN 非等比分量（默认均 1）；
+// 最终水平/垂直缩放 = scale*scaleX / scale*scaleY。
 type transformSpec struct {
 	translateX, translateY float32
-	scale                  float32 // 默认 1
+	scale                  float32 // 等比因子，默认 1
+	scaleX, scaleY         float32 // 非等比分量，默认 1（RN scaleX/scaleY）
+	rotate                 float32 // 度，顺时针；默认 0
 }
 
 // transitionItem 是单条 transition 声明。
@@ -223,8 +264,11 @@ type style struct {
 	hasColor bool
 	bg       uint32 // ARGB
 	hasBg    bool
+	bgImage  backgroundImage // CSS background-image / size / position / repeat
 	width    float32
 	height   float32
+	widthPct  float32 // 百分比宽度（0..100），NaN 表示未设置；非 NaN 时优先于 width
+	heightPct float32 // 百分比高度（0..100），NaN 表示未设置；非 NaN 时优先于 height
 	fontSize int
 	padding  edges // 四边内边距 [top,right,bottom,left]，支持 1~4 值简写
 	bold     bool
@@ -232,9 +276,15 @@ type style struct {
 
 	// 视觉修饰：圆角、描边、阴影
 	radius      float32
+	radiusPct   float32 // 百分比圆角（0..100），NaN=未设置（CSS border-radius:50% 画圆头像）
 	border      uint32 // ARGB
 	hasBorder   bool
 	borderWidth float32
+	// 单边边框：索引 0..3 = top/right/bottom/left；width>0 表示该边单独绘制。
+	// 统一 border-color / border-width 作为四边默认值，单边属性覆盖对应边。
+	edgeW   [4]float32
+	edgeC   [4]uint32
+	hasEdge bool // 是否有任一单边边框属性被声明（绘制走逐边矩形而非统一 stroke）
 	shadow      boxShadow
 	hasShadow   bool
 
@@ -265,6 +315,7 @@ type style struct {
 	// 与"只透传显式样式、不改历史行为"的原则一致）。
 	flexGrow   float32
 	flexShrink float32
+	flexBasis  float32 // NaN=未设置；0 表示 flex:1 的 basis:0（从 Content 改为 0）
 	minWidth   float32
 	maxWidth   float32
 	minHeight  float32
@@ -282,7 +333,10 @@ func defaultStyle() style {
 	// 内容区被悄悄压缩，子元素溢出错位；Web/Rust 从无此行为。
 	return style{
 		color: argb(255, 0, 0, 0), fontSize: 16,
-		opacity: 1, transform: transformSpec{scale: 1},
+		opacity: 1, transform: transformSpec{scale: 1, scaleX: 1, scaleY: 1},
+		flexBasis: float32(math.NaN()),
+		widthPct:  float32(math.NaN()), heightPct: float32(math.NaN()),
+		radiusPct: float32(math.NaN()),
 	}
 }
 
@@ -314,10 +368,17 @@ func parseStyle(props map[string]any) style {
 			}
 		}
 	}
-	if v, ok := propNum(props[propWidth]); ok {
+	// 背景图链路：解析 url()/data URI 与 size/position/repeat，缺失时用 CSS 默认。
+	s.bgImage = parseBackgroundImage(props)
+	// width/height：数值或 px 为绝对值；"33.3%" 为父容器百分比（RN 井字棋格子写法）。
+	if v, ok := propPercent(props[propWidth]); ok {
+		s.widthPct = float32(v)
+	} else if v, ok := propNum(props[propWidth]); ok {
 		s.width = float32(v)
 	}
-	if v, ok := propNum(props[propHeight]); ok {
+	if v, ok := propPercent(props[propHeight]); ok {
+		s.heightPct = float32(v)
+	} else if v, ok := propNum(props[propHeight]); ok {
 		s.height = float32(v)
 	}
 	if v, ok := propNum(props[propFontSize]); ok && v > 0 {
@@ -334,9 +395,75 @@ func parseStyle(props map[string]any) style {
 			s.padding = edges(sides)
 		}
 	}
+	// 逐边 padding 与 RN 水平/垂直简写：级联顺序与 CSS/margin 一致，
+	// 简写先解析，再由 horizontal/vertical 覆盖左右/上下，最后逐边最高优先级。
+	// 这些属性过去被三端静默忽略（Style struct 与三端解析器都没有），导致
+	// Shop-React-Native 等 RN app 的 paddingHorizontal 布局完全失效。
+	if v, ok := propNum(props[propPaddingHorizontal]); ok && v >= 0 {
+		s.padding[1], s.padding[3] = float32(v), float32(v) // right, left
+	}
+	if v, ok := propNum(props[propPaddingVertical]); ok && v >= 0 {
+		s.padding[0], s.padding[2] = float32(v), float32(v) // top, bottom
+	}
+	if v, ok := propNum(props[propPaddingTop]); ok && v >= 0 {
+		s.padding[0] = float32(v)
+	}
+	if v, ok := propNum(props[propPaddingRight]); ok && v >= 0 {
+		s.padding[1] = float32(v)
+	}
+	if v, ok := propNum(props[propPaddingBottom]); ok && v >= 0 {
+		s.padding[2] = float32(v)
+	}
+	if v, ok := propNum(props[propPaddingLeft]); ok && v >= 0 {
+		s.padding[3] = float32(v)
+	}
+	// flex 简写（CSS / React Native Yoga 标准写法）：
+	//   flex:<number>  == flex-grow:<n> flex-shrink:1 flex-basis:0
+	//   flex:none      == 0 0 auto；flex:auto == 1 1 auto
+	//   flex:<g> <s> <basis> 三值形式
+	// 显式 flex-grow/flex-shrink/flex-basis 在其后解析，可覆盖简写值。
+	// 注意：flex:1 的 basis 必须是 0（不是 Content）——否则等分容器里
+	// 各按钮按内容宽度打底，只有剩余空间被 grow 分配，视觉上挤成一团。
+	if v, ok := props[propFlex]; ok {
+		switch f := v.(type) {
+		case string:
+			switch strings.ToLower(strings.TrimSpace(f)) {
+			case "none":
+				s.flexGrow, s.flexShrink, s.flexBasis = 0, 0, 0
+			case "auto":
+				s.flexGrow, s.flexShrink = 1, 1
+			default:
+				// 数值或空格分隔的多值
+				parts := strings.Fields(f)
+				if len(parts) == 1 {
+					if n, err := strconv.ParseFloat(parts[0], 64); err == nil {
+						s.flexGrow, s.flexShrink, s.flexBasis = float32(n), 1, 0
+					}
+				} else if len(parts) >= 2 {
+					g, e1 := strconv.ParseFloat(parts[0], 64)
+					sh, e2 := strconv.ParseFloat(parts[1], 64)
+					if e1 == nil && e2 == nil {
+						s.flexGrow, s.flexShrink = float32(g), float32(sh)
+					}
+					if len(parts) >= 3 {
+						if b, e3 := propNum(parts[2]); e3 {
+							s.flexBasis = float32(b)
+						}
+					}
+				}
+			}
+		default:
+			if n, ok := propNum(v); ok {
+				s.flexGrow, s.flexShrink, s.flexBasis = float32(n), 1, 0
+			}
+		}
+	}
 	// flex 弹性与 min/max 约束：数值或 px 字符串；缺省 NaN 表示未设置。
 	if v, ok := propNum(props[propFlexGrow]); ok {
 		s.flexGrow = float32(v)
+	}
+	if v, ok := propNum(props[propFlexBasis]); ok {
+		s.flexBasis = float32(v)
 	}
 	if v, ok := propNum(props[propFlexShrink]); ok {
 		s.flexShrink = float32(v)
@@ -363,6 +490,14 @@ func parseStyle(props map[string]any) style {
 			}
 			s.margin = edges(sides)
 		}
+	}
+	// RN marginHorizontal/marginVertical 在简写之后、逐边之前覆盖（与 CSS 级联顺序一致）。
+	// 这些键过去被三端静默忽略，cavos-mobile 等 RN app 的 scrollView 横向内缩完全失效。
+	if v, ok := propNum(props[propMarginHorizontal]); ok && v >= 0 {
+		s.margin[1], s.margin[3] = float32(v), float32(v) // right, left
+	}
+	if v, ok := propNum(props[propMarginVertical]); ok && v >= 0 {
+		s.margin[0], s.margin[2] = float32(v), float32(v) // top, bottom
 	}
 	if v, ok := propNum(props[propMarginTop]); ok && v > 0 {
 		s.margin[0] = float32(v)
@@ -391,7 +526,9 @@ func parseStyle(props map[string]any) style {
 			s.opacity = 1
 		}
 	}
-	if v, ok := propNum(props[propRadius]); ok && v >= 0 {
+	if v, ok := propPercent(props[propRadius]); ok && v >= 0 {
+		s.radiusPct = float32(v) // 百分比圆角：绘制时按盒子短边换算（CSS border-radius:50% 画圆）
+	} else if v, ok := propNum(props[propRadius]); ok && v >= 0 {
 		s.radius = float32(v)
 	}
 	if v, ok := propNum(props[propBorderWidth]); ok && v > 0 {
@@ -402,9 +539,43 @@ func parseStyle(props map[string]any) style {
 			s.border, s.hasBorder = c, true
 		}
 	}
-	// 定位
-	if v, ok := propString(props[propPosition]); ok && strings.EqualFold(strings.TrimSpace(v), "absolute") {
-		s.position = positionAbsolute
+	// 单边边框：border-color / border 作为四边默认色，border-width 作为默认宽，
+	// 各边专属属性覆盖。这样 RN 的 borderBottomWidth+borderColor 得到「只有底边」。
+	defColor := uint32(0xff000000)
+	if s.hasBorder {
+		defColor = s.border
+	}
+	if v, ok := propString(props[propBorderColor]); ok {
+		if c, ok := parseColor(v); ok {
+			defColor = c
+		}
+	}
+	for i := 0; i < 4; i++ {
+		s.edgeW[i] = s.borderWidth
+		s.edgeC[i] = defColor
+	}
+	for i, key := range []string{propBorderTopWidth, propBorderRightWidth, propBorderBottomWidth, propBorderLeftWidth} {
+		if v, ok := propNum(props[key]); ok && v >= 0 {
+			s.edgeW[i] = float32(v)
+			s.hasEdge = true
+		}
+	}
+	for i, key := range []string{propBorderTopColor, propBorderRightColor, propBorderBottomColor, propBorderLeftColor} {
+		if v, ok := propString(props[key]); ok {
+			if c, ok := parseColor(v); ok {
+				s.edgeC[i] = c
+				s.hasEdge = true
+			}
+		}
+	}
+	// 定位：sticky 参与 flex 流（Yoga 保持 relative），吸附在坐标 walk 阶段处理。
+	if v, ok := propString(props[propPosition]); ok {
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "absolute":
+			s.position = positionAbsolute
+		case "sticky":
+			s.position = positionSticky
+		}
 	}
 	s.inset = edges{
 		propNumAuto(props[propTop]), propNumAuto(props[propRight]),
@@ -433,8 +604,18 @@ func parseStyle(props map[string]any) style {
 	if v, ok := propString(props[propTransform]); ok {
 		s.transform = parseTransform(v)
 	}
+	hasBoxShadow := false
 	if v, ok := propString(props[propBoxShadow]); ok && strings.TrimSpace(v) != "" && !strings.EqualFold(strings.TrimSpace(v), "none") {
 		if sh, ok := parseBoxShadow(v); ok {
+			s.shadow, s.hasShadow = sh, true
+			hasBoxShadow = true
+		}
+	}
+	// RN 拆分阴影（Shop-React-Native 卡片写法）：shadowColor + shadowOffset{x,y} +
+	// shadowOpacity + shadowRadius。GX 静态 prop 只传字符串，offset 扁平化为
+	// shadow-offset-x/y。无显式 box-shadow 时合成到 boxShadow，复用三端绘制管线。
+	if !hasBoxShadow {
+		if sh, ok := rnShadowFromProps(props); ok {
 			s.shadow, s.hasShadow = sh, true
 		}
 	}
@@ -613,9 +794,10 @@ func propNumAuto(v any) float32 {
 	return float32(math.NaN())
 }
 
-// parseTransform 解析 transform 字符串，支持 translate(x,y) / translateX/Y / scale。
+// parseTransform 解析 transform 字符串，支持 translate(x,y) / translateX/Y /
+// scale(s) / scale(sx,sy) / scaleX(x) / scaleY(y) / rotate。
 func parseTransform(s string) transformSpec {
-	t := transformSpec{scale: 1}
+	t := transformSpec{scale: 1, scaleX: 1, scaleY: 1}
 	low := strings.ToLower(s)
 	// translate(10px, -4px)
 	if i := strings.Index(low, "translate("); i >= 0 {
@@ -650,12 +832,66 @@ func parseTransform(s string) transformSpec {
 	}
 	if i := strings.Index(low, "scale("); i >= 0 {
 		if j := strings.Index(s[i:], ")"); j > 0 {
-			if v, ok := propNum(s[i+len("scale(") : i+j]); ok && v > 0 {
+			inner := s[i+len("scale(") : i+j]
+			parts := strings.Split(inner, ",")
+			if v, ok := propNum(parts[0]); ok && v > 0 {
 				t.scale = float32(v)
+			}
+			// CSS scale(sx, sy) 双参数：第二参数落到 scaleY。
+			if len(parts) >= 2 {
+				if v, ok := propNum(parts[1]); ok && v > 0 {
+					t.scaleY = float32(v) / t.scale
+				}
 			}
 		}
 	}
+	// RN transform:[{scaleX:x}] / [{scaleY:y}]，非等比缩放。
+	if i := strings.Index(low, "scalex("); i >= 0 {
+		if j := strings.Index(s[i:], ")"); j > 0 {
+			if v, ok := propNum(s[i+len("scalex(") : i+j]); ok {
+				t.scaleX = float32(v)
+			}
+		}
+	}
+	if i := strings.Index(low, "scaley("); i >= 0 {
+		if j := strings.Index(s[i:], ")"); j > 0 {
+			if v, ok := propNum(s[i+len("scaley(") : i+j]); ok {
+				t.scaleY = float32(v)
+			}
+		}
+	}
+	if i := strings.Index(low, "rotate("); i >= 0 {
+		if j := strings.Index(s[i:], ")"); j > 0 {
+			t.rotate = parseAngle(s[i+len("rotate(") : i+j])
+		}
+	}
 	return t
+}
+
+// parseAngle 解析 CSS/RN 角度：deg（默认）、rad、turn，返回度数。
+// RN 的 transform rotate 用字符串 '180deg'，动画插值后的 to_prop 亦走此路径。
+func parseAngle(v string) float32 {
+	v = strings.TrimSpace(strings.ToLower(v))
+	unit := "deg"
+	for _, u := range []string{"deg", "rad", "turn"} {
+		if strings.HasSuffix(v, u) {
+			unit = u
+			v = strings.TrimSpace(v[:len(v)-len(u)])
+			break
+		}
+	}
+	n, err := strconv.ParseFloat(v, 64)
+	if err != nil {
+		return 0
+	}
+	switch unit {
+	case "rad":
+		return float32(n * 180 / math.Pi)
+	case "turn":
+		return float32(n * 360)
+	default:
+		return float32(n)
+	}
 }
 
 // parseBoxShadow 解析 "offsetX offsetY blur spread color"（spread 与 color 可省略）。
@@ -692,6 +928,50 @@ func parseBoxShadow(s string) (boxShadow, bool) {
 		if c, ok := parseColor(colorStr); ok {
 			sh.color = c
 		}
+	}
+	return sh, true
+}
+
+// rnShadowFromProps 把 RN 拆分阴影属性合成 boxShadow。
+// 语义对齐 React Native View shadow props：
+//   shadowColor → 颜色（含 alpha 基线）；shadowOpacity(0..1) → alpha；
+//   shadowOffset{x,y} → offsetX/Y；shadowRadius → blur。
+// 至少需要 offset 或 radius 之一才视为声明了阴影（RN 中 shadowOpacity 单独不给
+// 一般不显示阴影）。spread 恒为 0（RN 无 spread 概念）。
+func rnShadowFromProps(props map[string]any) (boxShadow, bool) {
+	ox, hasX := propNum(props[propShadowOffsetX])
+	oy, hasY := propNum(props[propShadowOffsetY])
+	radius, hasRadius := propNum(props[propShadowRadius])
+	opacity, hasOpacity := propNum(props[propShadowOpacity])
+	if !hasX && !hasY && !hasRadius {
+		return boxShadow{}, false
+	}
+	sh := boxShadow{}
+	if hasX {
+		sh.offsetX = float32(ox)
+	}
+	if hasY {
+		sh.offsetY = float32(oy)
+	}
+	if hasRadius {
+		sh.blur = float32(radius)
+	}
+	// 默认色：RN 默认 black；alpha 默认 1（有 shadowOpacity 时用它）。
+	sh.color = argb(255, 0, 0, 0)
+	if v, ok := propString(props[propShadowColor]); ok {
+		if c, ok := parseColor(v); ok {
+			sh.color = c
+		}
+	}
+	if hasOpacity {
+		a := int(opacity * 255)
+		if a < 0 {
+			a = 0
+		} else if a > 255 {
+			a = 255
+		}
+		// 保留原色 RGB，仅替换 alpha（对齐 RN shadowOpacity 与色分离语义）。
+		sh.color = argb(uint32(a), (sh.color>>16)&0xff, (sh.color>>8)&0xff, sh.color&0xff)
 	}
 	return sh, true
 }
@@ -778,6 +1058,39 @@ func propNum(v any) (float64, bool) {
 	default:
 		return 0, false
 	}
+}
+
+// hasStrikethrough 解析 text-decoration / text-decoration-line（CSS 简写与长手），
+// 判断文本是否带删除线。大小写不敏感，值可含空格分隔多值（underline line-through）。
+// RN 的 textDecorationLine:"line-through" 与 Web 标准等价。
+func hasStrikethrough(props map[string]any) bool {
+	for _, key := range []string{propTextDecoration, propTextDecorationLine} {
+		v, ok := propString(props[key])
+		if !ok {
+			continue
+		}
+		for _, tok := range strings.Fields(strings.ToLower(v)) {
+			if tok == "line-through" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// propPercent 解析 "33.3%" 形式的百分比，返回百分数值（33.3，非 0..1）。
+// 非字符串、或不带 % 后缀的值返回 false。
+func propPercent(v any) (float64, bool) {
+	s, ok := v.(string)
+	if !ok {
+		return 0, false
+	}
+	t := strings.TrimSpace(s)
+	if !strings.HasSuffix(t, "%") {
+		return 0, false
+	}
+	f, err := strconv.ParseFloat(strings.TrimSuffix(t, "%"), 64)
+	return f, err == nil
 }
 
 // parseColor 解析 #rgb/#rrggbb/#aarrggbb/#rrggbbaa/rgb()/rgba()/命名色 为 ARGB uint32。

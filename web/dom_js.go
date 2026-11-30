@@ -49,6 +49,9 @@ type jsElem struct {
 	// 统一重算 CSS animation，保证自定义关键帧与简写串正确组合。
 	animValue  string
 	animFrames string
+	// RN 拆分阴影：五个属性到达顺序不定，缓存后统一合成 box-shadow。
+	shColor, shOX, shOY, shOpacity, shRadius string
+	explicitShadow                          bool // 显式 box-shadow 优先，屏蔽拆分合成
 }
 
 func newJSDriver(root js.Value) *jsDriver {
@@ -151,6 +154,10 @@ func (d *jsDriver) Create(kind string, id gxscene.NodeID) ElemID {
 			// 原生 button 的默认光标是 default，可点击控件统一 pointer。
 			// 之后 GX 的 cursor 样式属性（isStyleKey）仍可覆盖此默认值。
 			v.Get("style").Call("setProperty", "cursor", "pointer")
+		}
+		// 打上稳定节点 ID，供 relatedTarget / 调试从 DOM 元素反查场景节点。
+		if id != gxscene.NoNode {
+			v.Call("setAttribute", "data-gx-id", id.String())
 		}
 	}
 	e := &jsElem{id: d.next, nodeID: id, v: v, kind: kind, listeners: map[string]js.Func{}}
@@ -349,7 +356,47 @@ func (d *jsDriver) SetAttr(e ElemID, key, value string) {
 		}
 		return
 	}
+	// RN 拆分阴影：五属性到达顺序不定，缓存后统一合成 box-shadow（对齐 animation 模式）。
+	// 与 Skia/Rust 同口径，无显式 box-shadow 时由拆分属性生成阴影。
+	if isRNShadowKey(key) && !el.explicitShadow {
+		lk := strings.ToLower(strings.TrimSpace(key))
+		switch lk {
+		case "shadow-color":
+			el.shColor = value
+		case "shadow-offset-x":
+			el.shOX = value
+		case "shadow-offset-y":
+			el.shOY = value
+		case "shadow-opacity":
+			el.shOpacity = value
+		case "shadow-radius":
+			el.shRadius = value
+		}
+		style := el.v.Get("style")
+		if css := rnShadowCSS(el.shColor, el.shOX, el.shOY, el.shOpacity, el.shRadius); css != "" {
+			style.Call("setProperty", "box-shadow", css)
+		} else {
+			style.Call("removeProperty", "box-shadow")
+		}
+		return
+	}
+	// RN paddingHorizontal/paddingVertical：CSS 无此属性，展开成逐边键 setting
+	// （与 mem 驱动同构；逐边键走下面的通用 isStyleKey 分支）。
+	if edges := expandRNPaddingShorthand(key, value); edges != nil {
+		style := el.v.Get("style")
+		for _, kv := range edges {
+			if kv[1] == "" {
+				style.Call("removeProperty", cssName(kv[0]))
+			} else {
+				style.Call("setProperty", cssName(kv[0]), cssValue(kv[0], kv[1]))
+			}
+		}
+		return
+	}
 	if isStyleKey(key) && !strings.HasPrefix(key, "&:") && !strings.HasPrefix(key, "$:") {
+		if strings.EqualFold(key, "box-shadow") {
+			el.explicitShadow = value != ""
+		}
 		style := el.v.Get("style")
 		if value == "" {
 			style.Call("removeProperty", cssName(key))
@@ -420,6 +467,60 @@ func (d *jsDriver) Listen(e ElemID, event string, cb func(FiredEvent)) {
 	el.listeners[event] = fn
 	d.funcs = append(d.funcs, fn)
 	el.v.Call("addEventListener", event, fn)
+}
+
+// ListenGlobal 在 window/document 上注册全局事件。resize/scroll 及文档生命周期
+// 事件（visibilitychange/load/unload/pageshow/pagehide/error 等）都走这里。
+// 回调补齐 width/height/scrollTop/scrollLeft/visibilityState 等字段后交给后端回投。
+func (d *jsDriver) ListenGlobal(name string, cb func(FiredEvent)) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	fn := js.FuncOf(func(this js.Value, args []js.Value) any {
+		ev := FiredEvent{Name: name, NodeID: 0}
+		// resize：从 window 读视口尺寸；scroll：从 documentElement 读偏移。
+		if name == "resize" {
+			if t := d.win.Get("innerWidth"); t.Truthy() {
+				ev.Width = t.Float()
+			}
+			if t := d.win.Get("innerHeight"); t.Truthy() {
+				ev.Height = t.Float()
+			}
+		} else if name == "scroll" {
+			if de := d.doc.Get("documentElement"); de.Truthy() {
+				if t := de.Get("scrollTop"); t.Truthy() {
+					ev.ScrollTop = t.Float()
+				}
+				if t := de.Get("scrollLeft"); t.Truthy() {
+					ev.ScrollLeft = t.Float()
+				}
+			}
+		}
+		// visibilitychange：从 document 读可见性状态。
+		if name == "visibilitychange" || name == "visibilityChange" {
+			if t := d.doc.Get("visibilityState"); t.Truthy() {
+				ev.VisibilityState = t.String()
+			}
+		}
+		// pageshow/pagehide：bfcache 持久态。
+		if name == "pageshow" || name == "pagehide" || name == "pageShow" || name == "pageHide" {
+			if len(args) > 0 && args[0].Get("persisted").Truthy() {
+				ev.Persisted = true
+			}
+		}
+		if len(args) > 0 && args[0].Truthy() {
+			ev.Raw = args[0]
+		}
+		cb(ev)
+		return nil
+	})
+	d.funcs = append(d.funcs, fn)
+	// visibilitychange 只有 document 会触发，其余挂在 window（window 也能收到冒泡的
+	// load/error，但 visibilitychange 必须挂 document）。
+	target := d.win
+	if name == "visibilitychange" || name == "visibilityChange" {
+		target = d.doc
+	}
+	target.Call("addEventListener", name, fn)
 }
 
 func (d *jsDriver) Focus(e ElemID) {
@@ -554,15 +655,202 @@ func mapFiredEvent(name string, id gxscene.NodeID, args []js.Value, doc js.Value
 			ev.Key = t.String()
 		}
 		ev.Mods = readMods(e)
+		// 键盘：物理键码与长按重复。
+		if t := e.Get("code"); t.Truthy() {
+			ev.Code = t.String()
+		}
+		ev.Repeat = e.Get("repeat").Truthy()
+		// 鼠标：连击计数、按键位掩码、相关目标。
+		if t := e.Get("detail"); t.Truthy() {
+			ev.Detail = t.Int()
+		}
+		if t := e.Get("buttons"); t.Truthy() {
+			ev.Buttons = t.Int()
+		}
+		if t := e.Get("relatedTarget"); t.Truthy() {
+			ev.RelatedTarget = nodeIDOfTarget(t)
+		}
+		// 滚轮：deltaX/deltaY/deltaMode。
+		if t := e.Get("deltaX"); t.Truthy() {
+			ev.DeltaX = t.Float()
+		}
+		if t := e.Get("deltaY"); t.Truthy() {
+			ev.DeltaY = t.Float()
+		}
+		if t := e.Get("deltaMode"); t.Truthy() {
+			ev.DeltaMode = t.Int()
+		}
+		// 指针：ID / 类型 / 压力 / 主指针。
+		if t := e.Get("pointerId"); t.Truthy() {
+			ev.PointerID = t.Int()
+		}
+		if t := e.Get("pointerType"); t.Truthy() {
+			ev.PointerType = t.String()
+		}
+		if t := e.Get("pressure"); t.Truthy() {
+			ev.Pressure = t.Float()
+		}
+		ev.IsPrimary = e.Get("isPrimary").Truthy()
+		// 输入类型与插入文本。
+		if t := e.Get("inputType"); t.Truthy() {
+			ev.InputType = t.String()
+		}
+		if t := e.Get("data"); t.Truthy() {
+			ev.Data = t.String()
+		}
+		// 全量事件扩展字段。
+		// 拖放：dataTransfer 序列化为 JSON 字符串（getData("text/plain")）。
+		if t := e.Get("dataTransfer"); t.Truthy() {
+			if text := t.Call("getData", "text/plain"); text.Truthy() {
+				ev.DataTransfer = text.String()
+			}
+		}
+		// 剪贴板：clipboardData.getData("text/plain")。
+		if t := e.Get("clipboardData"); t.Truthy() {
+			if text := t.Call("getData", "text/plain"); text.Truthy() {
+				ev.ClipboardData = text.String()
+			}
+		}
+		// 动画 / 过渡：animationName / propertyName / elapsedTime / pseudoElement。
+		if t := e.Get("animationName"); t.Truthy() {
+			ev.AnimationName = t.String()
+		}
+		if t := e.Get("propertyName"); t.Truthy() {
+			ev.PropertyName = t.String()
+		}
+		if t := e.Get("elapsedTime"); t.Truthy() {
+			ev.ElapsedTime = t.Float()
+		}
+		if t := e.Get("pseudoElement"); t.Truthy() {
+			ev.PseudoElement = t.String()
+		}
+		// 合成输入：composition 事件用 data 承载正在组合的文本。
+		if gxscene.NormalizeEventName(name).Is(gxscene.EvCompositionStart) ||
+			gxscene.NormalizeEventName(name).Is(gxscene.EvCompositionUpdate) ||
+			gxscene.NormalizeEventName(name).Is(gxscene.EvCompositionEnd) {
+			if t := e.Get("data"); t.Truthy() {
+				ev.CompositionData = t.String()
+			}
+		}
+		// 可见性 / 页面持久态。
+		if t := e.Get("visibilityState"); t.Truthy() {
+			ev.VisibilityState = t.String()
+		}
+		ev.Persisted = e.Get("persisted").Truthy()
+		// 媒体：currentTime / duration / volume / muted（来自事件 target）。
+		if t := e.Get("target"); t.Truthy() {
+			if cur := t.Get("currentTime"); cur.Truthy() {
+				ev.CurrentTime = cur.Float()
+			}
+			if dur := t.Get("duration"); dur.Truthy() {
+				ev.Duration = dur.Float()
+			}
+			if vol := t.Get("volume"); vol.Truthy() {
+				ev.Volume = vol.Float()
+			}
+			ev.Muted = t.Get("muted").Truthy()
+		}
+		// 触摸：touches / changedTouches（TouchList → []TouchPoint）。
+		if t := e.Get("touches"); t.Truthy() {
+			ev.Touches = readTouches(t)
+		}
+		if t := e.Get("changedTouches"); t.Truthy() {
+			ev.ChangedTouches = readTouches(t)
+		}
 		target := e.Get("target")
 		if target.Truthy() {
 			if t := target.Get("value"); t.Truthy() {
 				ev.Value = t.String()
 			}
+			// checkbox/radio 选中态。
+			if t := target.Get("checked"); t.Truthy() {
+				ev.Checked = t.Bool()
+			}
+			// scroll：从滚动目标（元素或 document）读偏移。
+			if t := target.Get("scrollTop"); t.Truthy() {
+				ev.ScrollTop = t.Float()
+			}
+			if t := target.Get("scrollLeft"); t.Truthy() {
+				ev.ScrollLeft = t.Float()
+			}
+			// resize：window 事件 target 为 window，读新视口尺寸。
+			if t := target.Get("innerWidth"); t.Truthy() {
+				ev.Width = t.Float()
+			}
+			if t := target.Get("innerHeight"); t.Truthy() {
+				ev.Height = t.Float()
+			}
 		}
 		ev.Raw = e
 	}
 	return ev
+}
+
+// nodeIDOfTarget 从 DOM target（或其最近的 [data-gx-id] 祖先）读出 gx 节点 ID 字符串。
+// 未标注时返回空串——relatedTarget 属于可选字段，缺失不报错。
+func nodeIDOfTarget(t js.Value) string {
+	if !t.Truthy() {
+		return ""
+	}
+	cur := t
+	for i := 0; i < 6 && cur.Truthy(); i++ {
+		if id := cur.Get("dataset").Get("gxId"); id.Truthy() {
+			return id.String()
+		}
+		if id := cur.Get("getAttribute"); id.Truthy() {
+			v := cur.Call("getAttribute", "data-gx-id")
+			if v.Truthy() {
+				return v.String()
+			}
+		}
+		cur = cur.Get("parentElement")
+	}
+	return ""
+}
+
+// readTouches 把浏览器 TouchList 转成统一的 []gxscene.TouchPoint。
+func readTouches(list js.Value) []gxscene.TouchPoint {
+	n := list.Get("length").Int()
+	if n <= 0 {
+		return nil
+	}
+	out := make([]gxscene.TouchPoint, 0, n)
+	for i := 0; i < n; i++ {
+		t := list.Call("item", i)
+		if !t.Truthy() {
+			continue
+		}
+		p := gxscene.TouchPoint{}
+		if v := t.Get("identifier"); v.Truthy() {
+			p.ID = v.Float()
+		}
+		if v := t.Get("clientX"); v.Truthy() {
+			p.X = v.Float()
+		}
+		if v := t.Get("clientY"); v.Truthy() {
+			p.Y = v.Float()
+		}
+		if v := t.Get("pageX"); v.Truthy() {
+			p.PageX = v.Float()
+		}
+		if v := t.Get("pageY"); v.Truthy() {
+			p.PageY = v.Float()
+		}
+		if v := t.Get("radiusX"); v.Truthy() {
+			p.RadiusX = v.Float()
+		}
+		if v := t.Get("radiusY"); v.Truthy() {
+			p.RadiusY = v.Float()
+		}
+		if v := t.Get("force"); v.Truthy() {
+			p.Force = v.Float()
+		}
+		if v := t.Get("target"); v.Truthy() {
+			p.TargetID = nodeIDOfTarget(v)
+		}
+		out = append(out, p)
+	}
+	return out
 }
 
 func readMods(e js.Value) uint8 {

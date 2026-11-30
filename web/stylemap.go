@@ -15,13 +15,20 @@ import (
 // 额外兼容少量常用键；伪状态子表 "&:x" 也归此列）。纯字符串判断，两驱动共享。
 func isStyleKey(key string) bool {
 	switch strings.ToLower(key) {
-	case "color", "bg", "background", "width", "height", "font-size", "font-family", "weight",
-		"padding", "border-radius", "border", "border-width", "opacity",
+	case "color", "bg", "background", "background-image", "background-size",
+		"background-position", "background-repeat",
+		"width", "height", "font-size", "font-family", "weight",
+		"padding", "padding-top", "padding-right", "padding-bottom", "padding-left",
+		"padding-horizontal", "padding-vertical",
+		"border-radius", "border", "border-width", "border-color", "opacity",
+		"border-top-width", "border-right-width", "border-bottom-width", "border-left-width",
+		"border-top-color", "border-right-color", "border-bottom-color", "border-left-color",
 		"flex-direction", "flex-wrap", "justify-content", "align-items", "align-content",
 		"gap", "row-gap", "column-gap", "position", "top", "right", "bottom", "left",
 		"overflow", "scroll-top", "scroll-left", "transform", "transition", "box-shadow",
 		"flex-grow", "flex-shrink", "min-width", "max-width", "min-height", "max-height",
 		"margin", "margin-top", "margin-bottom", "margin-left", "margin-right",
+		"margin-horizontal", "margin-vertical",
 		"text-align", "line-height", "letter-spacing", "z-index", "cursor",
 		"white-space", "animation", "animation-keyframes", "pointer-events":
 		return true
@@ -312,6 +319,25 @@ func gradientTextEnabled(value string) bool {
 }
 
 // cssName 把 GX 样式名映射到 CSS 属性名。数值型长度由 cssValue 加 px。
+// expandRNPaddingShorthand 把 RN 的 padding-horizontal / padding-vertical 简写
+// 展开成浏览器认识的逐边键（CSS 无 padding-horizontal/vertical）。
+// 返回 nil 表示不是 RN 简写；空 value 也会展开，便于清空时同步删除两条逐边样式。
+// 与 Skia/Rust 的级联顺序一致：简写下层，逐边覆盖优先。
+func expandRNPaddingShorthand(key, value string) [][2]string {
+	switch strings.ToLower(strings.TrimSpace(key)) {
+	case "padding-horizontal":
+		return [][2]string{{"padding-left", value}, {"padding-right", value}}
+	case "padding-vertical":
+		return [][2]string{{"padding-top", value}, {"padding-bottom", value}}
+	// RN marginHorizontal/marginVertical：CSS 无此属性，展开成逐边（cavos-mobile 等 App 高频使用）。
+	case "margin-horizontal":
+		return [][2]string{{"margin-left", value}, {"margin-right", value}}
+	case "margin-vertical":
+		return [][2]string{{"margin-top", value}, {"margin-bottom", value}}
+	}
+	return nil
+}
+
 func cssName(key string) string {
 	switch key {
 	case "bg":
@@ -506,6 +532,77 @@ func parseShadowColor(s string) (r, g, b, a int) {
 func hexByte(s string) int {
 	v, _ := strconv.ParseUint(s, 16, 8)
 	return int(v)
+}
+
+// rnShadowKeys 是 RN 拆分阴影属性（GX kebab 形式）。Web 浏览器不认这些属性，
+// 需由驱动缓存后合成 box-shadow（与 Skia/Rust 的 rnShadowFromProps 同口径）。
+var rnShadowKeys = map[string]bool{
+	"shadow-color": true, "shadow-offset-x": true, "shadow-offset-y": true,
+	"shadow-opacity": true, "shadow-radius": true,
+}
+
+// isRNShadowKey 报告 key 是否为 RN 拆分阴影属性。
+func isRNShadowKey(key string) bool {
+	return rnShadowKeys[strings.ToLower(strings.TrimSpace(key))]
+}
+
+// rnShadowCSS 把 RN 拆分阴影的 5 个值（均可为空串=未设置）合成为 CSS box-shadow。
+// 语义对齐 React Native：shadowColor→颜色，shadowOpacity(0..1)→alpha，
+// shadow-offset-x/y→offset，shadowRadius→blur，spread=0。
+// 返回空串表示未声明阴影（无 offset 且无 radius）。结果经 expandBoxShadow 展开成
+// 与 Skia/Rust 一致的 24 层，保证三端观感相同。
+func rnShadowCSS(color, ox, oy, opacity, radius string) string {
+	ox = strings.TrimSpace(ox)
+	oy = strings.TrimSpace(oy)
+	radius = strings.TrimSpace(radius)
+	if ox == "" && oy == "" && radius == "" {
+		return ""
+	}
+	num := func(v string) float64 {
+		f, _ := strconv.ParseFloat(strings.TrimSuffix(strings.TrimSpace(v), "px"), 64)
+		return f
+	}
+	// RN shadowColor 支持命名色（gray/black/white...），Web parseShadowColor 只认
+	// #/rgb，先补一层常见命名色映射，与 Skia namedColors / Rust 同口径。
+	if named, ok := shadowNamedColor(strings.ToLower(strings.TrimSpace(color))); ok {
+		color = named
+	}
+	r, g, b, a := parseShadowColor(color) // 未设色时返回兜底黑
+	if op := strings.TrimSpace(opacity); op != "" {
+		if f, err := strconv.ParseFloat(op, 64); err == nil {
+			a = int(f * 255)
+			if a < 0 {
+				a = 0
+			} else if a > 255 {
+				a = 255
+			}
+		}
+	}
+	// 用 #rrggbbaa（无逗号）——parseShadowToken 遇逗号会当成"已多层"跳过展开。
+	token := fmt.Sprintf("%gpx %gpx %gpx 0px #%02x%02x%02x%02x",
+		num(ox), num(oy), num(radius), r, g, b, a)
+	return expandBoxShadow(token)
+}
+
+// shadowNamedColor 把常见 CSS/RN 命名色转成 #rrggbb（对齐 Skia namedColors）。
+func shadowNamedColor(s string) (string, bool) {
+	switch s {
+	case "black":
+		return "#000000", true
+	case "white":
+		return "#ffffff", true
+	case "gray", "grey":
+		return "#808080", true
+	case "red":
+		return "#ff0000", true
+	case "green":
+		return "#008000", true
+	case "blue":
+		return "#0000ff", true
+	case "transparent":
+		return "#00000000", true
+	}
+	return "", false
 }
 
 // cssValue 把样式值规整为 CSS 值：纯数字的长度属性补 px；盒模型简写属性支持

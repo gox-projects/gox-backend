@@ -1,6 +1,7 @@
 package skia
 
 import (
+	"math"
 	"strings"
 	"testing"
 
@@ -260,5 +261,241 @@ func TestHitBoxCursorExposed(t *testing.T) {
 		if h.Node.Kind == "btn" && h.Cursor != "pointer" {
 			t.Errorf("btn 命中框 cursor = %q, want pointer", h.Cursor)
 		}
+	}
+}
+
+// TestTextDecorationLineThrough：React Native 完成项用 textDecorationLine:"line-through"
+// （Web 标准 text-decoration:line-through）。CSS 继承属性，写在父节点、由文本子节点继承。
+// 三端需消费：Web 浏览器原生；Skia/Rust 需自行画横线。
+func TestTextDecorationLineThrough(t *testing.T) {
+	cases := map[string]bool{
+		"line-through": true, "underline line-through": true,
+		"LINE-THROUGH": true, "none": false, "underline": false, "": false,
+	}
+	for in, want := range cases {
+		n := boxNode("div", map[string]any{"text-decoration": in}, txtNode("done", nil))
+		eff := inheritedStyle(n, defaultTextStyle())
+		if eff.strikethrough != want {
+			t.Errorf("text-decoration=%q → strikethrough=%v, want %v", in, eff.strikethrough, want)
+		}
+	}
+	// 继承：父节点声明，文本子节点（Props 空）应继承到删除线。
+	parent := boxNode("div", map[string]any{"text-decoration": "line-through"}, txtNode("task", nil))
+	txt := parent.Children[0]
+	inherited := inheritedStyle(parent, defaultTextStyle())
+	childEff := inheritedStyle(txt, inherited)
+	if !childEff.strikethrough {
+		t.Error("text-decoration 应从父节点继承到文本子节点")
+	}
+}
+
+// TestTextDecorationLineThroughPaint：端到端验证删除线真的进入绘制日志。
+// 父 div 声明 text-decoration:line-through，文本子节点继承；DrawLog 应含
+// 一条 strikethrough 指令（修复前无此指令，测试失败）。
+func TestTextDecorationLineThroughPaint(t *testing.T) {
+	tpl := gxscene.Template{Ops: []gxscene.Op{
+		{Code: gxscene.OpElem, Arg: "div"},
+		{Code: gxscene.OpAttr, Key: "text-decoration", Arg: "line-through"},
+		{Code: gxscene.OpElem, Arg: "span"},
+		{Code: gxscene.OpChildText, Arg: "done task"},
+		{Code: gxscene.OpClose},
+		{Code: gxscene.OpClose},
+	}}
+	w := NewWindow()
+	app, err := gxapp.OpenWith(gxTestConfig(200, 60), w)
+	if err != nil {
+		t.Fatalf("OpenWith: %v", err)
+	}
+	defer app.Close()
+	if err := app.Render(func() any { return gxscene.Render(tpl) }); err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	found := false
+	for _, op := range w.DrawLog() {
+		if op.Kind == "strikethrough" && op.Name == "done task" {
+			found = true
+			if op.W <= 0 {
+				t.Errorf("删除线宽度应 >0, got %.1f", op.W)
+			}
+		}
+	}
+	if !found {
+		t.Errorf("DrawLog 应含 strikethrough 指令, log=%v", w.DrawLog())
+	}
+}
+
+// TestBorderRadiusPercent：CSS/RN border-radius:"50%" 画圆形头像（Web 原生支持）。
+// 与百分比尺寸同源：propNum/parse_px 不认 %，圆角退化为 0 → 头像变方块。
+func TestBorderRadiusPercent(t *testing.T) {
+	cases := map[string]float32{
+		"50%": 50, "33.3%": 33.3, "100%": 100, "0%": 0,
+	}
+	for in, want := range cases {
+		s := parseStyle(map[string]any{"border-radius": in})
+		if s.radiusPct != want {
+			t.Errorf("border-radius=%q → radiusPct=%v, want %v", in, s.radiusPct, want)
+		}
+	}
+	// 数值/px 仍走绝对值路径，radiusPct 保持 NaN。
+	for _, in := range []string{"12", "8px"} {
+		s := parseStyle(map[string]any{"border-radius": in})
+		if !math.IsNaN(float64(s.radiusPct)) {
+			t.Errorf("border-radius=%q 应为绝对像素, radiusPct=%v", in, s.radiusPct)
+		}
+	}
+}
+
+// TestBorderRadiusPercentPaint：端到端验证百分比圆角进入绘制。
+// 100×100 方块 border-radius:50% 应画出半径 50 的圆角（短边×50%）。
+func TestBorderRadiusPercentPaint(t *testing.T) {
+	tpl := gxscene.Template{Ops: []gxscene.Op{
+		{Code: gxscene.OpElem, Arg: "div"},
+		{Code: gxscene.OpAttr, Key: "width", Arg: "100"},
+		{Code: gxscene.OpAttr, Key: "height", Arg: "100"},
+		{Code: gxscene.OpAttr, Key: "bg", Arg: "#ff0000"},
+		{Code: gxscene.OpAttr, Key: "border-radius", Arg: "50%"},
+		{Code: gxscene.OpClose},
+	}}
+	w := NewWindow()
+	app, err := gxapp.OpenWith(gxTestConfig(200, 200), w)
+	if err != nil {
+		t.Fatalf("OpenWith: %v", err)
+	}
+	defer app.Close()
+	if err := app.Render(func() any { return gxscene.Render(tpl) }); err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	for _, op := range w.DrawLog() {
+		if op.Kind == "rect" && op.Name == "div" {
+			if op.Radius < 49 || op.Radius > 51 {
+				t.Errorf("border-radius:50%% 的 100×100 方块应画 r≈50 圆角, got r=%.1f", op.Radius)
+			}
+			return
+		}
+	}
+	t.Errorf("DrawLog 应含 div rect, log=%v", w.DrawLog())
+}
+
+// TestEdgeBorderParse：RN 列表分隔线写法 borderBottomWidth + borderColor（或 borderBottomColor）。
+// GX 三端只认统一 border/border-width，忽略单边 → 商品列表行之间无分隔线。
+func TestEdgeBorderParse(t *testing.T) {
+	s := parseStyle(map[string]any{
+		"border-bottom-width": "0.5", "border-color": "#cccccc",
+	})
+	if s.edgeW[2] != 0.5 {
+		t.Errorf("border-bottom-width=0.5 → edgeW[bottom]=%v, want 0.5", s.edgeW[2])
+	}
+	if s.edgeC[2] != 0xffcccccc {
+		t.Errorf("border-color 应作为单边默认色 → edgeC[bottom]=%#08x, want #cccccc", s.edgeC[2])
+	}
+	// borderBottomColor 单独覆盖该边，且 borderTopColor 不影响 bottom。
+	s2 := parseStyle(map[string]any{
+		"border-top-width": "1", "border-top-color": "#dbdada",
+		"border-bottom-color": "#ff0000",
+	})
+	if s2.edgeW[0] != 1 || s2.edgeC[0] != 0xffdbdada {
+		t.Errorf("top 边解析错误: edgeW[top]=%v edgeC[top]=%#08x", s2.edgeW[0], s2.edgeC[0])
+	}
+	if s2.edgeW[2] != 0 {
+		t.Errorf("只声明 top width，bottom 不应有边框, edgeW[bottom]=%v", s2.edgeW[2])
+	}
+}
+
+// TestEdgeBorderPaint：端到端验证单边边框进入绘制日志。
+func TestEdgeBorderPaint(t *testing.T) {
+	tpl := gxscene.Template{Ops: []gxscene.Op{
+		{Code: gxscene.OpElem, Arg: "div"},
+		{Code: gxscene.OpAttr, Key: "width", Arg: "80"},
+		{Code: gxscene.OpAttr, Key: "height", Arg: "20"},
+		{Code: gxscene.OpAttr, Key: "border-bottom-width", Arg: "0.5"},
+		{Code: gxscene.OpAttr, Key: "border-bottom-color", Arg: "#cccccc"},
+		{Code: gxscene.OpClose},
+	}}
+	w := NewWindow()
+	app, err := gxapp.OpenWith(gxTestConfig(200, 100), w)
+	if err != nil {
+		t.Fatalf("OpenWith: %v", err)
+	}
+	defer app.Close()
+	if err := app.Render(func() any { return gxscene.Render(tpl) }); err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	found := false
+	for _, op := range w.DrawLog() {
+		if op.Kind == "border-edge" && op.Name == "bottom" && op.W > 0 && op.H > 0 && op.H < 2 {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("DrawLog 应含 bottom 单边边框（细横条）, log=%v", w.DrawLog())
+	}
+}
+
+// TestRNShadowProps：RN 拆分阴影 shadowColor/shadowOffset/{x,y}/shadowOpacity/shadowRadius
+// （Shop-React-Native 卡片样式高频写法）。GX 三端只认统一 box-shadow，拆分写法被忽略 →
+// 卡片阴影消失。应合成到 boxShadow：offset=(x,y), blur=radius, color alpha=opacity。
+func TestRNShadowProps(t *testing.T) {
+	s := parseStyle(map[string]any{
+		"shadow-color":    "gray",
+		"shadow-offset-x": "1.5",
+		"shadow-offset-y": "1",
+		"shadow-opacity":  "0.5",
+		"shadow-radius":   "2",
+	})
+	if !s.hasShadow {
+		t.Fatal("拆分阴影应合成 hasShadow=true")
+	}
+	if s.shadow.offsetX != 1.5 || s.shadow.offsetY != 1 {
+		t.Errorf("offset 应为 (1.5, 1), got (%.1f, %.1f)", s.shadow.offsetX, s.shadow.offsetY)
+	}
+	if s.shadow.blur != 2 {
+		t.Errorf("blur 应等于 shadow-radius=2, got %.1f", s.shadow.blur)
+	}
+	// color alpha = opacity(0..1) → 0..255；gray = 0x808080
+	a := (s.shadow.color >> 24) & 0xff
+	if a < 120 || a > 135 {
+		t.Errorf("alpha 应≈128 (opacity 0.5), got %d (color=%#08x)", a, s.shadow.color)
+	}
+	// 统一 box-shadow 仍优先（显式 box-shadow 不被拆分覆盖）。
+	s2 := parseStyle(map[string]any{
+		"box-shadow":      "0 2px 4px 0 rgba(0,0,0,0.3)",
+		"shadow-color":    "red",
+		"shadow-offset-x": "5",
+	})
+	if s2.shadow.offsetX != 0 {
+		t.Errorf("显式 box-shadow 应优先, offsetX=%v", s2.shadow.offsetX)
+	}
+}
+
+// TestRNShadowPropsPaint：端到端验证拆分阴影进入绘制（shadow DrawOp）。
+func TestRNShadowPropsPaint(t *testing.T) {
+	tpl := gxscene.Template{Ops: []gxscene.Op{
+		{Code: gxscene.OpElem, Arg: "div"},
+		{Code: gxscene.OpAttr, Key: "width", Arg: "100"},
+		{Code: gxscene.OpAttr, Key: "height", Arg: "40"},
+		{Code: gxscene.OpAttr, Key: "bg", Arg: "#ffffff"},
+		{Code: gxscene.OpAttr, Key: "shadow-color", Arg: "gray"},
+		{Code: gxscene.OpAttr, Key: "shadow-offset-x", Arg: "1.5"},
+		{Code: gxscene.OpAttr, Key: "shadow-offset-y", Arg: "1"},
+		{Code: gxscene.OpAttr, Key: "shadow-opacity", Arg: "0.5"},
+		{Code: gxscene.OpClose},
+	}}
+	w := NewWindow()
+	app, err := gxapp.OpenWith(gxTestConfig(200, 100), w)
+	if err != nil {
+		t.Fatalf("OpenWith: %v", err)
+	}
+	defer app.Close()
+	if err := app.Render(func() any { return gxscene.Render(tpl) }); err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	found := false
+	for _, op := range w.DrawLog() {
+		if op.Kind == "shadow" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("DrawLog 应含 shadow 指令（拆分阴影合成）, log=%v", w.DrawLog())
 	}
 }
