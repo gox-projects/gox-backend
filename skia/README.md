@@ -2,6 +2,8 @@
 
 基于真实 [Skia](https://skia.org/)（`github.com/pekim/go-skia` CGO 绑定）的 gox 渲染后端，实现 `gxapp.Window`。
 
+> **当前角色**：GX 生产桌面与 probe/离屏回归已统一走 Rust/wgpu 单轨（无硬件 GPU 时 llvmpipe 软件模拟）。本后端代码**保留**，用于 `gox-probe snapshot/run` 的声明式场景探针与 `threeway-parity.sh` 的样式语义交叉校验，不再是第二套生产/回归后端。下文描述其自身能力，读时请以此为前提。
+
 **本目录是完全自包含的独立 Go module**，可整体切到其他仓库：
 
 - 依赖方向严格单向：`本后端 → gox host runtime`，host 不知道后端存在。
@@ -75,13 +77,13 @@ _ = w.DrawLog() // 最近一帧的绘制指令（观测面）
 
 未列出的属性被忽略。这些是后端与业务之间的约定，**不属于 host 协议**——换后端时样式约定可完全不同。
 
-高级样式（`position:absolute` + inset、`overflow` + 虚拟滚动、`transition` 动画、`box-shadow`、`transform`、`opacity`）的完整约定见 [docs/STYLE.md](../../docs/STYLE.md)，两个后端语义一致。
+高级样式（`position:absolute` + inset、`overflow` + 虚拟滚动、`transition` 动画、`box-shadow`、`transform`、`opacity`）的完整约定见 [gox-core docs/STYLE.md](../../gox-core/docs/STYLE.md)，三端语义一致（Skia 现仅作语义交叉校验）。
 
 ## 预制控件库（`widgets` 子包）
 
 `skia/widgets` 提供一组跨后端通用的预制组件。组件是纯函数 `func(gxscene.Props) *gxscene.Instance`，产出「带样式属性的场景树」，后端零侵入；所有交互组件都是**受控**的：业务用 signal 持有状态，通过 `Bind*` 把 setter 包装成事件 handler 回传。
 
-**视觉风格贴近 Apple HIG 深色模式**：中性灰系统色分层（窗口/分组/卡片/填充）、系统语义色（蓝/绿/红/橙/紫…）、连续大圆角、柔和多层阴影、`#rrggbbaa` 半透明材质近似毛玻璃、8pt 间距标度。常量集中在 `apple_theme.go`（`Apple*` / `Radius*` / `Shadow*` / `Space*`）；`Theme*` 保留旧名兼容业务，取值指向 Apple 系统色。详见 [docs/APPLE_DESIGN.md](../../docs/APPLE_DESIGN.md)。
+**视觉风格贴近 Apple HIG 深色模式**：中性灰系统色分层（窗口/分组/卡片/填充）、系统语义色（蓝/绿/红/橙/紫…）、连续大圆角、柔和多层阴影、`#rrggbbaa` 半透明材质近似毛玻璃、8pt 间距标度。常量集中在 `apple_theme.go`（`Apple*` / `Radius*` / `Shadow*` / `Space*`）；`Theme*` 保留旧名兼容业务，取值指向 Apple 系统色。详见 [gox-core docs/APPLE_DESIGN.md](../../gox-core/docs/APPLE_DESIGN.md)。
 
 | 分类 | 组件 | 关键 props |
 |---|---|---|

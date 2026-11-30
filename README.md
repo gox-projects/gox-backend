@@ -20,6 +20,14 @@ gox-backend/
 
 各后端只依赖 `gox-core` 的 `gxapp.Backend` 契约，core 对后端零编译依赖。
 
+## 后端角色（当前收敛状态）
+
+- **Rust/wgpu（`rust/` + `gpu/`）**：生产桌面 app 与 probe/离屏自动化回归的**唯一渲染后端**（`gxapp.Use(rb.NewBackend())`）。无硬件 GPU 时由 Mesa llvmpipe 软件模拟，仍是同一套 WGSL 管线。
+- **Skia（`skia/`）**：后端代码保留，用于 `gox-probe snapshot/run` 的声明式场景探针与 `threeway-parity.sh` 的样式语义交叉校验（rect/text-dy/order/hit 在 Skia/Yoga 与 Rust/Taffy 两套布局引擎上一致），**不是第二套生产/回归后端**。
+- **Web/wasm（`web/`）**：浏览器目标，保留。
+
+三端能力矩阵、Offscreen 模式与已知边界见 [gox-probe README](https://github.com/robertpanvip/gox-sample/blob/main/cmd/gox-probe/README.md)。
+
 ## 仓库布局
 
 三仓需相邻放置（同一父目录下），`go.mod` 用相对路径 `replace` 互相引用：

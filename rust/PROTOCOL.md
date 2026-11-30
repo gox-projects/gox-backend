@@ -171,7 +171,7 @@ StringPool 编码与 v1 相同（`u16 长度 + 字节`）。
 
 ### 样式属性（零协议改动）
 
-所有样式都走 Props 全量透传，新属性无需改本协议编码。`position:absolute`/inset、`overflow`/`scroll-top`（虚拟滚动容器）、`transition`（后端有状态插值）、`box-shadow`、`transform`、`opacity` 的完整语义与两端一致性约定见 [docs/STYLE.md](../../docs/STYLE.md)。
+所有样式都走 Props 全量透传，新属性无需改本协议编码。`position:absolute`/inset、`overflow`/`scroll-top`（虚拟滚动容器）、`transition`（后端有状态插值）、`box-shadow`、`transform`、`opacity` 的完整语义与三端一致性约定见 [gox-core docs/STYLE.md](../../gox-core/docs/STYLE.md)。
 
 ### C ABI（不变）
 

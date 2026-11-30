@@ -13,14 +13,19 @@
    实现**不同时编译**，由打包命令选定，包体积各自最小：
 
    ```bash
-   # GPU 版（默认）
+   # GPU 版（默认，GX 桌面与自动化回归用这一套）
    cargo build --release
-   # CPU 版（无 wgpu 依赖，体积极小；离屏光栅）
+   # CPU 版（无 wgpu 依赖，体积极小；crate 级可选能力，非 GX 验收后端）
    cargo build --release --no-default-features --features cpu
    ```
 
    GPU 构建下适配器不可用直接报错返回，不静默回退。API（`GpuFrame` /
    C ABI）在两种构建下完全一致，调用方代码零改动。
+
+   > **与 GX 后端收敛的关系**：GX 生产桌面与 probe/离屏回归**只走 GPU 版**
+   > （`gxapp.Use(rb.NewBackend())`）；无硬件 GPU 时用 Mesa llvmpipe 软件模拟，
+   > 仍是同一套 WGSL 管线。上面的 CPU feature 是 crate 打包期可选能力（体积敏感
+   > 场景、crate 单测用），**不是第二套 GX 渲染后端**，不参与 GX app 回归。
 3. **独立抽离**：三种消费方式——
    - **rlib**：Rust 后端（`rust`）`use gx_gpu` 直接驱动；
    - **staticlib**：Go 侧 CGO（含 `skia` 的 Go 桌面端）链接
@@ -92,7 +97,7 @@ C ABI（`gx_gpu.h` 语义）新增：
 - `gx_gpu_offscreen_render_scene`（Rust 后端侧）—— 真实场景树 → Renderer::prepare → GpuFrame → 离屏渲染 → RGBA 回读；
 - `gx_gpu_offscreen_available()` —— 探测 adapter，无则明确返回 0（**不静默回退 CPU**）。
 
-Rust 后端在 `gx_offscreen_render_scene` 里复用完整场景→GpuFrame 链路（`OffscreenProvider` 让 Renderer 跳过 surface 创建，`prepare()` 不碰 surface），再走 `gx_gpu::Offscreen` 真实 GPU 管线。Skia CPU 离屏与 GPU 离屏分别测试、互不替代——**CPU 通过不代表 GPU 正确**。
+Rust 后端在 `gx_offscreen_render_scene` 里复用完整场景→GpuFrame 链路（`OffscreenProvider` 让 Renderer 跳过 surface 创建，`prepare()` 不碰 surface），再走 `gx_gpu::Offscreen` 真实 GPU 管线。GX 的 probe/离屏回归只走这条 GPU 路径（软件执行由 llvmpipe 承担），不再并行跑 Skia CPU 离屏。
 
 单测 `offscreen_readback_reflects_real_gpu_draw` 验证回读像素反映真实 quad 绘制（quad 内红、外黑），无 adapter 环境 skip。
 
