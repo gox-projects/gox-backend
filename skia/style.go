@@ -119,6 +119,9 @@ const (
 	propMarginRight  = "margin-right"
 	propMarginBottom = "margin-bottom"
 	propMarginLeft   = "margin-left"
+	// RN marginHorizontal/marginVertical 简写（CSS 无此属性，需展开成逐边）。
+	propMarginHorizontal = "margin-horizontal"
+	propMarginVertical   = "margin-vertical"
 
 	// 定位
 	propPosition = "position"
@@ -483,6 +486,14 @@ func parseStyle(props map[string]any) style {
 			}
 			s.margin = edges(sides)
 		}
+	}
+	// RN marginHorizontal/marginVertical 在简写之后、逐边之前覆盖（与 CSS 级联顺序一致）。
+	// 这些键过去被三端静默忽略，cavos-mobile 等 RN app 的 scrollView 横向内缩完全失效。
+	if v, ok := propNum(props[propMarginHorizontal]); ok && v >= 0 {
+		s.margin[1], s.margin[3] = float32(v), float32(v) // right, left
+	}
+	if v, ok := propNum(props[propMarginVertical]); ok && v >= 0 {
+		s.margin[0], s.margin[2] = float32(v), float32(v) // top, bottom
 	}
 	if v, ok := propNum(props[propMarginTop]); ok && v > 0 {
 		s.margin[0] = float32(v)

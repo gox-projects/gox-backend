@@ -39,6 +39,8 @@ const LAYOUT_PROPS: &[&str] = &[
     "margin-right",
     "margin-bottom",
     "margin-left",
+    "margin-horizontal",
+    "margin-vertical",
     // flex 布局
     "gap",
     "row-gap",

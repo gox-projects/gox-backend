@@ -1080,6 +1080,18 @@ impl DisplayList {
                         bottom: auto_zero,
                         left: auto_zero,
                     });
+            // RN marginHorizontal/marginVertical：简写之后、逐边之前覆盖（CSS 级联顺序）。
+            // cavos-mobile 等 RN app 用它做 scrollView 横向内缩，过去三端静默忽略。
+            if let Some(v) = p("margin-horizontal").and_then(parse_px) {
+                let d = length(v.max(0.0));
+                margin_rect.right = d;
+                margin_rect.left = d;
+            }
+            if let Some(v) = p("margin-vertical").and_then(parse_px) {
+                let d = length(v.max(0.0));
+                margin_rect.top = d;
+                margin_rect.bottom = d;
+            }
             for (i, key) in ["margin-top", "margin-right", "margin-bottom", "margin-left"]
                 .iter()
                 .enumerate()

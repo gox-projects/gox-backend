@@ -1642,6 +1642,53 @@
           "value": "translateX(-40px)"
         }
       ]
+    },
+    {
+      "name": "margin-rn-horizontal-vertical",
+      "_comment": "RN marginHorizontal/marginVertical 简写（cavos-mobile Investments.js:437 scrollView marginHorizontal:10、Send.js:955 summaryDivider marginVertical:12，全 App 出现 14 次）。三端必须展开成逐边 margin 并参与布局，否则卡片贴边/分割线无间距。",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "200",
+          "height": "100"
+        },
+        "children": [
+          {
+            "kind": "div",
+            "name": "marginCard",
+            "props": {
+              "bg": "#a855f7",
+              "width": "10",
+              "height": "10",
+              "margin-horizontal": "20",
+              "margin-vertical": "10"
+            }
+          }
+        ]
+      },
+      "expect": [
+        {
+          "kind": "rect",
+          "bg": "#a855f7",
+          "x": 20,
+          "y": 10,
+          "w": 10,
+          "h": 10,
+          "tol": 1
+        },
+        {
+          "kind": "style",
+          "name": "marginCard",
+          "prop": "margin-horizontal",
+          "value": "20"
+        },
+        {
+          "kind": "style",
+          "name": "marginCard",
+          "prop": "margin-vertical",
+          "value": "10"
+        }
+      ]
     }
   ]
 }

@@ -28,6 +28,7 @@ func isStyleKey(key string) bool {
 		"overflow", "scroll-top", "scroll-left", "transform", "transition", "box-shadow",
 		"flex-grow", "flex-shrink", "min-width", "max-width", "min-height", "max-height",
 		"margin", "margin-top", "margin-bottom", "margin-left", "margin-right",
+		"margin-horizontal", "margin-vertical",
 		"text-align", "line-height", "letter-spacing", "z-index", "cursor",
 		"white-space", "animation", "animation-keyframes", "pointer-events":
 		return true
@@ -328,6 +329,11 @@ func expandRNPaddingShorthand(key, value string) [][2]string {
 		return [][2]string{{"padding-left", value}, {"padding-right", value}}
 	case "padding-vertical":
 		return [][2]string{{"padding-top", value}, {"padding-bottom", value}}
+	// RN marginHorizontal/marginVertical：CSS 无此属性，展开成逐边（cavos-mobile 等 App 高频使用）。
+	case "margin-horizontal":
+		return [][2]string{{"margin-left", value}, {"margin-right", value}}
+	case "margin-vertical":
+		return [][2]string{{"margin-top", value}, {"margin-bottom", value}}
 	}
 	return nil
 }
