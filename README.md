@@ -1,6 +1,6 @@
 # gox-backend
 
-GOX 的渲染后端实现仓。从 [gox](https://github.com/robertpanvip/gox-sample) 仓拆出，与 [gox-core](https://github.com/robertpanvip/gox-core) 共同构成三仓布局。
+GoX 的渲染后端实现仓。与原单体仓拆分后，和 [gox-core](https://github.com/robertpanvip/gox-core)（编译器 / 运行时）、[gox-sample](https://github.com/robertpanvip/gox-sample)（命令行工具 / 平台示例）共同构成三仓布局。
 
 ## 目录结构
 
@@ -26,9 +26,9 @@ gox-backend/
 
 ```
 <parent>/
-├── gox-core/
-├── gox-backend/     ← 本仓
-└── gox/
+├── gox-core/       编译器 / 运行时 / 组件库
+├── gox-backend/    ← 本仓（渲染后端）
+└── gox-sample/     命令行工具 / 平台示例
 ```
 
 ## 构建与测试
