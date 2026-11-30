@@ -228,9 +228,42 @@ impl Renderer {
             }
             .expect("create_surface"))
         };
-        // Bgra8Unorm（非 sRGB target）：写入即显示，gamma 空间混合——与
-        // tiny-skia/Skia raster 旧管线同口径，也避免 glyphon 文本双次提亮。
-        let fmt = TextureFormat::Bgra8Unorm;
+        // 目标格式必须从 surface 实际支持集合中选，不能硬编码 Bgra8Unorm。
+        // Android Vulkan（如 Adreno 650）的 surface 常只支持 Rgba8Unorm 系，
+        // 硬编码 Bgra8Unorm 会让 Surface::configure 抛 Validation Error → panic
+        // （gx_android_new 初始化失败、黑屏）。
+        // 选择优先级：Bgra8Unorm（桌面/GL 旧口径，gamma 空间混合、避免文本双次提亮）
+        //   → Rgba8Unorm → 任意受支持的 8bit UNORM → caps.formats[0]。
+        // 注意：离屏提供者（offscreen=true）没有 surface，沿用 Bgra8Unorm 约定。
+        let fmt = surface
+            .as_ref()
+            .map(|s| {
+                let caps = s.get_capabilities(&adapter);
+                let preferred = [
+                    TextureFormat::Bgra8Unorm,
+                    TextureFormat::Rgba8Unorm,
+                    TextureFormat::Bgra8UnormSrgb,
+                    TextureFormat::Rgba8UnormSrgb,
+                ];
+                preferred
+                    .iter()
+                    .copied()
+                    .find(|f| caps.formats.contains(f))
+                    .or_else(|| {
+                        caps.formats.iter().copied().find(|f| {
+                            matches!(
+                                f,
+                                TextureFormat::Rgba8Unorm
+                                    | TextureFormat::Bgra8Unorm
+                                    | TextureFormat::Rgba8UnormSrgb
+                                    | TextureFormat::Bgra8UnormSrgb
+                            )
+                        })
+                    })
+                    .unwrap_or(caps.formats[0])
+            })
+            .unwrap_or(TextureFormat::Bgra8Unorm);
+        eprintln!("[rust-backend] surface format: {fmt:?}");
         let config = SurfaceConfiguration {
             usage: TextureUsages::RENDER_ATTACHMENT,
             format: fmt,
@@ -1513,7 +1546,9 @@ impl Renderer {
     pub fn render_offscreen_rgba(&mut self, frame: &gx_gpu::GpuFrame) -> Result<Vec<u8>, String> {
         let w = frame.w.max(1);
         let h = frame.h.max(1);
-        let format = wgpu::TextureFormat::Bgra8Unorm;
+        // 离屏 texture 必须与本 Renderer 的 atlas/glyph 管线同格式（atlas 在
+        // new() 时按 config.format 创建），否则文字通道错位。复用 config.format。
+        let format = self.config.format;
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("gx-offscreen-target"),
             size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
@@ -1591,9 +1626,17 @@ impl Renderer {
         let mut out = Vec::with_capacity(bytes_per_row as usize * h as usize);
         for y in 0..h as usize {
             let row = &mapped[y * padded as usize..y * padded as usize + bytes_per_row as usize];
-            // 目标是 Bgra8Unorm：BGR→RGB，得到统一 RGBA8888。
+            // BGRA 目标才做 BGR→RGB 交换；RGBA 目标直接拷贝，统一输出 RGBA8888。
+            let bgra = matches!(
+                format,
+                TextureFormat::Bgra8Unorm | TextureFormat::Bgra8UnormSrgb
+            );
             for px in row.chunks_exact(4) {
-                out.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
+                if bgra {
+                    out.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
+                } else {
+                    out.extend_from_slice(&[px[0], px[1], px[2], px[3]]);
+                }
             }
         }
         drop(mapped);
