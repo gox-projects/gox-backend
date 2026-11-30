@@ -1901,6 +1901,66 @@ pub extern "C" fn gx_offscreen_render_scene(
     0
 }
 
+/// GPU 离屏导出全节点布局盒（probe 位置断言用）。
+///
+/// 与 gx_offscreen_render_scene 同源：new Renderer → apply_frame → prepare，
+/// 从 renderer.display.node_boxes（scan 全树收集，含无事件的静态 div/span）
+/// 序列化出 JSON：{"w":..,"h":..,"boxes":[{"id":nid,"x":..,"y":..,"w":..,"h":..}]}。
+/// nid 即 GRX3 帧直传的 node_id（= Go 侧 gxscene.NodeID），probe 按它反查绝对坐标。
+///
+/// 只做 prepare（布局 + 指令构建），不跑 GPU draw——布局盒在 prepare 阶段已产出，
+/// 无需重复光栅化。返回堆上 C 串，调用方用 gx_offscreen_boxes_free 释放；
+/// 无 adapter / 解析失败返回空 boxes（绝不回退 CPU 数据）。
+#[no_mangle]
+#[cfg(not(target_os = "android"))]
+pub extern "C" fn gx_offscreen_node_boxes(
+    buf: *const c_uchar, len: c_int,
+    w: c_int, h: c_int, dpr: f32,
+) -> *mut c_char {
+    if buf.is_null() || len <= 0 || w <= 0 || h <= 0 {
+        return CString::default().into_raw();
+    }
+    if gx_offscreen_available() == 0 {
+        eprintln!("[gx_offscreen] no GPU adapter for node_boxes export");
+        return CString::default().into_raw();
+    }
+    let (wu, hu) = (w as u32, h as u32);
+    let frame_bytes = unsafe { std::slice::from_raw_parts(buf, len as usize) };
+    let provider = std::sync::Arc::new(crate::render::OffscreenProvider::new(wu, hu, dpr));
+    let mut renderer = pollster::block_on(crate::render::Renderer::new(provider));
+    if !renderer.apply_frame(frame_bytes) {
+        return CString::default().into_raw();
+    }
+    let _ = renderer.prepare();
+
+    #[derive(serde::Serialize)]
+    struct BoxJson { id: u64, x: f32, y: f32, w: f32, h: f32 }
+    #[derive(serde::Serialize)]
+    struct BoxesJson { w: f32, h: f32, text_ops: usize, boxes: Vec<BoxJson> }
+    let out = BoxesJson {
+        w: w as f32,
+        h: h as f32,
+        text_ops: renderer.display_text_count(),
+        boxes: renderer.display_node_boxes()
+            .iter()
+            .map(|&(x, y, bw, bh, nid)| BoxJson { id: nid, x, y, w: bw, h: bh })
+            .collect(),
+    };
+    match serde_json::to_string(&out) {
+        Ok(s) => CString::new(s).unwrap_or_default().into_raw(),
+        Err(_) => CString::default().into_raw(),
+    }
+}
+
+/// 释放 gx_offscreen_node_boxes 返回的堆串。
+#[no_mangle]
+#[cfg(not(target_os = "android"))]
+pub unsafe extern "C" fn gx_offscreen_boxes_free(ptr: *mut c_char) {
+    if !ptr.is_null() {
+        drop(CString::from_raw(ptr));
+    }
+}
+
 /// 探测本构建是否具备 GPU 离屏能力（无需渲染）。返回 1=可用，0=无 adapter。
 #[no_mangle]
 pub extern "C" fn gx_offscreen_available() -> c_int {

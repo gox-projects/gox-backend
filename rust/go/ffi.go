@@ -47,6 +47,9 @@ extern uint64_t    gx_mirror_counts();
 // GPU Offscreen：真实场景树 → 真实 GPU 离屏渲染 → 像素回读。
 extern int gx_offscreen_render_scene(const uint8_t* buf, int len, int w, int h, float dpr, uint8_t* out, int cap);
 extern int gx_offscreen_available();
+// GPU Offscreen：全节点布局盒导出（probe 位置断言）。
+extern char* gx_offscreen_node_boxes(const uint8_t* buf, int len, int w, int h, float dpr);
+extern void gx_offscreen_boxes_free(char* ptr);
 
 // 定义在 bridge.c：把 Go 导出回调注册给 Rust。
 extern void install_event_cb(void* handle, void* ctx);
@@ -299,4 +302,20 @@ func offscreenRenderScene(frame []byte, w, h int, dpr float32) ([]byte, int) {
 		return nil, rc
 	}
 	return out, 0
+}
+
+// offscreenNodeBoxes 从真实 GPU 离屏渲染管线导出全节点布局盒。
+// 返回 JSON：{"w":..,"h":..,"boxes":[{"id":nid,"x":..,"y":..,"w":..,"h":..}]}。
+// 只做场景 prepare（布局 + 指令构建），不重复 GPU draw；无 adapter 返回空串。
+func offscreenNodeBoxes(frame []byte, w, h int, dpr float32) string {
+	var bp *C.uint8_t
+	if len(frame) > 0 {
+		bp = (*C.uint8_t)(unsafe.Pointer(&frame[0]))
+	}
+	ptr := C.gx_offscreen_node_boxes(bp, C.int(len(frame)), C.int(w), C.int(h), C.float(dpr))
+	defer C.gx_offscreen_boxes_free(ptr)
+	if ptr == nil {
+		return ""
+	}
+	return C.GoString(ptr)
 }

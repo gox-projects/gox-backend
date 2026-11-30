@@ -1614,6 +1614,19 @@ impl DisplayList {
             overrides.insert(ov_key(ov.node), target);
         }
 
+        // 让观测面 node_boxes 反映浮层的最终定位位置（与 emit/绘制一致）。
+        // scan 全树时浮层根记录的是布局流原始坐标，place_overlay 的目标位置是
+        // scan 之后才算出的；不在此同步，probe 从 GPU 导出的浮层 rect 就停在
+        // 文档流原点（表现为「浮层位置与点击位置不对应」的假象）。
+        for b in dl.node_boxes.iter_mut() {
+            let (_, _, _, _, nid) = *b;
+            let key = format!("n{}", nid);
+            if let Some(&(tx, ty)) = overrides.get(&key) {
+                b.0 = tx;
+                b.1 = ty;
+            }
+        }
+
         // ---- emit：主树（跳过浮层）→ 遮罩 → 浮层，保证绘制层级 ----
         // 返回子树在"未施加本容器 scroll 偏移前"的绝对内容底边 Y，
         // 供 overflow 容器计算内容高度（内容高度 = 子树底边 - 容器顶）。

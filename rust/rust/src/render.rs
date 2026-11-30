@@ -1137,6 +1137,20 @@ impl Renderer {
         self.provider.logical_size()
     }
 
+    /// GPU 离屏导出：最近一帧全节点布局盒 (x, y, w, h, nid)。
+    /// 与 debug_boxes_json 同源（display.node_boxes），但不带 label/class 等
+    /// 文本字段——probe 只需按 nid 反查绝对坐标。供 gx_offscreen_node_boxes
+    /// C ABI 序列化，让 GPU 离屏的位置断言与 Skia CPU 观测面一致。
+    pub fn display_node_boxes(&self) -> &[(f32, f32, f32, f32, u64)] {
+        &self.display.node_boxes
+    }
+
+    /// GPU 离屏导出：最近一帧文字绘制指令数。供 probe Trace 观测面投影，
+    /// 等价 Skia DrawLog 里的 text 指令计数（验证文字确实进入绘制管线）。
+    pub fn display_text_count(&self) -> usize {
+        self.display.texts.len()
+    }
+
     /// E2E 调试导出：最近一帧全部命中框（x/y/w/h + label/testid/kind）+ 窗口
     /// 逻辑尺寸。label 取 props["label"] > 自身 text > 首个子孙 text（与旧
     /// skia 装配层 nodeLabel 同语义）；kind 取节点 kind。JSON 一次性序列化，
