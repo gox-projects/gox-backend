@@ -560,6 +560,153 @@ impl Standalone {
     }
 }
 
+/// GPU 离屏渲染端（GX Offscreen 的 GPU 模式）。
+///
+/// 与 Standalone 的区别：不需要任何原生窗口句柄——adapter 无 compatible_surface
+/// 请求，目标是一张离屏 texture（RENDER_ATTACHMENT | COPY_SRC），渲染后经
+/// copy_texture_to_buffer + map_async 读回 RGBA 像素。走的是**真实 wgpu + WGSL
+/// 管线**（与桌面 Standalone 同一套 QuadGpu::draw），不是 CPU 软光栅冒充。
+///
+/// 无 GPU adapter 的环境（如未装 lavapipe 的 CI）new() 返回 Err，由 C ABI
+/// 明确上报，不静默回退 CPU——CPU 通过不代表 GPU 正确。
+pub struct Offscreen {
+    gpu: QuadGpu,
+    texture: wgpu::Texture,
+    w: u32,
+    h: u32,
+    format: wgpu::TextureFormat,
+    /// 上一帧读回的像素（BGRA/RGBA 视 format），供 C ABI 取回。
+    last: Vec<u8>,
+}
+
+impl Offscreen {
+    /// 创建无窗口 GPU 离屏端（默认 Rgba8Unorm，readback 直接是 RGBA8888）。
+    pub fn new(w: u32, h: u32) -> Result<Self, String> {
+        Self::new_with_format(w, h, wgpu::TextureFormat::Rgba8Unorm)
+    }
+
+    /// 指定目标格式的构造。Rust 桌面后端用 Bgra8Unorm（与 surface 同口径），
+    /// readback 时会做 BGR→RGB 转换，保证 Go 侧拿到统一 RGBA8888。
+    pub fn new_with_format(w: u32, h: u32, format: wgpu::TextureFormat) -> Result<Self, String> {
+        let w = w.max(1);
+        let h = h.max(1);
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+            .map_err(|e| format!("request_adapter(no surface): {e}"))?;
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+            .map_err(|e| format!("request_device: {e}"))?;
+        let gpu = QuadGpu::new(device.clone(), queue, format);
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("gx-offscreen-target"),
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        Ok(Offscreen { gpu, texture, w, h, format, last: Vec::new() })
+    }
+
+    /// 尺寸变化：重建离屏 texture。
+    pub fn resize(&mut self, w: u32, h: u32) {
+        let w = w.max(1);
+        let h = h.max(1);
+        if w == self.w && h == self.h {
+            return;
+        }
+        self.w = w;
+        self.h = h;
+        self.texture = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("gx-offscreen-target"),
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
+            format: self.format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+    }
+
+    /// 渲染一帧到离屏 texture（真实 GPU 绘制链路）。成功返回 0。
+    pub fn render(&mut self, frame: &GpuFrame) -> i32 {
+        self.resize(frame.w, frame.h);
+        let view = self.texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut enc = self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("gx-offscreen"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view, resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: (frame.clear[0] / 255.0) as f64,
+                            g: (frame.clear[1] / 255.0) as f64,
+                            b: (frame.clear[2] / 255.0) as f64,
+                            a: (frame.clear[3] / 255.0) as f64,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            self.gpu.draw(&mut pass, frame);
+        }
+        self.gpu.queue.submit(Some(enc.finish()));
+        0
+    }
+
+    /// 从离屏 texture 读回 RGBA8888 像素。成功返回 0；无帧返回 3。
+    pub fn read_rgba(&mut self) -> Result<&[u8], String> {
+        let bytes_per_row = self.w * 4;
+        // wgpu 要求 copy_texture_to_buffer 的 bytes_per_row 按 256 对齐。
+        let padded = (bytes_per_row + 255) / 256 * 256;
+        let buf = self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("gx-offscreen-readback"),
+            size: (padded * self.h) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut enc = self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        enc.copy_texture_to_buffer(
+            wgpu::ImageCopyTexture {
+                texture: &self.texture, mip_level: 0, origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::ImageCopyBuffer {
+                buffer: &buf,
+                layout: wgpu::ImageDataLayout {
+                    offset: 0, bytes_per_row: Some(padded), rows_per_image: Some(self.h),
+                },
+            },
+            wgpu::Extent3d { width: self.w, height: self.h, depth_or_array_layers: 1 },
+        );
+        self.gpu.queue.submit(Some(enc.finish()));
+        let slice = buf.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |_| {});
+        let _ = self.gpu.device.poll(wgpu::PollType::Wait);
+        let mapped = slice.get_mapped_range();
+        self.last.clear();
+        self.last.reserve(bytes_per_row as usize * self.h as usize);
+        let bgra = matches!(self.format, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb);
+        for y in 0..self.h as usize {
+            let row = &mapped[y * padded as usize..y * padded as usize + bytes_per_row as usize];
+            if bgra {
+                for px in row.chunks_exact(4) {
+                    self.last.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
+                }
+            } else {
+                self.last.extend_from_slice(row);
+            }
+        }
+        drop(mapped);
+        buf.unmap();
+        Ok(&self.last)
+    }
+}
+
 /// 按平台把 (display_ptr, window_ptr) 翻译成 raw-window-handle 0.6 句柄。
 #[allow(unused_variables)]
 fn platform_handles(display_ptr: usize, window_ptr: usize) -> Result<(RawDisplayHandle, RawWindowHandle), String> {
@@ -839,6 +986,26 @@ mod tests {
             return None;
         };
         Some((device, queue))
+    }
+
+    /// GPU 离屏端（Offscreen）真实渲染 + readback：证明走的是真实 wgpu+WGSL
+    /// 管线，读回的像素反映 quad 绘制结果，而不是 CPU 软光栅冒充。
+    #[test]
+    fn offscreen_readback_reflects_real_gpu_draw() {
+        let Ok(mut off) = Offscreen::new(64, 64) else {
+            eprintln!("[gx_gpu test] no GPU adapter, skip offscreen readback test");
+            return;
+        };
+        let mut f = GpuFrame::new(64, 64, [0.0, 0.0, 0.0, 255.0]);
+        // 左半屏画红色 quad（像素 8,32 在 quad 内；56,32 在 quad 外应为黑）。
+        f.quad([0.0, 0.0, 32.0, 64.0], [0.0, 0.0, 0.0, 0.0], [255.0, 0.0, 0.0, 255.0], 0.0, 0.0);
+        assert_eq!(off.render(&f), 0);
+        let px = off.read_rgba().expect("readback failed").to_vec();
+        assert_eq!(px.len(), 64 * 64 * 4, "readback 尺寸应为 64x64 RGBA");
+        let inside = (32 * 64 + 8) * 4;
+        let outside = (32 * 64 + 56) * 4;
+        assert!(px[inside] > 200 && px[inside + 1] < 60, "quad 内应为红色: {:?}", &px[inside..inside + 4]);
+        assert!(px[outside] < 60, "quad 外应为清屏黑: {:?}", &px[outside..outside + 4]);
     }
 
     /// 离屏渲染一帧：验证 WGSL 编译、管线创建与 draw 调用不 panic

@@ -1848,6 +1848,68 @@ pub extern "C" fn gx_mirror_counts() -> u64 {
     ((m.applied as u64) << 32) | (m.failed & 0xFFFF_FFFF)
 }
 
+// ---------- GPU Offscreen：真实场景树 → 真实 GPU 离屏渲染 → 像素回读 ----------
+//
+// 这是"Offscreen 作为正式运行能力"的 GPU 模式入口：复用 Renderer 的完整
+// 布局/文本整形/GpuFrame 构建链路（prepare 不碰 surface），再用 gx_gpu::Offscreen
+// 走真实 wgpu+WGSL 管线渲染到离屏 texture 并 readback。CPU 通过不代表 GPU 正确，
+// 故本入口与 Skia CPU 离屏分别测试，不得相互替代。
+
+/// 用真实 GPU 离屏渲染一帧场景树，回读 RGBA8888 像素到 out。
+/// 参数：buf/len = GRX 二进制场景帧（与 gx_window_draw 同源序列化）；
+///   w/h = 物理像素尺寸；dpr = 设备像素比；out/cap = 调用方像素缓冲。
+/// 返回：0=成功；1=参数非法；2=无 GPU adapter（明确上报，不回退 CPU）；
+///   3=场景帧解析/构建失败；-1=缓冲不足；-2=回读失败。
+#[no_mangle]
+pub extern "C" fn gx_offscreen_render_scene(
+    buf: *const c_uchar, len: c_int,
+    w: c_int, h: c_int, dpr: f32,
+    out: *mut c_uchar, cap: c_int,
+) -> c_int {
+    if buf.is_null() || out.is_null() || len <= 0 || w <= 0 || h <= 0 {
+        return 1;
+    }
+    let (w, h) = (w as u32, h as u32);
+    let frame_bytes = unsafe { std::slice::from_raw_parts(buf, len as usize) };
+
+    // 1) 构造无窗口离屏 Renderer（surface 创建失败已降级为 None，prepare 不碰它）。
+    let provider = std::sync::Arc::new(crate::render::OffscreenProvider::new(w, h, dpr));
+    let mut renderer = pollster::block_on(crate::render::Renderer::new(provider));
+
+    // 2) 灌入真实场景帧 → 构建 GpuFrame（含纹理上传）。
+    if !renderer.apply_frame(frame_bytes) {
+        return 3;
+    }
+    let Some(frame) = renderer.prepare() else { return 3 };
+
+    // 3) 真实 GPU 离屏渲染（Bgra8Unorm 与桌面同口径，readback 内部转 RGBA）。
+    let Ok(mut offscreen) = gx_gpu::Offscreen::new_with_format(
+        w, h, wgpu::TextureFormat::Bgra8Unorm,
+    ) else {
+        eprintln!("[gx_offscreen] no GPU adapter for offscreen render (no CPU fallback)");
+        return 2;
+    };
+    if offscreen.render(&frame) != 0 {
+        return -2;
+    }
+    let Ok(rgba) = offscreen.read_rgba() else { return -2 };
+    if (cap as usize) < rgba.len() {
+        return -1;
+    }
+    unsafe { std::ptr::copy_nonoverlapping(rgba.as_ptr(), out, rgba.len()) };
+    0
+}
+
+/// 探测本构建是否具备 GPU 离屏能力（无需渲染）。返回 1=可用，0=无 adapter。
+#[no_mangle]
+pub extern "C" fn gx_offscreen_available() -> c_int {
+    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+    match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) {
+        Ok(_) => 1,
+        Err(_) => 0,
+    }
+}
+
 #[cfg(test)]
 mod frame_queue_tests {
     use super::*;

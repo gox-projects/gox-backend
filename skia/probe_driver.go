@@ -27,6 +27,10 @@ type ProbeDriver struct {
 	width   int
 	height  int
 	loaded  bool
+
+	// Offscreen 真实应用会话（仅 LoadApp 路径填充；声明式 Load 保持 nil）。
+	app *gxapp.App
+	off *offscreenApp
 }
 
 // NewProbeDriver 创建一个 Skia 探针驱动（尚未 Open）。
@@ -38,7 +42,12 @@ func (p *ProbeDriver) Capabilities() probe.Capabilities {
 	return probe.Capabilities{
 		Backend: "skia", Screenshot: true, Tree: true, Layout: true,
 		Click: true, Input: true, Scroll: true, Key: true, Focus: true,
-		Notes: "headless raster：像素级截图 + DrawLog/Hits 树布局 + 全量事件注入",
+		Notes: "CPU 离屏光栅：像素级截图 + DrawLog/Hits 树布局 + 全量事件注入 + 真实 app LoadApp",
+		Headless: true, Offscreen: true, AppLoading: true, Readback: true,
+		RenderModes: []probe.RenderMode{probe.RenderModeCPURaster},
+		Unsupported: []string{
+			"gpu-offscreen: Skia raster 后端为 CPU 软件光栅，不冒充 GPU 离屏；GPU 用 wgpu 后端验证",
+		},
 	}
 }
 
@@ -58,8 +67,8 @@ func (p *ProbeDriver) Load(root *gxscene.Node, width, height int) error {
 		w.Close()
 		return fmt.Errorf("skia probe Draw: %w", err)
 	}
-	if p.w != nil {
-		p.w.Close()
+	if p.w != nil || p.app != nil {
+		p.closeSession()
 	}
 	p.w, p.root = w, root
 	p.width, p.height, p.loaded = width, height, true
@@ -67,12 +76,10 @@ func (p *ProbeDriver) Load(root *gxscene.Node, width, height int) error {
 }
 
 func (p *ProbeDriver) Close() error {
-	if p.w != nil {
-		err := p.w.Close()
-		p.w = nil
-		p.loaded = false
-		return err
+	if p.w == nil && p.app == nil {
+		return nil
 	}
+	p.closeSession()
 	return nil
 }
 
@@ -108,7 +115,17 @@ func (p *ProbeDriver) Snapshot(opts probe.SnapshotOpts) (*probe.Snapshot, error)
 	if !p.loaded {
 		return nil, fmt.Errorf("skia probe 未 Load")
 	}
+	p.syncRoot()
 	snap := &probe.Snapshot{Backend: "skia", Viewport: probe.Rect{W: float64(p.width), H: float64(p.height)}, Frames: p.w.Frames()}
+	if p.off != nil {
+		snap.Mode = probe.RenderModeCPURaster
+		if tr, err := p.Trace(); err == nil {
+			snap.Trace = tr
+		}
+		if rs, err := p.Resources(); err == nil {
+			snap.Resources = rs
+		}
+	}
 	if opts.WithTree {
 		snap.Tree = probe.BuildTree(p.root, p.boxProvider(), opts.PropsLimit)
 	}
@@ -195,6 +212,10 @@ func (p *ProbeDriver) Apply(a probe.Action) error {
 			return err
 		}
 		p.w.Focus(id)
+	case "resize":
+		return p.Resize(a.W, a.H)
+	case "wait_idle":
+		return p.WaitIdle()
 	default:
 		return fmt.Errorf("skia 后端不支持动作 %q", a.Kind)
 	}

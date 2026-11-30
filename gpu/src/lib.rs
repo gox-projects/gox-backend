@@ -31,7 +31,7 @@
 #[cfg(feature = "gpu")]
 pub mod wgpu;
 #[cfg(feature = "gpu")]
-pub use wgpu::QuadGpu;
+pub use wgpu::{QuadGpu, Offscreen};
 #[cfg(feature = "cpu")]
 pub mod cpu;
 #[cfg(feature = "cpu")]

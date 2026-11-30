@@ -45,6 +45,49 @@ pub trait SurfaceProvider: Send + Sync {
     /// 请求一次重绘（winit request_redraw / Choreographer / CADisplayLink）。
     /// 渲染内核不关心具体机制，只负责"脏了就喊一声"。
     fn request_redraw(&self);
+    /// 是否为无窗口离屏提供者。true 时 Renderer 跳过 surface 创建/配置
+    /// （这些只能对真实窗口做），仅构建布局/文本/GpuFrame——GPU 离屏渲染
+    /// 由调用方用 gx_gpu::Offscreen 走真实 wgpu 管线完成。
+    fn offscreen(&self) -> bool { false }
+}
+
+/// 无窗口离屏提供者（GX Offscreen 用）：给定像素尺寸与 DPR，不提供任何真实
+/// 窗口句柄。Renderer::new 在 surface 创建失败时降级为 None，而 prepare()
+/// 不碰 surface——因此本提供者能让同一套布局/文本/GpuFrame 构建跑在无显示器
+/// 环境，供 GPU 离屏渲染（gx_gpu::Offscreen）复用真实绘制链路。
+pub struct OffscreenProvider {
+    w: u32,
+    h: u32,
+    scale: f32,
+}
+
+impl OffscreenProvider {
+    pub fn new(w: u32, h: u32, scale: f32) -> Self {
+        OffscreenProvider { w: w.max(1), h: h.max(1), scale: scale.max(0.01) }
+    }
+}
+
+impl SurfaceProvider for OffscreenProvider {
+    fn pixel_size(&self) -> (u32, u32) {
+        (self.w, self.h)
+    }
+    fn logical_size(&self) -> (f32, f32) {
+        (self.w as f32 / self.scale, self.h as f32 / self.scale)
+    }
+    fn scale(&self) -> f32 {
+        self.scale
+    }
+    fn raw_display_handle(&self) -> RawDisplayHandle {
+        // dangling 句柄从不被真实 surface 消费（创建失败已降级为 None）。
+        RawDisplayHandle::AppKit(raw_window_handle::AppKitDisplayHandle::new())
+    }
+    fn raw_window_handle(&self) -> RawWindowHandle {
+        RawWindowHandle::AppKit(raw_window_handle::AppKitWindowHandle::new(
+            std::ptr::NonNull::dangling(),
+        ))
+    }
+    fn request_redraw(&self) {}
+    fn offscreen(&self) -> bool { true }
 }
 
 /// GPU 纹理缓存条目（Renderer 侧一级缓存）：按内容 key 索引，data 持 Arc
@@ -171,13 +214,20 @@ impl Renderer {
             .expect("request_device");
         // 平台原生化注入：raw handle 建 surface（§七）。句柄在 Renderer 存活期
         // 保持有效由 provider 的安全契约保证（Renderer 持有 provider 本体）。
-        let surface = unsafe {
-            instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
-                raw_display_handle: provider.raw_display_handle(),
-                raw_window_handle: provider.raw_window_handle(),
-            })
-        }
-        .expect("create_surface");
+        // 无窗口离屏提供者（offscreen=true）完全没有 surface——跳过创建与配置
+        // （dangling handle 在 llvmpipe 上 configure 会 panic），本端 prepare
+        // 不碰 surface，GpuFrame 由调用方经 gx_gpu::Offscreen 真实 GPU 渲染。
+        let surface = if provider.offscreen() {
+            None
+        } else {
+            Some(unsafe {
+                instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
+                    raw_display_handle: provider.raw_display_handle(),
+                    raw_window_handle: provider.raw_window_handle(),
+                })
+            }
+            .expect("create_surface"))
+        };
         // Bgra8Unorm（非 sRGB target）：写入即显示，gamma 空间混合——与
         // tiny-skia/Skia raster 旧管线同口径，也避免 glyphon 文本双次提亮。
         let fmt = TextureFormat::Bgra8Unorm;
@@ -191,10 +241,12 @@ impl Renderer {
             view_formats: vec![],
             desired_maximum_frame_latency: 2,
         };
-        surface.configure(&device, &config);
-        // VSyncControl（P4.5 高刷专项）：创建期缓存本 surface 的可切换 present
-        // 模式集合，运行时经 gx_window_set_vsync 切换（Fifo/Mailbox/Immediate）。
-        let present_modes = surface.get_capabilities(&adapter).present_modes;
+        let present_modes = if let Some(s) = surface.as_ref() {
+            s.configure(&device, &config);
+            s.get_capabilities(&adapter).present_modes
+        } else {
+            Vec::new()
+        };
 
         let mut font_system = FontSystem::new();
         // 显式字体路径（fontdb 在 Android 上不扫描系统目录，必须手动加载）。
@@ -249,7 +301,7 @@ impl Renderer {
             queue,
             config,
             present_modes,
-            surface: Some(surface),
+            surface,
             gpu,
             tex_cache: std::collections::HashMap::new(),
             tex_ids: std::collections::HashMap::new(),

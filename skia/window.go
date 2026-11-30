@@ -47,6 +47,10 @@ type Window struct {
 	focusID      gxscene.NodeID
 	hasFocus     bool
 	focusHandler func(gxscene.NodeID)
+
+	// clockFn 供动画/transition 采样时钟。默认 nil = time.Now()。
+	// Offscreen 测试注入固定时钟，使截图可重复（确定性环境）。
+	clockFn func() time.Time
 }
 
 var (
@@ -112,7 +116,7 @@ func (w *Window) Draw(root *gxscene.Node) error {
 	// 污染 host 树。快照在 apply 之后拍——动画值随时间变化会自然触发重绘，不会
 	// 误命中缓存。animation 后于 transition 应用、先于其恢复：周期动画（blink）
 	// 对 opacity 的覆盖优先于过渡插值，与 CSS 中 animation 优先于 transition 一致。
-	now := time.Now()
+	now := w.now()
 	restoreAnim := applyAnimations(root, now)
 	var restoreTrans func()
 	if w.anim != nil {
@@ -362,4 +366,20 @@ func PaintToCachedScaled(cache *FrameCache, canvas sk.Canvas, physW, physH, dpr 
 	// 回流实测尺寸（逻辑坐标，与 PaintToScaled 一致）。
 	gxscene.PublishMeasured(cache.lastMeasured)
 	return log, hits
+}
+
+// SetClock 注入动画/transition 的采样时钟。传入固定时刻函数可让 Offscreen
+// 截图跨次一致（确定性环境）；nil 恢复为 time.Now()。非并发安全，须在 Draw 前调用。
+func (w *Window) SetClock(fn func() time.Time) {
+	w.mu.Lock()
+	w.clockFn = fn
+	w.mu.Unlock()
+}
+
+// now 返回当前采样时钟（在调用方已持锁或无需锁的上下文中使用）。
+func (w *Window) now() time.Time {
+	if w.clockFn != nil {
+		return w.clockFn()
+	}
+	return time.Now()
 }

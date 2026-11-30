@@ -77,6 +77,25 @@ cargo test                                 # GPU 版（含离屏渲染）
 cargo test --no-default-features --features cpu   # CPU 版像素断言
 ```
 
+## GPU Offscreen（GX P0 基础设施）
+
+除窗口 present 外，本 crate 提供**无窗口 GPU 离屏渲染 + 像素回读**（`gx_gpu::Offscreen`，仅 `gpu` feature）：
+
+```rust
+let mut off = gx_gpu::Offscreen::new_with_format(w, h, TextureFormat::Bgra8Unorm)?;
+off.render(&frame);              // 真实 wgpu + WGSL 管线渲染到离屏 texture
+let rgba = off.read_rgba()?;      // copy_texture_to_buffer + map_async，BGR→RGB 转换
+```
+
+C ABI（`gx_gpu.h` 语义）新增：
+- `gx_gpu_new_offscreen(w,h)` —— 无窗口句柄创建 GPU 离屏设备；
+- `gx_gpu_offscreen_render_scene`（Rust 后端侧）—— 真实场景树 → Renderer::prepare → GpuFrame → 离屏渲染 → RGBA 回读；
+- `gx_gpu_offscreen_available()` —— 探测 adapter，无则明确返回 0（**不静默回退 CPU**）。
+
+Rust 后端在 `gx_offscreen_render_scene` 里复用完整场景→GpuFrame 链路（`OffscreenProvider` 让 Renderer 跳过 surface 创建，`prepare()` 不碰 surface），再走 `gx_gpu::Offscreen` 真实 GPU 管线。Skia CPU 离屏与 GPU 离屏分别测试、互不替代——**CPU 通过不代表 GPU 正确**。
+
+单测 `offscreen_readback_reflects_real_gpu_draw` 验证回读像素反映真实 quad 绘制（quad 内红、外黑），无 adapter 环境 skip。
+
 ## 已知边界（诚实声明）
 
 - 渐变色标上限 8（uniform 表 64 个/帧；超出的渐变退化为纯色，正常 UI 不会触达）。

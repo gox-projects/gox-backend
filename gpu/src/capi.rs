@@ -53,6 +53,10 @@ pub struct GxGpuDev {
 enum Backend {
     #[cfg(feature = "gpu")]
     Wgpu(crate::wgpu::Standalone),
+    /// GPU 离屏：无窗口句柄，渲染到离屏 texture 并可 readback。
+    /// 与 Wgpu 走同一套 QuadGpu/WGSL 管线，只是目标是 texture 而非 surface。
+    #[cfg(feature = "gpu")]
+    Offscreen(crate::wgpu::Offscreen),
     #[cfg(feature = "cpu")]
     Cpu(crate::cpu::CpuBackend, Option<tiny_skia::Pixmap>),
 }
@@ -90,6 +94,36 @@ pub extern "C" fn gx_gpu_new(
     }
 }
 
+/// 创建【GPU 离屏设备】：无需任何原生窗口句柄，走真实 wgpu + WGSL 管线，
+/// 渲染到离屏 texture 并可经 gx_gpu_read_rgba 回读像素。
+///
+/// 与 gx_gpu_new 的区别：后者在 GPU 构建下必须有窗口句柄；本函数专为
+/// Headless/Offscreen CI 设计。无 GPU adapter 时返回空指针并打印原因，
+/// **不静默回退 CPU**——这是"CPU 通过不代表 GPU 正确"的硬约束。
+/// CPU 构建下也返回空指针：CPU 离屏请用 gx_gpu_new(0,0)。
+#[no_mangle]
+pub extern "C" fn gx_gpu_new_offscreen(w: i32, h: i32) -> *mut GxGpuDev {
+    let w = w.max(1) as u32;
+    let h = h.max(1) as u32;
+    let frame = GpuFrame::new(w, h, [0.0, 0.0, 0.0, 255.0]);
+    #[cfg(feature = "gpu")]
+    {
+        match crate::wgpu::Offscreen::new(w, h) {
+            Ok(o) => return Box::into_raw(Box::new(GxGpuDev { frame, inner: Backend::Offscreen(o) })),
+            Err(e) => {
+                eprintln!("[gx_gpu] GPU offscreen init failed (no fallback to CPU): {e}");
+                return std::ptr::null_mut();
+            }
+        }
+    }
+    #[cfg(not(feature = "gpu"))]
+    {
+        let _ = (w, h, frame);
+        eprintln!("[gx_gpu] gx_gpu_new_offscreen requires feature gpu; CPU offscreen use gx_gpu_new(0,0)");
+        std::ptr::null_mut()
+    }
+}
+
 /// 释放设备。
 #[no_mangle]
 pub extern "C" fn gx_gpu_free(dev: *mut GxGpuDev) {
@@ -123,6 +157,8 @@ pub extern "C" fn gx_gpu_resize(dev: *mut GxGpuDev, w: i32, h: i32) {
     match &mut dev.inner {
         #[cfg(feature = "gpu")]
         Backend::Wgpu(s) => s.resize(w, h),
+        #[cfg(feature = "gpu")]
+        Backend::Offscreen(o) => { o.resize(w, h); dev.frame.w = w; dev.frame.h = h; }
         #[cfg(feature = "cpu")]
         Backend::Cpu(_, _) => {
             dev.frame.w = w;
@@ -229,6 +265,8 @@ pub extern "C" fn gx_gpu_end(dev: *mut GxGpuDev) -> i32 {
     match &mut dev.inner {
         #[cfg(feature = "gpu")]
         Backend::Wgpu(s) => s.render_present(&dev.frame),
+        #[cfg(feature = "gpu")]
+        Backend::Offscreen(o) => o.render(&dev.frame),
         #[cfg(feature = "cpu")]
         Backend::Cpu(cpu, out) => {
             *out = Some(cpu.render(&dev.frame));
@@ -237,27 +275,44 @@ pub extern "C" fn gx_gpu_end(dev: *mut GxGpuDev) -> i32 {
     }
 }
 
-/// 取回 CPU 后端最近一帧的像素（RGBA8 预乘）。GPU 构建恒返回 2（像素
-/// 直接呈现到屏幕，不回读）。缓冲不足返回 -1；无帧返回 3。
+/// 取回最近一帧的像素（RGBA8）。
+///   - CPU 后端：光栅缓冲（预乘）；
+///   - GPU 离屏后端：从离屏 texture copy_texture_to_buffer 回读（真实 GPU 结果）；
+///   - GPU 呈现后端（Standalone）：恒返回 2（像素直接呈现到屏幕，不回读）。
+/// 缓冲不足返回 -1；无帧返回 3；空指针返回 1。
 #[no_mangle]
 pub extern "C" fn gx_gpu_read_rgba(dev: *mut GxGpuDev, out: *mut u8, cap: i32) -> i32 {
     let Some(dev) = (unsafe { dev.as_mut() }) else { return 1 };
-    #[cfg(feature = "cpu")]
-    {
-        let Backend::Cpu(_, Some(pm)) = &mut dev.inner else { return 3 };
-        let need = pm.data().len();
-        if (cap as usize) < need {
+    #[cfg(feature = "gpu")]
+    if let Backend::Offscreen(o) = &mut dev.inner {
+        let Ok(px) = o.read_rgba() else { return 3 };
+        if (cap as usize) < px.len() {
             return -1;
         }
-        unsafe {
-            std::ptr::copy_nonoverlapping(pm.data().as_ptr(), out, need);
-        }
-        0
+        unsafe { std::ptr::copy_nonoverlapping(px.as_ptr(), out, px.len()) };
+        return 0;
     }
-    #[cfg(not(feature = "cpu"))]
+    #[cfg(feature = "cpu")]
+    {
+        if let Backend::Cpu(_, Some(pm)) = &mut dev.inner {
+            let need = pm.data().len();
+            if (cap as usize) < need {
+                return -1;
+            }
+            unsafe { std::ptr::copy_nonoverlapping(pm.data().as_ptr(), out, need) };
+            return 0;
+        }
+        return 3;
+    }
+    #[cfg(not(any(feature = "cpu", feature = "gpu")))]
     {
         let _ = (dev, out, cap);
-        2
+        return 2;
+    }
+    #[cfg(all(feature = "gpu", not(feature = "cpu")))]
+    {
+        let _ = (dev, out, cap);
+        2 // Standalone GPU：不回读
     }
 }
 
