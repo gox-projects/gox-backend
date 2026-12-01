@@ -1373,6 +1373,11 @@ impl DisplayList {
         if !hit {
             cache.rebuilds += 1;
             let mut fresh = TaffyTree::new();
+            // 关闭 Taffy 布局值取整（默认开启）：取整会把 measure 出的分数宽度
+            // （如 "LIVE"@10px = 22.4px）舍成 22，emit 端拿取整盒宽再折行，0.4px
+            // 的舍入差导致英文单词被腰斩（实测踩坑："LIV\nE" / "operato\nr" /
+            // "CLEA\nR"）。measure 与 wrap 必须同一口径，布局值保持浮点。
+            fresh.disable_rounding();
             let root_node = build(
                 &mut fresh,
                 root,

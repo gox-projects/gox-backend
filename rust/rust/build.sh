@@ -20,7 +20,14 @@ cargo build --release
 # 同时剥离依赖 crate 的归档（libgx_gpu-*.a 等）：rustc 链接 staticlib 时这些
 # 依赖产物也会进入 cgo 链接扫描范围，只剥主库会让 Go 报错转移（实测踩坑：
 # "disallowed LTO section" 逐个文件出现——libgx_gpu → libgxbackend_rust-<hash>）。
-mapfile -t LIBS < <(find target/release/deps -maxdepth 1 \( -name 'libgxbackend_rust-*.a' -o -name 'libgx_gpu-*.a' \) -type f)
+# 范围覆盖整个 target/release：deps/、build/<pkg>/<hash>/out/（build-script 复制的
+# 副本，cargo 重编译后同样带 LTO 段，实测踩坑）都会被 cgo -L 递归扫描到。
+mapfile -t LIBS < <(find target/release -type f \( -name 'libgxbackend_rust-*.a' -o -name 'libgx_gpu-*.a' \))
+
+# ⚠️ 必须在剥离前锁定本次 cargo 产出的主归档：objcopy 剥离会改写归档 mtime，
+# 若在剥离后再按 mtime 选「最新」，选中的会是最后被剥离的旧归档（实测踩坑：
+# 主库落后一个构建版本，新加的符号/调试代码神秘缺失）。
+MAIN_FRESH="$(find target/release -name 'libgxbackend_rust-*.a' -type f -printf '%T@ %p\n' 2>/dev/null | sort -n | tail -1 | cut -d' ' -f2-)"
 if [ "${#LIBS[@]}" -eq 0 ]; then
   echo "[rust-backend] ERROR: 未找到 libgxbackend_rust-*.a" >&2
   exit 1
@@ -56,8 +63,11 @@ done
 
 # 主库重同步（硬链接陷阱）：objcopy 走「临时文件+改名」语义，剥离 deps 归档时
 # 会切断它与 target/release/libgxbackend_rust.a 的硬链接——主库残留在带 LTO 段
-# 的旧 inode 上，Go 链接期照样炸。这里以 deps 下最新的主产物为准重新落盘主库。
-main="$(ls -t target/release/deps/libgxbackend_rust-*.a 2>/dev/null | head -1)"
+# 的旧 inode 上，Go 链接期照样炸。这里用剥离前锁定的本次产出归档（MAIN_FRESH）
+# 重新落盘主库。（只看 deps/ 有坑：cargo 在部分布局下把 staticlib 写到
+# build/<pkg>/<hash>/out/，deps/ 里可能只剩历史 hash 的陈旧归档；剥离后再按
+# mtime 选也有坑——objcopy 会刷新旧归档的 mtime。实测双重踩坑。）
+main="$MAIN_FRESH"
 if [ -n "$main" ]; then
   rm -f target/release/libgxbackend_rust.a
   cp "$main" target/release/libgxbackend_rust.a

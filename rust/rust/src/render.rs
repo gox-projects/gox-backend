@@ -1063,8 +1063,17 @@ impl Renderer {
                         2 => Align::Right,
                         _ => Align::Left,
                     };
+                    let mut realigned = false;
                     for line in &mut b.lines {
-                        line.set_align(Some(align));
+                        realigned |= line.set_align(Some(align));
+                    }
+                    // ⚠️ set_align 会 reset_layout() 清空刚 shape 好的布局缓存
+                    // （cosmic-text BufferLine::set_align 内部实现），必须在
+                    // 之后重新 shape——否则 layout_opt 全为 None，glyphon 读到
+                    // 零字形，多行文本整体不可见（实测踩坑：demo 折行文本
+                    // "LIV\nE" / "operato\nr" / "CLEA\nR" 全部消失）。
+                    if realigned {
+                        b.shape_until_scroll(&mut self.font_system, false);
                     }
                 }
                 self.glyph_cache.insert(
@@ -3161,5 +3170,67 @@ mod frame_text_tests {
         assert_ne!(a, b, "不同文本帧渲染结果必须不同");
         assert_ne!(a, c, "带文字帧不得渲染成空白（文字丢失=旧竞态症状）");
         assert_ne!(b, c, "带文字帧不得渲染成空白（文字丢失=旧竞态症状）");
+    }
+
+    /// 多行文本可见性回归（实测踩坑）：容器偏窄导致文本被折行
+    /// （demo 徽章 "LIVE"→"LIV\\nE"、输入框 "operator"→"operato\\nr"、
+    /// 按钮 "CLEAR"→"CLEA\\nR"），折行后的多行文本在窗口路径整体不可见。
+    /// 本测试离屏复现同链路：20 字符 @24px ≈ 280px，必然折成 2 行，
+    /// 两行字形都应画上（红色像素行应分布为 ≥2 个分离的行带）。
+    #[test]
+    fn multiline_wrapped_text_renders_all_lines() {
+        let Some(mut r) = make_renderer() else { return };
+        assert!(r.apply_frame(&encode_text_frame("AAAAAAAABBBBBBBBBBBB")));
+        let (f, t) = r.prepare().expect("prepare");
+        assert_eq!(t.specs.len(), 1);
+        // 临时诊断：specs 几何 + shaped buffer 的行/字形分布。
+        {
+            let s = &t.specs[0];
+            eprintln!(
+                "[multiline-dbg] left={} top={} scale={} bounds={:?} lines={}",
+                s.left, s.top, s.scale, s.bounds,
+                s.buffer.lines.len(),
+            );
+            for (i, line) in s.buffer.lines.iter().enumerate() {
+                let (runs, glyphs) = line.layout_opt().map(|runs| {
+                    (
+                        runs.len(),
+                        runs.iter().map(|run| run.glyphs.len()).sum::<usize>(),
+                    )
+                }).unwrap_or((0, 0));
+                eprintln!("[multiline-dbg] line {i}: runs={runs} glyphs={glyphs}");
+            }
+        }
+        let rgba = r.render_offscreen_rgba(&f, &t).expect("offscreen");
+        let (w, h) = (160usize, 60usize);
+        assert_eq!(rgba.len(), w * h * 4);
+        // 含亮色文本像素的行号集合（文本亮色 vs 深底 #0b1020；回读序无关——
+        // 灰度判定 r≈g≈b 且和值高，避开手编帧 color 属性编码不可靠的问题）。
+        let mut rows = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                let i = (y * w + x) * 4;
+                if rgba[i] > 140 && rgba[i + 1] > 140 && rgba[i + 2] > 140 {
+                    rows.push(y);
+                    break;
+                }
+            }
+        }
+        // 行带数：相邻行合并后应 ≥2（折行文本至少两行字形都可见）。
+        let mut bands = 0usize;
+        let mut prev: Option<usize> = None;
+        for y in &rows {
+            match prev {
+                Some(p) if *y == p + 1 => {}
+                _ => bands += 1,
+            }
+            prev = Some(*y);
+        }
+        assert!(
+            bands >= 2,
+            "折行文本两行都应可见：red rows={:?} bands={}",
+            rows,
+            bands
+        );
     }
 }

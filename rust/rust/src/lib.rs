@@ -2005,6 +2005,36 @@ pub extern "C" fn gx_offscreen_available() -> c_int {
     }
 }
 
+// ---------- 防 fat-LTO 死代码消除（实测踩坑） ----------
+//
+// staticlib + lto="fat" 下，未被任何导出符号可达代码引用的 #[no_mangle] 入口
+// 会被 LTO 连同对象一起消除（rustc 1.100 实测：gx_offscreen_* 与
+// gx_gpu_new_offscreen 整组消失，cgo 链接报 undefined reference）。
+// 用 #[used] 静态函数指针引用它们，强制标记为保留；#[used] 保证静态本身
+// 落盘，函数经常量初始化器可达 → LTO 不消除。
+
+#[used]
+pub static GX_KEEPALIVE_OFFSCREEN_RENDER_SCENE: extern "C" fn(
+    buf: *const c_uchar, len: c_int, w: c_int, h: c_int, dpr: f32,
+    out: *mut c_uchar, cap: c_int,
+) -> c_int = gx_offscreen_render_scene;
+
+#[used]
+pub static GX_KEEPALIVE_OFFSCREEN_NODE_BOXES: extern "C" fn(
+    buf: *const c_uchar, len: c_int, w: c_int, h: c_int, dpr: f32,
+) -> *mut c_char = gx_offscreen_node_boxes;
+
+#[used]
+pub static GX_KEEPALIVE_OFFSCREEN_BOXES_FREE: unsafe extern "C" fn(ptr: *mut c_char) =
+    gx_offscreen_boxes_free;
+
+#[used]
+pub static GX_KEEPALIVE_OFFSCREEN_AVAILABLE: extern "C" fn() -> c_int = gx_offscreen_available;
+
+#[used]
+pub static GX_KEEPALIVE_GPU_NEW_OFFSCREEN: extern "C" fn(w: i32, h: i32) -> *mut gx_gpu::capi::GxGpuDev =
+    gx_gpu::capi::gx_gpu_new_offscreen;
+
 #[cfg(test)]
 mod frame_queue_tests {
     use super::*;
