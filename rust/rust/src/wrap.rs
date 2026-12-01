@@ -95,7 +95,10 @@ fn wrap_line(line: &str, size: f32, max_width: f32) -> Vec<String> {
             let ch = chars[i];
             let cw = char_width_em(ch) * size;
 
-            if width + cw > max_width && i > start {
+            // ULP 容差：measure 端按 (Σem)×size 一次求和，本函数逐字符 += cw，
+            // 同一文本两条浮点路径在末位可能差 1 ULP——不加容差会把恰好填满
+            // 行宽的最后一个字符挤到下一行（实测踩坑："CLEAR"→"CLEA\nR"）。
+            if width + cw > max_width + 0.001 && i > start {
                 // 超宽：优先用 last_break，否则在 i 处硬断（超长英文单词逐字断）。
                 cut = Some(last_break.filter(|&b| b > start).unwrap_or(i));
                 break;
