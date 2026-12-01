@@ -2915,7 +2915,9 @@ mod selection_tests {
 
     #[test]
     pub(crate) fn font_family_maps_monospace_stack() {
-        // Editor 等宽栈应映射到已加载的 DejaVu Sans Mono。
+        // Editor 等宽栈：本机无 SFMono/Menlo/Consolas（精简 CI）时，
+        // 按 monospace 意图兜底到本机存在的等宽族 DejaVu Sans Mono。
+        // Windows/macOS 上若这些族名存在则会命中真实族名（见 resolve_family_stack_with 表驱动测试）。
         let f = parse_font_family(&font_props(
             "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
         ));
@@ -2931,13 +2933,30 @@ mod selection_tests {
 
     #[test]
     pub(crate) fn font_family_concrete_name_passthrough() {
+        // Menlo 在本机（精简 CI）通常不存在 → 走 monospace 兜底到本机真实等宽族。
         let f = parse_font_family(&font_props("Menlo, monospace"));
-        assert_eq!(f.as_deref(), Some("DejaVu Sans Mono"), "Menlo 属等宽候选");
-        let f2 = parse_font_family(&font_props("Fira Code, monospace"));
+        assert_eq!(f.as_deref(), Some("DejaVu Sans Mono"), "Menlo 缺失时兜底本机等宽族");
+
+        // 本机真实存在的具体族名应被采用（CSS 字体栈语义：取第一个存在的族名）。
+        // Liberation Sans 是主流 Linux 字体，沙箱/CI 普遍安装；用真实族名而非
+        // 虚构族名，避免把"缺失族名"误当 passthrough 成功。
+        let f2 = parse_font_family(&font_props("Liberation Sans, sans-serif"));
         assert_eq!(
             f2.as_deref(),
-            Some("Fira Code"),
-            "未在等宽名单的具体族名原样使用"
+            Some("Liberation Sans"),
+            "本机存在的具体族名应原样采用"
+        );
+    }
+
+    #[test]
+    pub(crate) fn font_family_missing_concrete_falls_back() {
+        // 不存在的具体族名不应被透传（否则绘制端拿到无效族名回退默认字体，
+        // 与测量端口径不一致）——应按 monospace 意图兜底到本机真实等宽族。
+        let f = parse_font_family(&font_props("Fira Code, monospace"));
+        assert_eq!(
+            f.as_deref(),
+            Some("DejaVu Sans Mono"),
+            "缺失的具体族名应兜底到本机存在的等宽族，而非透传无效名"
         );
     }
 

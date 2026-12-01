@@ -313,44 +313,12 @@ impl Renderer {
             Vec::new()
         };
 
+        // 字体库：与测量端、族名查询共用同一套加载逻辑（util::load_extra_fonts），
+        // 保证绘制字体 == 测量字体 == 族名存在性查询所依据的字体集合。
+        // Windows/macOS 由 fontdb 自动扫描系统字体（Consolas/Menlo/PingFang），
+        // Linux 精简环境由 load_extra_fonts 补 CJK/等宽兜底路径。
         let mut font_system = FontSystem::new();
-        // 显式字体路径（fontdb 在 Android 上不扫描系统目录，必须手动加载）。
-        // 桌面/移动端各取所需，加载失败的路径静默跳过（EPERM/ENOENT 均可接受）。
-        #[cfg(target_os = "android")]
-        let font_paths: &[&str] = &[
-            // 等宽字体优先：Editor 代码行 font-family 栈含 monospace，
-            // 缺失时代码会 fallback 到比例字体 Roboto，细笔画发虚。
-            // Android 各版本常见等宽字体路径，命中任意一个即可。
-            "/system/fonts/DroidSansMono.ttf",           // Android 2.x~ 经典等宽
-            "/system/fonts/DejaVuSansMono.ttf",          // 部分厂商 ROM
-            "/system/fonts/NotoSansMono-Regular.ttf",    // Android 12+
-            "/system/fonts/RobotoMono-Regular.ttf",      // 可选
-            "/system/fonts/NotoSansCJK-Regular.ttc",     // Android 5.0+ 主力 CJK
-            "/system/fonts/NotoSansCJK-VF.ttf",          // Android 13+ 可变字体
-            "/system/fonts/NotoSansSC-Regular.ttf",      // Android 12+ 简体中文字体
-            "/system/fonts/NotoSansCJKsc-Regular.otf",
-            "/system/fonts/Roboto-Regular.ttf",
-        ];
-        #[cfg(not(target_os = "android"))]
-        let font_paths: &[&str] = &[
-            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-            "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
-            // 等宽字体：Editor 代码行 font-family 栈含 monospace 时使用，
-            // 三端统一（Web ui-monospace / Skia DejaVu Sans Mono）。
-            "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
-            "/usr/share/fonts/truetype/noto/NotoSansMono-Regular.ttf",
-        ];
-        let mut loaded = 0;
-        for path in font_paths {
-            match font_system.db_mut().load_font_file(path) {
-                Ok(()) => {
-                    loaded += 1;
-                    eprintln!("[rust-backend] font loaded: {}", path);
-                }
-                Err(e) => eprintln!("[rust-backend] font {} : {:?}", path, e),
-            }
-        }
-        eprintln!("[rust-backend] fonts loaded = {}", loaded);
+        crate::util::load_extra_fonts(&mut font_system);
         let swash_cache = SwashCache::new();
         let cache = Cache::new(&device);
         let viewport = Viewport::new(&device, &cache);

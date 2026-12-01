@@ -143,10 +143,74 @@ pub(crate) fn parse_px(s: &str) -> Option<f32> {
     s.trim().trim_end_matches("px").trim().parse::<f32>().ok()
 }
 
+/// 加载平台补充字体（fontdb 自动扫描之外的兜底：精简 CI / Android/部分 ROM）。
+///
+/// 绘制端（render.rs）与测量端（util.rs）都必须调用本函数，保证两端 FontSystem
+/// 的字体集合一致——否则测量用等宽字体、绘制回退比例字体，点击定位会偏移。
+/// Windows/macOS 等平台 fontdb 已自动扫描系统字体（Consolas/Menlo/PingFang），
+/// 不需要也不能用 Linux 路径去补——这里的路径仅在对应文件真实存在时才会命中。
+pub(crate) fn load_extra_fonts(fs: &mut FontSystem) {
+    #[cfg(target_os = "android")]
+    let font_paths: &[&str] = &[
+        "/system/fonts/DroidSansMono.ttf",
+        "/system/fonts/DejaVuSansMono.ttf",
+        "/system/fonts/NotoSansMono-Regular.ttf",
+        "/system/fonts/RobotoMono-Regular.ttf",
+        "/system/fonts/NotoSansCJK-Regular.ttc",
+        "/system/fonts/NotoSansCJK-VF.ttf",
+        "/system/fonts/NotoSansSC-Regular.ttf",
+        "/system/fonts/NotoSansCJKsc-Regular.otf",
+        "/system/fonts/Roboto-Regular.ttf",
+    ];
+    // 桌面：仅当这些 Linux 路径真实存在时才补加载（精简 CI 常见）；
+    // Windows/macOS 上这些路径不存在，fontdb 已自动扫描系统字体，无需补。
+    #[cfg(not(target_os = "android"))]
+    let font_paths: &[&str] = &[
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSansMono-Regular.ttf",
+    ];
+    for path in font_paths {
+        // 静默跳过不存在的路径：桌面端 fontdb 已覆盖，这里只是精简环境兜底。
+        let _ = fs.db_mut().load_font_file(path);
+    }
+}
+
+/// 进程级只读字体族名集合，供族名存在性查询（resolve_family_stack）使用。
+/// 与绘制/测量端同源：同样 FontSystem::new() + load_extra_fonts，
+/// 保证"查询到的族名"在绘制端字体库里真实可用。
+static FONT_FAMILIES: OnceLock<Vec<String>> = OnceLock::new();
+
+fn font_families() -> &'static Vec<String> {
+    FONT_FAMILIES.get_or_init(|| {
+        let mut fs = FontSystem::new();
+        load_extra_fonts(&mut fs);
+        let mut names: Vec<String> = fs
+            .db()
+            .faces()
+            .flat_map(|face| face.families.iter().map(|(fam, _)| fam.clone()))
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    })
+}
+
+/// 报告某个 CSS 族名是否在本机字体库中真实存在。
+///
+/// 精确匹配（区分大小写），与绘制端 shaping 口径一致：cosmic-text 用
+/// `Family::Name(name)`，fontdb 内部按 `family.0 == name` 精确查找。若这里
+/// 用大小写不敏感判定为存在、shaping 时却精确匹配失败，字体就会静默回退到
+/// 默认族——所以查询口径必须与渲染口径一致，宁可漏判走兜底也不能误判。
+pub(crate) fn family_exists(name: &str) -> bool {
+    font_families().iter().any(|fam| fam == name)
+}
+
 /// 从 CSS font-family 栈解析出 cosmic-text 可用的族名。
 /// 返回 None 表示沿用默认 SansSerif（含 system-ui/-apple-system/sans-serif 栈）。
-/// 栈里的等宽意图（monospace/ui-monospace/Menlo/Consolas/SFMono...）映射到已加载的
-/// DejaVu Sans Mono；具体族名原样交给 cosmic-text，未加载时它会回退默认。
+/// 按 CSS 语义取栈里第一个本机存在的具体族名；都不存在且声明 monospace 意图时，
+/// 回落到本机存在的等宽族（不再无条件替换成 DejaVu Sans Mono）。
 pub(crate) fn parse_font_family(
     props: &std::collections::HashMap<String, String>,
 ) -> Option<String> {
@@ -156,46 +220,162 @@ pub(crate) fn parse_font_family(
 
 /// 从 CSS font-family 栈文本解析 cosmic-text 族名（parse_font_family 的无 props 核心）。
 /// 供绘制端（props map）与测量端（C ABI 直传栈字符串）共用同一套解析语义。
+/// 族名存在性查询走进程级字体库，与绘制/测量端字体集合一致。
 pub(crate) fn resolve_family_stack(stack: &str) -> Option<String> {
     if stack.trim().is_empty() {
         return None;
     }
+    resolve_family_stack_with(stack, family_exists)
+}
+
+/// 可注入字体存在性查询的族名解析核心（纯函数，便于表驱动测试各平台行为）。
+///
+/// `family_exists` 报告某个 CSS 族名在本机字体库中是否存在。CSS 语义：
+/// 按字体栈优先级取第一个本机存在的具体族名；通用名（monospace / sans-serif
+/// 等）不作为具体族名返回。若栈内具体族名都不存在且声明了 monospace 意图，
+/// 则在本机候选等宽族里取第一个存在的，避免回落到比例字体。
+pub(crate) fn resolve_family_stack_with<F>(stack: &str, family_exists: F) -> Option<String>
+where
+    F: Fn(&str) -> bool,
+{
+    // 等宽兜底候选：按跨平台优先级排列，取第一个本机存在的。
+    // 与 Skia 端 monoFamilies 保持同一顺序与语义，避免两端解析结果漂移。
+    const MONO_FALLBACKS: &[&str] = &[
+        "Menlo",
+        "SFMono-Regular",
+        "Consolas",
+        "DejaVu Sans Mono",
+        "Noto Sans Mono",
+        "Liberation Mono",
+        "Courier New",
+    ];
+
     let mut want_mono = false;
+    let mut first_live_concrete: Option<String> = None;
     for raw in stack.split(',') {
         let name = raw.trim().trim_matches(|c| c == '"' || c == '\'');
         if name.is_empty() {
             continue;
         }
         let lower = name.to_ascii_lowercase();
-        if matches!(
-            lower.as_str(),
-            "monospace"
-                | "ui-monospace"
-                | "fixed"
-                | "menlo"
-                | "consolas"
-                | "sfmono-regular"
-                | "dejavu sans mono"
-                | "noto sans mono"
-                | "liberation mono"
-                | "courier new"
-        ) {
-            want_mono = true;
-            continue;
+        match lower.as_str() {
+            // 通用等宽名：只记意图，不作为具体族名返回。
+            "monospace" | "ui-monospace" | "monospace ui" | "fixed" => {
+                want_mono = true;
+                continue;
+            }
+            // 其他通用名：跳过，保持系统默认语义。
+            "sans-serif" | "serif" | "system-ui" | "system" | "-apple-system"
+            | "ui-sans-serif" => continue,
+            _ => {}
         }
-        if matches!(
-            lower.as_str(),
-            "sans-serif" | "serif" | "system-ui" | "system" | "-apple-system" | "ui-sans-serif"
-        ) {
-            continue;
+        // 具体族名：取第一个本机存在的（CSS 字体栈语义），其余不再遍历。
+        if family_exists(name) {
+            first_live_concrete = Some(name.to_string());
+            break;
         }
-        // 其余具体族名原样使用（cosmic-text 未加载会自行回退）。
-        return Some(name.to_string());
     }
+    if first_live_concrete.is_some() {
+        return first_live_concrete;
+    }
+    // 栈内具体族名都不存在：仅当声明了 monospace 意图时，回落本机存在的等宽族。
     if want_mono {
-        Some("DejaVu Sans Mono".to_string())
-    } else {
-        None
+        for name in MONO_FALLBACKS {
+            if family_exists(name) {
+                return Some((*name).to_string());
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod family_resolution_tests {
+    use super::*;
+
+    /// 构造"本机已装字体集合"的查询闭包，族名大小写不敏感（CSS 语义）。
+    fn installed<'a>(names: &'a [&'a str]) -> impl Fn(&str) -> bool + 'a {
+        move |name: &str| names.iter().any(|n| n.eq_ignore_ascii_case(name))
+    }
+
+    /// 编辑器代码行字体栈（widgets.EditorCodeFont 的 Rust 侧等价串）。
+    const EDITOR_STACK: &str = "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
+
+    #[test]
+    fn mono_stack_resolves_to_first_installed_concrete_family() {
+        // Windows：SFMono/Menlo 未装，Consolas 已装 → 必须命中 Consolas，
+        // 而不是无条件替换成 Windows 默认没有的 DejaVu Sans Mono。
+        let win = installed(&["Consolas", "Courier New", "Segoe UI", "Arial"]);
+        assert_eq!(
+            resolve_family_stack_with(EDITOR_STACK, &win).as_deref(),
+            Some("Consolas"),
+            "Windows 应命中栈里第一个本机存在的具体族名 Consolas"
+        );
+
+        // macOS：SFMono-Regular 排在 Menlo 前且已装 → 命中 SFMono-Regular。
+        let mac = installed(&["SFMono-Regular", "Menlo", "Helvetica"]);
+        assert_eq!(
+            resolve_family_stack_with(EDITOR_STACK, &mac).as_deref(),
+            Some("SFMono-Regular"),
+            "macOS 应命中 SFMono-Regular"
+        );
+
+        // 老 macOS：只装了 Menlo → 命中 Menlo。
+        let old_mac = installed(&["Menlo", "Helvetica"]);
+        assert_eq!(
+            resolve_family_stack_with(EDITOR_STACK, &old_mac).as_deref(),
+            Some("Menlo"),
+            "只有 Menlo 时应命中 Menlo"
+        );
+    }
+
+    #[test]
+    fn monospace_falls_back_to_installed_mono_not_fixed_dejavu() {
+        // 栈里具体族名一个都没装，但本机装了 DejaVu Sans Mono → 回落等宽族。
+        let linux = installed(&["Noto Sans", "DejaVu Sans Mono", "Liberation Mono"]);
+        assert_eq!(
+            resolve_family_stack_with(EDITOR_STACK, &linux).as_deref(),
+            Some("DejaVu Sans Mono"),
+            "栈内具体族名都不存在时，应回落本机存在的等宽族"
+        );
+
+        // 纯 monospace 通用名栈：也应取本机存在的等宽族，而非固定 DejaVu。
+        let win = installed(&["Consolas"]);
+        assert_eq!(
+            resolve_family_stack_with("ui-monospace, monospace", &win).as_deref(),
+            Some("Consolas"),
+            "纯通用等宽栈在本机有 Consolas 时应取 Consolas"
+        );
+    }
+
+    #[test]
+    fn concrete_non_mono_family_is_preserved() {
+        // 非等宽栈：第一个存在的具体族名原样返回（含引号去除）。
+        let s = "\"Segoe UI\", Helvetica, sans-serif";
+        let win = installed(&["Segoe UI", "Arial"]);
+        assert_eq!(
+            resolve_family_stack_with(s, &win).as_deref(),
+            Some("Segoe UI"),
+            "应返回第一个存在的具体族名并去掉引号"
+        );
+
+        // 都不存在 → None（绘制端用默认 SansSerif）。
+        let none = installed(&[]);
+        assert_eq!(
+            resolve_family_stack_with(s, &none),
+            None,
+            "具体族名都不存在且无 monospace 意图时应返回 None"
+        );
+    }
+
+    #[test]
+    fn generic_names_are_skipped_not_returned_as_concrete() {
+        let mac = installed(&["Helvetica"]);
+        assert_eq!(
+            resolve_family_stack_with("system-ui, -apple-system, sans-serif, serif", &mac),
+            None,
+            "纯通用名栈应返回 None（默认 SansSerif），不能把通用名当具体族名"
+        );
     }
 }
 
@@ -243,7 +423,11 @@ fn shaping_advance(fs: &mut FontSystem, text: &str, family: Option<&str>, size: 
 /// familyStack 是 CSS font-family 栈文本（与绘制端 parse_font_family 同一套解析）。
 pub(crate) fn measure_advances(family_stack: &str, size: f32) -> (f32, f32) {
     let family = resolve_family_stack(family_stack);
-    let mutex = MEASURE_FONT_SYSTEM.get_or_init(|| Mutex::new(FontSystem::new()));
+    let mutex = MEASURE_FONT_SYSTEM.get_or_init(|| {
+        let mut fs = FontSystem::new();
+        load_extra_fonts(&mut fs);
+        Mutex::new(fs)
+    });
     let mut fs = mutex.lock().unwrap();
     let n = shaping_advance(&mut fs, ADVANCE_NARROW_SAMPLE, family.as_deref(), size);
     let w = shaping_advance(&mut fs, ADVANCE_WIDE_SAMPLE, family.as_deref(), size);
