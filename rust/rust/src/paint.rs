@@ -1050,6 +1050,27 @@ impl DisplayList {
                 if parent_scrollable {
                     ts.flex_shrink = 0.0;
                 }
+                // 文字节点自身的 position:absolute + inset（left/top/right/bottom）
+                // 与容器同口径解析：过去 Text 分支用默认 Style（Relative）直接建叶，
+                // inset 全被忽略，浮层/胶囊内 absolute 文字落在父容器流原点。
+                // 注意不含 gx-role 浮层：popover/modal 由容器级第二遍按锚点定位。
+                let tst = crate::style::parse_style(node);
+                if tst.position == crate::style::Position::Absolute {
+                    ts.position = Position::Absolute;
+                    let i = tst.inset;
+                    if !i[0].is_nan() {
+                        ts.inset.top = length(i[0]);
+                    }
+                    if !i[1].is_nan() {
+                        ts.inset.right = length(i[1]);
+                    }
+                    if !i[2].is_nan() {
+                        ts.inset.bottom = length(i[2]);
+                    }
+                    if !i[3].is_nan() {
+                        ts.inset.left = length(i[3]);
+                    }
+                }
                 // white-space:normal/nowrap/pre-line 与绘制端同口径折叠空白。
                 let text = if my_tinh.preserve_nl {
                     crate::style::collapse_whitespace_keep_newlines(&node.text)
@@ -3282,5 +3303,149 @@ mod background_tests {
             &scene, 800.0, 600.0, &mut crate::layout::LayoutCache::new(),
         );
         assert!(dl.shapes[0].bg_image.is_none(), "坏 src 不应有背景图");
+    }
+}
+
+#[cfg(test)]
+mod abs_text_tests {
+    use super::*;
+    use crate::binprotocol::NodeType;
+
+    fn node(
+        typ: NodeType,
+        id: &str,
+        nid: u64,
+        text: &str,
+        props: Vec<(&str, &str)>,
+        children: Vec<crate::scene::SceneNode>,
+    ) -> crate::scene::SceneNode {
+        crate::scene::SceneNode {
+            typ,
+            kind: if typ == NodeType::Text { "#text".into() } else { "div".into() },
+            id: id.into(),
+            nid,
+            text: text.into(),
+            props: props
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            events: vec![],
+            children,
+        }
+    }
+
+    /// 胶囊：relative 120x40、overflow:hidden；内部一个文字节点。
+    /// 胶囊在根 (0,0)，clip 应为 (0,0,120,40)。
+    fn capsule_with_text(text_extra: Vec<(&str, &str)>) -> crate::scene::SceneNode {
+        let mut tp: Vec<(&str, &str)> =
+            vec![("font-size", "16"), ("color", "#ffffff")];
+        tp.extend(text_extra);
+        let t = node(NodeType::Text, "captext", 3, "胶囊文字", tp, vec![]);
+        node(
+            NodeType::Div,
+            "capsule",
+            2,
+            "",
+            vec![
+                ("width", "120"),
+                ("height", "40"),
+                ("overflow", "hidden"),
+                ("bg", "#ff0000"),
+            ],
+            vec![t],
+        )
+    }
+
+    fn run(root: crate::scene::SceneNode) -> DisplayList {
+        DisplayList::from_scene(&root, 800.0, 600.0, &mut crate::layout::LayoutCache::new())
+    }
+
+    fn find_text(dl: &DisplayList) -> &TextDraw {
+        dl.texts
+            .iter()
+            .find(|t| t.text.contains("胶囊文字"))
+            .expect("胶囊文字应进入绘制指令（背景画出但文字丢失=旧 bug）")
+    }
+
+    /// 文字节点自身 position:absolute + left/top 必须生效：
+    /// 过去 build() 的 Text 分支用默认 Style（Relative），inset 全被忽略，
+    /// 文字落在父容器 flex 流原点 (0,0) 而非 (30,10)。
+    #[test]
+    fn abs_text_honors_left_top() {
+        let root = node(
+            NodeType::Div,
+            "root",
+            1,
+            "",
+            vec![("width", "800"), ("height", "600")],
+            vec![capsule_with_text(vec![("position", "absolute"), ("left", "30"), ("top", "10")])],
+        );
+        let dl = run(root);
+        let t = find_text(&dl);
+        assert!(
+            (t.x - 30.0).abs() < 1.0,
+            "absolute left=30 应生效, got x={}",
+            t.x
+        );
+        assert!(
+            (t.y - 10.0).abs() < 1.0,
+            "absolute top=10 应生效, got y={}",
+            t.y
+        );
+    }
+
+    /// right/bottom inset 同样必须生效（CSS 绝对定位语义）。
+    #[test]
+    fn abs_text_honors_right_bottom() {
+        let root = node(
+            NodeType::Div,
+            "root",
+            1,
+            "",
+            vec![("width", "800"), ("height", "600")],
+            vec![capsule_with_text(vec![("position", "absolute"), ("right", "10"), ("bottom", "5")])],
+        );
+        let dl = run(root);
+        let t = find_text(&dl);
+        let tw = crate::wrap::text_width(&t.text, 16.0);
+        let expected_x = 120.0 - 10.0 - tw;
+        let expected_y = 40.0 - 5.0 - 16.0 * 1.35;
+        assert!(
+            (t.x - expected_x).abs() < 2.0,
+            "absolute right=10 应生效, got x={} expected={}",
+            t.x,
+            expected_x
+        );
+        assert!(
+            (t.y - expected_y).abs() < 2.0,
+            "absolute bottom=5 应生效, got y={} expected={}",
+            t.y,
+            expected_y
+        );
+    }
+
+    /// absolute 文字在 overflow:hidden 容器内的 clip 必须仍是容器矩形
+    /// （glyphon TextBounds 回归背景：坐标系错导致文字被整段剔除变空白）。
+    #[test]
+    fn abs_text_in_overflow_capsule_keeps_clip() {
+        let root = node(
+            NodeType::Div,
+            "root",
+            1,
+            "",
+            vec![("width", "800"), ("height", "600")],
+            vec![capsule_with_text(vec![("position", "absolute"), ("left", "30"), ("top", "10")])],
+        );
+        let dl = run(root);
+        let t = find_text(&dl);
+        let clip = t.clip.expect("overflow 容器内文字应有 clip");
+        assert!(
+            (clip.0 - 0.0).abs() < 0.5
+                && (clip.1 - 0.0).abs() < 0.5
+                && (clip.2 - 120.0).abs() < 0.5
+                && (clip.3 - 40.0).abs() < 0.5,
+            "clip 应为胶囊矩形 (0,0,120,40), got {:?}",
+            clip
+        );
     }
 }

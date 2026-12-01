@@ -222,6 +222,15 @@ func buildYogaTree(n *gxscene.Node, measure fontMeasurer, inherited textStyle) (
 			text = collapseWhitespace(text)
 		}
 		yn.SetMeasureFunc(skiaMeasureFunc(text, eff.fontSize, eff.bold, eff.family, eff.lineH(), eff.letterSpacing, measure))
+		// 文字节点自身的 position:absolute + inset（left/top/right/bottom）
+		// 与容器同口径解析：过去 NodeText 分支用默认 Relative 直接 return，
+		// inset 全被忽略，浮层/胶囊内 absolute 文字落在父容器流原点。
+		// 注意不含 gx-role 浮层：popover/modal 由容器级第二遍按锚点定位。
+		if ts := parseStyle(n.Props); !isOverlay(n) && ts.position == positionAbsolute {
+			yn.SetPositionType(yoga.PositionTypeAbsolute)
+			// inset：Yoga 的 Edge 语义与 CSS 一致。NaN(auto) 不设置。
+			setYogaInset(yn, ts.inset)
+		}
 		return yn, pairs
 	case gxscene.NodeFragment:
 		// 透明包装（#root/#frag/组件槽）：用 CSS display:contents 语义——自身不产生
