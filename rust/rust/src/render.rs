@@ -5,8 +5,8 @@ use crate::paint::*;
 use crate::protocol::InputEvent;
 use crate::util::*;
 use glyphon::{
-    Attrs, Buffer, Cache, Color, Family, FontSystem, Metrics, Resolution, Shaping, SwashCache,
-    TextArea, TextAtlas, TextBounds, TextRenderer, Viewport, Weight,
+    Attrs, Buffer, Cache, Color, ColorMode, Family, FontSystem, Metrics, Resolution, Shaping,
+    SwashCache, TextArea, TextAtlas, TextBounds, TextRenderer, Viewport, Weight,
 };
 use glyphon::cosmic_text::Align;
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
@@ -351,7 +351,17 @@ impl Renderer {
         let swash_cache = SwashCache::new();
         let cache = Cache::new(&device);
         let viewport = Viewport::new(&device, &cache);
-        let mut atlas = TextAtlas::new(&device, &queue, &cache, fmt);
+        // 文字颜色的色彩空间口径必须与渲染目标格式一致：glyphon 的 ColorMode::Accurate
+        // 会在 shader 里把文字色 sRGB→linear，仅当目标是 *Srgb 格式（硬件负责把输出
+        // 编码回 sRGB）时才正确。我们的交换链/离屏目标优先选非 sRGB 的 Bgra8Unorm，
+        // Accurate 会让所有文字变暗一档（实测 #2dd4bf → #07a885、#a78bfa → #6342f4）。
+        // 非 sRGB 目标必须用 ColorMode::Web（颜色直通，不转换）。
+        let atlas_color_mode = if fmt.is_srgb() {
+            ColorMode::Accurate
+        } else {
+            ColorMode::Web
+        };
+        let mut atlas = TextAtlas::with_color_mode(&device, &queue, &cache, fmt, atlas_color_mode);
         let text_renderer =
             TextRenderer::new(&mut atlas, &device, MultisampleState::default(), None);
 
