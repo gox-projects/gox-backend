@@ -1,3 +1,5 @@
+//go:build !js || !wasm
+
 package gxweb
 
 // probe_driver_test.go：验证 Web（native memDriver）探针跑通 P0 树/布局 + P1 事件/断言。

@@ -1,3 +1,5 @@
+//go:build !js || !wasm
+
 package gxweb
 
 // probe_driver.go：Web 后端对 AI 探针协议（gox-core/runtime/probe）的实现。
