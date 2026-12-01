@@ -569,6 +569,9 @@ impl Renderer {
             // pending_rotate 由 quad/tex/gradient 构造时读取；每个绘制节点在此重设，
             // 提前 continue 的节点不产生图元，故不会泄漏到下一节点。
             f.pending_rotate = s.rotate;
+            // 逐角圆角：gx_gpu SDF 只接受统一半径，当前以四角最大值作近似
+            // （Web/Skia 端为原生逐角绘制）。corners=None 时与统一 s.radius 完全一致。
+            let draw_radius = s.corners.map(|c| c.into_iter().fold(0.0f32, f32::max)).unwrap_or(s.radius);
             // transform:translate/scale：仿射几何变换，quad/tex/gradient 构造时
             // 烘焙进 rect（scale 绕盒中心、translate 平移），C ABI/无 transform
             // 节点保持 [0,0,1,1] 单位变换。scaleX/scaleY 非等比分量与等比
@@ -611,7 +614,7 @@ impl Renderer {
                         [sx, sy, sw, shh],
                         clip,
                         [sh.color.0 as f32, sh.color.1 as f32, sh.color.2 as f32, a],
-                        s.radius + expand,
+                        draw_radius + expand,
                         0.0,
                     );
                 }
@@ -624,7 +627,7 @@ impl Renderer {
                     [rx, ry, rw, rh],
                     clip,
                     [s.bg.0 as f32, s.bg.1 as f32, s.bg.2 as f32, a],
-                    s.radius,
+                    draw_radius,
                     0.0,
                 );
             }
@@ -632,7 +635,7 @@ impl Renderer {
             // 路径一致；GPU 端按 quad 尺寸求渐变线长度。
             if let Some(g) = &s.bg_gradient {
                 if let Some(grad) = gradient_model(g, rw, rh) {
-                    f.gradient([rx, ry, rw, rh], clip, s.radius, grad);
+                    f.gradient([rx, ry, rw, rh], clip, draw_radius, grad);
                 }
             }
             // CSS 背景图：background-image + size/position/repeat。画在纯色/渐变
@@ -675,7 +678,7 @@ impl Renderer {
                                 tw,
                                 th,
                             ];
-                            f.tex(dst, clip, id, uv, s.radius, a);
+                            f.tex(dst, clip, id, uv, draw_radius, a);
                         }
                     }
                 }
@@ -704,7 +707,7 @@ impl Renderer {
                         std::sync::Arc::new(pix.data().to_vec()),
                         true,
                     );
-                    f.tex(dst, clip, id, uv, s.radius, 1.0);
+                    f.tex(dst, clip, id, uv, draw_radius, 1.0);
                 }
             }
             // video 原语：ffmpeg 解码的当前帧，contain 缩放 + 圆角裁剪；
@@ -732,7 +735,7 @@ impl Renderer {
                     fit_rect(vf.w as f32, vf.h as f32, ObjectFit::Contain, rx, ry, rw, rh);
                 if dst[2] > 0.0 && dst[3] > 0.0 {
                     used_keys.push(content);
-                    f.tex(dst, clip, id, uv, s.radius, 1.0);
+                    f.tex(dst, clip, id, uv, draw_radius, 1.0);
                 }
             }
             // canvas 原语：v2 位图命令流优先（持久位图 + 变换/混合/局部擦除），
@@ -755,7 +758,7 @@ impl Renderer {
                     used_keys.push(content);
                     f.tex(
                         [rx, ry, rw, rh], clip, id,
-                        [0.0, 0.0, bw as f32, bh as f32], s.radius, 1.0,
+                        [0.0, 0.0, bw as f32, bh as f32], draw_radius, 1.0,
                     );
                     drawn = true;
                 }
@@ -774,7 +777,7 @@ impl Renderer {
                         used_keys.push(content);
                         f.tex(
                             [rx, ry, rw, rh], clip, id,
-                            [0.0, 0.0, cw as f32, chh as f32], s.radius, 1.0,
+                            [0.0, 0.0, cw as f32, chh as f32], draw_radius, 1.0,
                         );
                     }
                 }
@@ -789,7 +792,7 @@ impl Renderer {
                         [rx, ry, rw, rh],
                         clip,
                         [c.0 as f32, c.1 as f32, c.2 as f32, border_a],
-                        s.radius,
+                        draw_radius,
                         bw,
                     );
                 }
@@ -2287,6 +2290,48 @@ mod parity_tests {
     }
 
     #[test]
+    fn border_corner_radii_parse() {
+        // 四角独立圆角：逐角 prop 解析进 ShapeDraw.corners [TL,TR,BR,BL]；
+        // 未声明的角沿用统一 border-radius 作为默认。
+        let root = div(
+            "card",
+            &[
+                ("width", "100"), ("height", "100"),
+                ("border-radius", "4"),
+                ("border-top-left-radius", "8"),
+                ("border-bottom-right-radius", "12px"),
+            ],
+            vec![],
+        );
+        let dl =
+            DisplayList::from_scene(&root, 200.0, 200.0, &mut crate::layout::LayoutCache::new());
+        let with_corners: Vec<_> = dl.shapes.iter().filter_map(|s| s.corners).collect();
+        assert!(!with_corners.is_empty(), "应有逐角圆角 ShapeDraw");
+        let c = with_corners[0];
+        // 索引 0..3 = TL/TR/BR/BL；TR/BL 未声明，沿用统一 radius=4。
+        assert!((c[0] - 8.0).abs() < 0.01, "TL 应为 8, got {}", c[0]);
+        assert!((c[1] - 4.0).abs() < 0.01, "TR 应沿用统一 4, got {}", c[1]);
+        assert!((c[2] - 12.0).abs() < 0.01, "BR 应为 12px, got {}", c[2]);
+        assert!((c[3] - 4.0).abs() < 0.01, "BL 应沿用统一 4, got {}", c[3]);
+    }
+
+    #[test]
+    fn border_corner_radii_absent() {
+        // 无逐角声明：corners=None，绘制与统一 radius 完全一致（零回归）。
+        let root = div(
+            "plain",
+            &[("width", "50"), ("height", "50"), ("border-radius", "6")],
+            vec![],
+        );
+        let dl =
+            DisplayList::from_scene(&root, 100.0, 100.0, &mut crate::layout::LayoutCache::new());
+        assert!(
+            dl.shapes.iter().all(|s| s.corners.is_none()),
+            "无逐角声明时 corners 应为 None"
+        );
+    }
+
+    #[test]
     fn edge_border_bottom() {
         // RN 列表分隔线：borderBottomWidth:0.5 + borderColor:#ccc → 只有底边。
         // 修复前 GX 忽略单边边框，edges=None（无分隔线）。
@@ -2815,6 +2860,7 @@ mod region_tests {
             bg_present: true,
             bg_gradient: None,
             radius: 0.0,
+            corners: None,
             border: None,
             edges: None,
             shadow: None,
@@ -2841,6 +2887,7 @@ mod region_tests {
             bg_present: false,
             bg_gradient: None,
             radius: 0.0,
+            corners: None,
             border: None,
             edges: None,
             shadow: None,
@@ -2867,6 +2914,7 @@ mod region_tests {
             bg_present: true,
             bg_gradient: None,
             radius: 0.0,
+            corners: None,
             border: None,
             edges: None,
             shadow: None,

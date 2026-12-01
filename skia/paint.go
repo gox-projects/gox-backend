@@ -7,20 +7,23 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	sk "github.com/robertpanvip/gox-skia/compat"
 	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	sk "github.com/robertpanvip/gox-skia/compat"
 )
 
 // DrawOp 是一条被记录下来的绘制指令（观测面，非 host 协议）。
 // 它让无窗口环境也能断言"场景树被正确遍历与分派"，与真实 Skia 调用一一对应。
 type DrawOp struct {
-	Kind string  // "rect" / "text" / "fragment"
-	Name string  // 元素 Kind（div/span/...）或文本内容
-	X, Y float32 // 绘制起点
-	W, H float32 // 尺寸（text 时 W/H 为估算）
-	ARGB uint32  // 颜色
+	Kind   string  // "rect" / "text" / "fragment"
+	Name   string  // 元素 Kind（div/span/...）或文本内容
+	X, Y   float32 // 绘制起点
+	W, H   float32 // 尺寸（text 时 W/H 为估算）
+	ARGB   uint32  // 颜色
 	Radius float32 // 背景圆角半径（rect 时，0=直角）
-	Rotate float32 // transform:rotate 角度（度，顺时针；0=未旋转）
+	// Corners 逐角圆角 [TL,TR,BR,BL]；CornerSet=true 表示本节点声明了逐角圆角。
+	Corners    [4]float32
+	CornerSet  bool
+	Rotate     float32 // transform:rotate 角度（度，顺时针；0=未旋转）
 	TranslateX float32 // transform:translateX（像素，右为正）
 	TranslateY float32 // transform:translateY（像素，下为正）
 	Scale      float32 // transform:scale 等比缩放（默认 1）
@@ -501,11 +504,7 @@ func (p *painter) paintElement(n *gxscene.Node, box layoutBox) {
 			if a := s.opacity; a >= 0 && a < 1 {
 				paint.SetAlpha(uint32(a * 255))
 			}
-			if r := radiusClamp(resolveRadius(s, box.W, h), box.W, h); r > 0 {
-				p.canvas.DrawRoundRect(rect, r, r, paint)
-			} else {
-				p.canvas.DrawRect(rect, paint)
-			}
+			drawRoundRect(p.canvas, rect, s, paint, box.W, h)
 			paint.Delete()
 		}
 		// 背景图：background-image:url(...) 画在纯色背景之上、渐变之下。
@@ -582,11 +581,7 @@ func (p *painter) paintElement(n *gxscene.Node, box layoutBox) {
 			if a := s.opacity; a >= 0 && a < 1 {
 				paint.SetAlpha(uint32(a * 255))
 			}
-			if r := radiusClamp(resolveRadius(s, box.W, h), box.W, h); r > 0 {
-				p.canvas.DrawRoundRect(rect, r, r, paint)
-			} else {
-				p.canvas.DrawRect(rect, paint)
-			}
+			drawRoundRect(p.canvas, rect, s, paint, box.W, h)
 			paint.Delete()
 		}
 		// 单边边框：每边按宽度画细矩形，只画 width>0 的边。与统一 border 互斥。
@@ -614,7 +609,12 @@ func (p *painter) paintElement(n *gxscene.Node, box layoutBox) {
 	}
 	// log/hits 始终记录完整（不受脏区裁剪影响），保证对调用方/命中测试透明。
 	if s.hasBg {
-		*p.log = append(*p.log, DrawOp{Kind: "rect", Name: n.Kind, X: box.X, Y: box.Y, W: box.W, H: box.H, ARGB: s.bg, Radius: radiusClamp(resolveRadius(s, box.W, box.H), box.W, box.H), Rotate: s.transform.rotate, TranslateX: s.transform.translateX, TranslateY: s.transform.translateY, Scale: s.transform.scale, ScaleX: s.transform.scale * s.transform.scaleX, ScaleY: s.transform.scale * s.transform.scaleY})
+		op := DrawOp{Kind: "rect", Name: n.Kind, X: box.X, Y: box.Y, W: box.W, H: box.H, ARGB: s.bg, Radius: radiusClamp(resolveRadius(s, box.W, box.H), box.W, box.H), Rotate: s.transform.rotate, TranslateX: s.transform.translateX, TranslateY: s.transform.translateY, Scale: s.transform.scale, ScaleX: s.transform.scale * s.transform.scaleX, ScaleY: s.transform.scale * s.transform.scaleY}
+		if s.hasCorner {
+			op.Corners = resolveCorners(s, box.W, box.H)
+			op.CornerSet = true
+		}
+		*p.log = append(*p.log, op)
 	}
 	if p.hits != nil {
 		p.hitAppend(n, box)
@@ -724,130 +724,134 @@ func (p *painter) paintText(n *gxscene.Node, box layoutBox, st textStyle) {
 			lines = strings.Split(text, "\n")
 		}
 
-	// selection 标量协议（三端统一）：纯文本节点可挂 selection-range="s:e"，
-	// 配合 &::selection 子表对 [s,e) rune 区间画背景、覆盖前景色。
-	selRange := gxscene.SelectionRangeFromProps(n.Props)
-	sel := gxscene.SelectionFromProps(n.Props)
-	var selBg, selFg uint32
-	hasSelBg, hasSelFg := false, false
-	if selRange.Valid() {
-		if sel.Bg != "" {
-			if c, ok := parseColor(sel.Bg); ok { selBg, hasSelBg = c, true }
-		}
-		if sel.Color != "" {
-			if c, ok := parseColor(sel.Color); ok { selFg, hasSelFg = c, true }
-		}
-	}
-
-	// 按字体分段绘制：go-skia 不做自动字体回退，中文等缺字需用 CJK fallback 字体。
-	// 先量出每段的 x 范围与 rune 区间，供选区背景定位；再落笔文字。
-	type seg struct {
-		text string
-		font sk.Font
-		x0   float32
-		w    float32
-		r0   int
-		r1   int
-	}
-	// text-align：盒宽大于内容宽时按 center/right 平移全部段（含选区背景）。
-	contentW := float32(0)
-	for _, lineText := range lines {
-		if lw := textRunWidth(lineText, st); lw > contentW {
-			contentW = lw
-		}
-	}
-	dx = alignOffset(st.align, box.W, contentW)
-
-	// 逐行落笔：每行独立切 run；选区 rune 区间按全文本累计（编辑器行是单行，
-	// 多行时按行内 rune 数顺延，与 selection-range 的全文本 rune 语义一致）。
-	runePos := 0
-	for li, lineText := range lines {
-		lineBaseline := baseline + float32(li)*lineH
-		var segs []seg
-		x := box.X
-		for _, r := range splitRuns(lineText, st.fontSize, st.bold, st.family) {
-			if r.text == "" || r.font.IsNil() {
-				runePos += utf8.RuneCountInString(r.text)
-				continue
+		// selection 标量协议（三端统一）：纯文本节点可挂 selection-range="s:e"，
+		// 配合 &::selection 子表对 [s,e) rune 区间画背景、覆盖前景色。
+		selRange := gxscene.SelectionRangeFromProps(n.Props)
+		sel := gxscene.SelectionFromProps(n.Props)
+		var selBg, selFg uint32
+		hasSelBg, hasSelFg := false, false
+		if selRange.Valid() {
+			if sel.Bg != "" {
+				if c, ok := parseColor(sel.Bg); ok {
+					selBg, hasSelBg = c, true
+				}
 			}
-			baseW := r.font.MeasureText([]byte(r.text), uint32(len(r.text)), sk.TextEncodingUTF8, nil)
-			n := utf8.RuneCountInString(r.text)
-			// letter-spacing：run 内 n-1 个间距；run 间还要补 1 个（衔接相邻 run 的最后一字与下一字）。
-			spacingW := float32(0)
-			if n > 1 {
-				spacingW = float32(n-1) * st.letterSpacing
+			if sel.Color != "" {
+				if c, ok := parseColor(sel.Color); ok {
+					selFg, hasSelFg = c, true
+				}
 			}
-			w := baseW + spacingW
-			segs = append(segs, seg{text: r.text, font: r.font, x0: x, w: w, r0: runePos, r1: runePos + n})
-			x += w
-			if st.letterSpacing != 0 {
-				x += st.letterSpacing // run 间衔接间距
-			}
-			runePos += n
 		}
 
-		// 选区背景（先画，被文字覆盖）。
-		if hasSelBg {
-			for _, s := range segs {
-				b0, b1 := maxInt(s.r0, selRange.Start), minInt(s.r1, selRange.End)
-				if b1 <= b0 || s.w <= 0 {
+		// 按字体分段绘制：go-skia 不做自动字体回退，中文等缺字需用 CJK fallback 字体。
+		// 先量出每段的 x 范围与 rune 区间，供选区背景定位；再落笔文字。
+		type seg struct {
+			text string
+			font sk.Font
+			x0   float32
+			w    float32
+			r0   int
+			r1   int
+		}
+		// text-align：盒宽大于内容宽时按 center/right 平移全部段（含选区背景）。
+		contentW := float32(0)
+		for _, lineText := range lines {
+			if lw := textRunWidth(lineText, st); lw > contentW {
+				contentW = lw
+			}
+		}
+		dx = alignOffset(st.align, box.W, contentW)
+
+		// 逐行落笔：每行独立切 run；选区 rune 区间按全文本累计（编辑器行是单行，
+		// 多行时按行内 rune 数顺延，与 selection-range 的全文本 rune 语义一致）。
+		runePos := 0
+		for li, lineText := range lines {
+			lineBaseline := baseline + float32(li)*lineH
+			var segs []seg
+			x := box.X
+			for _, r := range splitRuns(lineText, st.fontSize, st.bold, st.family) {
+				if r.text == "" || r.font.IsNil() {
+					runePos += utf8.RuneCountInString(r.text)
 					continue
 				}
-				// 按 rune 在该段内的占比估算像素区间（等宽假设与测量口径足够接近）。
-				frac0, frac1 := float32(b0-s.r0)/float32(s.r1-s.r0), float32(b1-s.r0)/float32(s.r1-s.r0)
-				rx, rw := s.x0+dx+s.w*frac0, s.w*(frac1-frac0)
-				bgPaint := sk.NewPaint()
-				bgPaint.SetColor(sk.Color(selBg))
-				bgPaint.SetAntiAlias(true)
-				p.canvas.DrawRect(sk.RectMakeXYWH(rx, box.Y+float32(li)*lineH, rw, lineH), bgPaint)
-				bgPaint.Delete()
-				*p.log = append(*p.log, DrawOp{Kind: "selection", Name: text[b0Bytes(text, b0):b0Bytes(text, b1)], X: rx, Y: box.Y + float32(li)*lineH, W: rw, H: lineH, ARGB: selBg})
+				baseW := r.font.MeasureText([]byte(r.text), uint32(len(r.text)), sk.TextEncodingUTF8, nil)
+				n := utf8.RuneCountInString(r.text)
+				// letter-spacing：run 内 n-1 个间距；run 间还要补 1 个（衔接相邻 run 的最后一字与下一字）。
+				spacingW := float32(0)
+				if n > 1 {
+					spacingW = float32(n-1) * st.letterSpacing
+				}
+				w := baseW + spacingW
+				segs = append(segs, seg{text: r.text, font: r.font, x0: x, w: w, r0: runePos, r1: runePos + n})
+				x += w
+				if st.letterSpacing != 0 {
+					x += st.letterSpacing // run 间衔接间距
+				}
+				runePos += n
 			}
-		}
-		// 文字：与选区区间相交的 run 用选区前景色，其余用继承色。
-		// 字符级精细前景由富文本 Selected 路径处理；这里是标量协议的 run 级近似。
-		for _, s := range segs {
-			inSel := hasSelFg && s.r1 > selRange.Start && s.r0 < selRange.End
-			if inSel {
-				paint.SetColor(sk.Color(selFg))
-			} else {
-				paint.SetColor(sk.Color(st.color))
-			}
-			// SetColor 会冲掉 alpha（底层 SetAlpha 写进 paint.Color），需重设。
-			if textAlpha >= 0 && textAlpha < 1 {
-				paint.SetAlpha(uint32(textAlpha * 255))
-			}
-			if st.letterSpacing == 0 {
-				p.canvas.DrawString(s.text, s.x0+dx, lineBaseline, s.font, paint)
-			} else {
-				// letter-spacing：逐 rune 绘制，每个字符后累加 advance + spacing。
-				cx := s.x0 + dx
-				for _, ch := range s.text {
-					cb := []byte(string(ch))
-					p.canvas.DrawString(string(ch), cx, lineBaseline, s.font, paint)
-					cx += s.font.MeasureText(cb, uint32(len(cb)), sk.TextEncodingUTF8, nil) + st.letterSpacing
+
+			// 选区背景（先画，被文字覆盖）。
+			if hasSelBg {
+				for _, s := range segs {
+					b0, b1 := maxInt(s.r0, selRange.Start), minInt(s.r1, selRange.End)
+					if b1 <= b0 || s.w <= 0 {
+						continue
+					}
+					// 按 rune 在该段内的占比估算像素区间（等宽假设与测量口径足够接近）。
+					frac0, frac1 := float32(b0-s.r0)/float32(s.r1-s.r0), float32(b1-s.r0)/float32(s.r1-s.r0)
+					rx, rw := s.x0+dx+s.w*frac0, s.w*(frac1-frac0)
+					bgPaint := sk.NewPaint()
+					bgPaint.SetColor(sk.Color(selBg))
+					bgPaint.SetAntiAlias(true)
+					p.canvas.DrawRect(sk.RectMakeXYWH(rx, box.Y+float32(li)*lineH, rw, lineH), bgPaint)
+					bgPaint.Delete()
+					*p.log = append(*p.log, DrawOp{Kind: "selection", Name: text[b0Bytes(text, b0):b0Bytes(text, b1)], X: rx, Y: box.Y + float32(li)*lineH, W: rw, H: lineH, ARGB: selBg})
 				}
 			}
-		}
-		// text-decoration:line-through（CSS 继承 / RN textDecorationLine）：
-		// 在 x-height 中线画横线覆盖整行内容宽度。用当前文字色，与文字同色是 CSS 规范默认。
-		if st.strikethrough && len(segs) > 0 {
-			lineW := segs[len(segs)-1].x0 + segs[len(segs)-1].w - segs[0].x0
-			strikeY := lineBaseline - float32(st.fontSize)*0.28
-			strikeH := float32(st.fontSize) * 0.06
-			if strikeH < 1 {
-				strikeH = 1
+			// 文字：与选区区间相交的 run 用选区前景色，其余用继承色。
+			// 字符级精细前景由富文本 Selected 路径处理；这里是标量协议的 run 级近似。
+			for _, s := range segs {
+				inSel := hasSelFg && s.r1 > selRange.Start && s.r0 < selRange.End
+				if inSel {
+					paint.SetColor(sk.Color(selFg))
+				} else {
+					paint.SetColor(sk.Color(st.color))
+				}
+				// SetColor 会冲掉 alpha（底层 SetAlpha 写进 paint.Color），需重设。
+				if textAlpha >= 0 && textAlpha < 1 {
+					paint.SetAlpha(uint32(textAlpha * 255))
+				}
+				if st.letterSpacing == 0 {
+					p.canvas.DrawString(s.text, s.x0+dx, lineBaseline, s.font, paint)
+				} else {
+					// letter-spacing：逐 rune 绘制，每个字符后累加 advance + spacing。
+					cx := s.x0 + dx
+					for _, ch := range s.text {
+						cb := []byte(string(ch))
+						p.canvas.DrawString(string(ch), cx, lineBaseline, s.font, paint)
+						cx += s.font.MeasureText(cb, uint32(len(cb)), sk.TextEncodingUTF8, nil) + st.letterSpacing
+					}
+				}
 			}
-			sp := sk.NewPaint()
-			sp.SetColor(sk.Color(st.color))
-			sp.SetAntiAlias(true)
-			p.canvas.DrawRect(sk.RectMakeXYWH(segs[0].x0+dx, strikeY, lineW, strikeH), sp)
-			sp.Delete()
-			*p.log = append(*p.log, DrawOp{Kind: "strikethrough", Name: text, X: segs[0].x0 + dx, Y: strikeY, W: lineW, H: strikeH, ARGB: st.color})
+			// text-decoration:line-through（CSS 继承 / RN textDecorationLine）：
+			// 在 x-height 中线画横线覆盖整行内容宽度。用当前文字色，与文字同色是 CSS 规范默认。
+			if st.strikethrough && len(segs) > 0 {
+				lineW := segs[len(segs)-1].x0 + segs[len(segs)-1].w - segs[0].x0
+				strikeY := lineBaseline - float32(st.fontSize)*0.28
+				strikeH := float32(st.fontSize) * 0.06
+				if strikeH < 1 {
+					strikeH = 1
+				}
+				sp := sk.NewPaint()
+				sp.SetColor(sk.Color(st.color))
+				sp.SetAntiAlias(true)
+				p.canvas.DrawRect(sk.RectMakeXYWH(segs[0].x0+dx, strikeY, lineW, strikeH), sp)
+				sp.Delete()
+				*p.log = append(*p.log, DrawOp{Kind: "strikethrough", Name: text, X: segs[0].x0 + dx, Y: strikeY, W: lineW, H: strikeH, ARGB: st.color})
+			}
 		}
+		paint.Delete()
 	}
-	paint.Delete()
-}
 
 	lineH := box.H
 	if lineH <= 0 {
@@ -858,8 +862,18 @@ func (p *painter) paintText(n *gxscene.Node, box layoutBox, st textStyle) {
 	p.hitAppend(n, box)
 }
 
-func maxInt(a, b int) int { if a > b { return a }; return b }
-func minInt(a, b int) int { if a < b { return a }; return b }
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
 
 // textRunWidth 按 splitRuns 分段累加一行文本的绘制宽度（与 paintText 落笔同口径）。
 func textRunWidth(text string, st textStyle) float32 {
@@ -885,10 +899,14 @@ func textRunWidth(text string, st textStyle) float32 {
 
 // b0Bytes 把 rune 索引换算成字节索引，用于切片与日志文本。
 func b0Bytes(s string, runeIdx int) int {
-	if runeIdx <= 0 { return 0 }
+	if runeIdx <= 0 {
+		return 0
+	}
 	i := 0
 	for pos := range s {
-		if i == runeIdx { return pos }
+		if i == runeIdx {
+			return pos
+		}
 		i++
 	}
 	return len(s)
@@ -976,7 +994,7 @@ func (p *painter) paintRichText(n *gxscene.Node, rt gxscene.RichText, box layout
 			bgPaint.SetAntiAlias(true)
 			p.canvas.DrawRect(sk.RectMakeXYWH(seg.x0+dx, box.Y, seg.width, lineH), bgPaint)
 			bgPaint.Delete()
-			*p.log = append(*p.log, DrawOp{Kind: "selection", Name: seg.text, X: seg.x0+dx, Y: box.Y, W: seg.width, H: lineH, ARGB: selBg})
+			*p.log = append(*p.log, DrawOp{Kind: "selection", Name: seg.text, X: seg.x0 + dx, Y: box.Y, W: seg.width, H: lineH, ARGB: selBg})
 		}
 	}
 
@@ -1043,4 +1061,86 @@ func minF(a, b float32) float32 {
 		return a
 	}
 	return b
+}
+
+// resolveCorners 把四角圆角解析成像素半径 [TL,TR,BR,BL]：
+// 逐角 prop 缺省时沿用统一 radius（含百分比换算），然后逐角按短边钳制，
+// 与 CSS「相邻角半径之和不超过边长」的收敛行为一致（这里简化为全局短边/2）。
+func resolveCorners(s style, w, h float32) [4]float32 {
+	base := resolveRadius(s, w, h)
+	var r [4]float32
+	for i := range r {
+		v := base // 统一 radius 作默认
+		if s.hasCorner && s.cornerSet[i] {
+			v = s.cornerR[i] // 显式声明的角覆盖统一值
+		}
+		r[i] = radiusClamp(v, w, h)
+	}
+	return r
+}
+
+// cornerPath 用二次贝塞尔为矩形构造逐角圆角路径。
+// 每个 90° 圆弧用一段 QuadTo 近似（控制点为角顶点），与 Skia RRect 视觉一致；
+// radii 顺序 [TL,TR,BR,BL]。r=0 的角退化为直角。
+func cornerPath(rect sk.Rect, radii [4]float32) sk.Path {
+	p := sk.NewPath()
+	x0, y0 := rect.X, rect.Y
+	x1, y1 := rect.X+rect.W, rect.Y+rect.H
+	w, h := rect.W, rect.H
+	// 相邻角半径之和超过边长时按比例收敛，避免路径自交（CSS 语义）。
+	sx := float32(1)
+	if radii[0]+radii[1] > w && w > 0 {
+		sx = w / (radii[0] + radii[1])
+	}
+	if radii[2]+radii[3] > w && w > 0 && w/(radii[2]+radii[3]) < sx {
+		sx = w / (radii[2] + radii[3])
+	}
+	sy := float32(1)
+	if radii[0]+radii[3] > h && h > 0 {
+		sy = h / (radii[0] + radii[3])
+	}
+	if radii[1]+radii[2] > h && h > 0 && h/(radii[1]+radii[2]) < sy {
+		sy = h / (radii[1] + radii[2])
+	}
+	tl, tr, br, bl := radii[0]*sx*sy, radii[1]*sx*sy, radii[2]*sx*sy, radii[3]*sx*sy
+	_ = w // 已用于 sx 计算
+	_ = h
+	// 从左上角右侧开始，顺时针。
+	p.MoveToPoint(x0+tl, y0)
+	p.LineTo(x1-tr, y0)
+	if tr > 0 {
+		p.QuadTo(x1, y0, x1, y0+tr)
+	}
+	p.LineTo(x1, y1-br)
+	if br > 0 {
+		p.QuadTo(x1, y1, x1-br, y1)
+	}
+	p.LineTo(x0+bl, y1)
+	if bl > 0 {
+		p.QuadTo(x0, y1, x0, y1-bl)
+	}
+	p.LineTo(x0, y0+tl)
+	if tl > 0 {
+		p.QuadTo(x0, y0, x0+tl, y0)
+	}
+	p.Close()
+	return p
+}
+
+// drawRoundRect 统一入口：无逐角声明走原生 DrawRoundRect（快路径），
+// 有逐角声明走 QuadTo path。fill=true 填充，false 描边。
+func drawRoundRect(c sk.Canvas, rect sk.Rect, s style, paint sk.Paint, w, h float32) {
+	if !s.hasCorner {
+		r := radiusClamp(resolveRadius(s, w, h), w, h)
+		if r > 0 {
+			c.DrawRoundRect(rect, r, r, paint)
+		} else {
+			c.DrawRect(rect, paint)
+		}
+		return
+	}
+	radii := resolveCorners(s, w, h)
+	path := cornerPath(rect, radii)
+	c.DrawPath(path, paint)
+	path.Delete()
 }

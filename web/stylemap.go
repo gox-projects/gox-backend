@@ -21,6 +21,9 @@ func isStyleKey(key string) bool {
 		"padding", "padding-top", "padding-right", "padding-bottom", "padding-left",
 		"padding-horizontal", "padding-vertical",
 		"border-radius", "border", "border-width", "border-color", "opacity",
+		// 四角独立圆角：Web 原生 CSS 属性，cssName 原样透传、cssValue 数值加 px。
+		"border-top-left-radius", "border-top-right-radius",
+		"border-bottom-left-radius", "border-bottom-right-radius",
 		"border-top-width", "border-right-width", "border-bottom-width", "border-left-width",
 		"border-top-color", "border-right-color", "border-bottom-color", "border-left-color",
 		"flex-direction", "flex-wrap", "justify-content", "align-items", "align-content",

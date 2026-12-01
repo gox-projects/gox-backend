@@ -506,3 +506,28 @@ func TestRNShadowExplicitPriority(t *testing.T) {
 		t.Errorf("显式 box-shadow 应优先, before=%q after=%q", before, after)
 	}
 }
+
+// TestBorderEdgeAndCornerStyleKeys 守护 8 个单边边框 + 4 个四角圆角 prop 的 Web 透传：
+// 这些 key 是合法 CSS 属性名，cssName 原样返回、cssValue 数值加 px。
+func TestBorderEdgeAndCornerStyleKeys(t *testing.T) {
+	for _, k := range []string{
+		"border-top-width", "border-right-width", "border-bottom-width", "border-left-width",
+		"border-top-color", "border-right-color", "border-bottom-color", "border-left-color",
+		"border-top-left-radius", "border-top-right-radius",
+		"border-bottom-left-radius", "border-bottom-right-radius",
+	} {
+		if !isStyleKey(k) {
+			t.Errorf("isStyleKey(%q) 应为 true（单边边框/四角圆角必须透传给 CSS）", k)
+		}
+		if got := cssName(k); got != k {
+			t.Errorf("cssName(%q)=%q，逐角圆角/边框应原样透传", k, got)
+		}
+	}
+	// 四角圆角数值加 px；颜色与 align 类不改。
+	if got := cssValue("border-top-left-radius", "8"); got != "8px" {
+		t.Errorf("border-top-left-radius=8 应转 8px，得到 %q", got)
+	}
+	if got := cssValue("border-bottom-right-radius", "50%"); got != "50%" {
+		t.Errorf("百分比圆角应原样透传，得到 %q", got)
+	}
+}

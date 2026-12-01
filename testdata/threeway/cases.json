@@ -1865,6 +1865,65 @@
           "text": "A\nB"
         }
       ]
+    },
+    {
+      "name": "border-corner-radii",
+      "_comment": "四角独立圆角 borderTopLeftRadius 等（CSS/RN 常用）。Web 原生逐角渲染；Skia 用 QuadTo path 逐角绘制；Rust 解析四角并保留在 ShapeDraw.corners（SDF 当前以 max 统一半径近似）。gox-core Style + 编译器已补 12 字段（8 单边边框 + 4 圆角）。",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "100",
+          "height": "100"
+        },
+        "children": [
+          {
+            "name": "card",
+            "kind": "div",
+            "props": {
+              "width": "100",
+              "height": "100",
+              "bg": "#ff0000",
+              "border-top-left-radius": "8",
+              "border-top-right-radius": "12",
+              "border-bottom-left-radius": "16",
+              "border-bottom-right-radius": "20"
+            },
+            "children": []
+          }
+        ]
+      },
+      "expect": [
+        {
+          "kind": "style",
+          "name": "card",
+          "prop": "border-top-left-radius",
+          "value": "8"
+        },
+        {
+          "kind": "style",
+          "name": "card",
+          "prop": "border-top-right-radius",
+          "value": "12"
+        },
+        {
+          "kind": "style",
+          "name": "card",
+          "prop": "border-bottom-left-radius",
+          "value": "16"
+        },
+        {
+          "kind": "style",
+          "name": "card",
+          "prop": "border-bottom-right-radius",
+          "value": "20"
+        },
+        {
+          "kind": "css",
+          "prop": "border-top-left-radius",
+          "value": "8",
+          "css": "8px"
+        }
+      ]
     }
   ]
 }

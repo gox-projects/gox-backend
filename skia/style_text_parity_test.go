@@ -499,3 +499,65 @@ func TestRNShadowPropsPaint(t *testing.T) {
 		t.Errorf("DrawLog 应含 shadow 指令（拆分阴影合成）, log=%v", w.DrawLog())
 	}
 }
+
+// TestBorderCornerRadiiParse：四角独立圆角 prop 解析，统一 radius 作默认。
+func TestBorderCornerRadiiParse(t *testing.T) {
+	s := parseStyle(map[string]any{
+		"border-radius":              "4", // 统一默认
+		"border-top-left-radius":     "8",
+		"border-bottom-right-radius": "12px",
+	})
+	if !s.hasCorner {
+		t.Fatal("有逐角声明时 hasCorner 应为 true")
+	}
+	// 索引 0..3 = TL/TR/BR/BL；未声明的 TR/BL 沿用统一 radius=4。
+	want := [4]float32{8, 4, 12, 4}
+	got := resolveCorners(s, 100, 100)
+	if got != want {
+		t.Errorf("resolveCorners=%v, want %v", got, want)
+	}
+	// 无逐角声明：四角全部等于统一 radius，且 hasCorner=false。
+	s2 := parseStyle(map[string]any{"border-radius": "6"})
+	if s2.hasCorner {
+		t.Error("无逐角声明时 hasCorner 应为 false")
+	}
+	if g := resolveCorners(s2, 100, 100); g != [4]float32{6, 6, 6, 6} {
+		t.Errorf("统一圆角应展开成四角 6, got %v", g)
+	}
+}
+
+// TestBorderCornerRadiiPaint：端到端验证四角圆角进入绘制日志。
+func TestBorderCornerRadiiPaint(t *testing.T) {
+	tpl := gxscene.Template{Ops: []gxscene.Op{
+		{Code: gxscene.OpElem, Arg: "div"},
+		{Code: gxscene.OpAttr, Key: "width", Arg: "100"},
+		{Code: gxscene.OpAttr, Key: "height", Arg: "100"},
+		{Code: gxscene.OpAttr, Key: "bg", Arg: "#ff0000"},
+		{Code: gxscene.OpAttr, Key: "border-radius", Arg: "4"},
+		{Code: gxscene.OpAttr, Key: "border-top-left-radius", Arg: "8"},
+		{Code: gxscene.OpAttr, Key: "border-bottom-right-radius", Arg: "12"},
+		{Code: gxscene.OpClose},
+	}}
+	w := NewWindow()
+	app, err := gxapp.OpenWith(gxTestConfig(200, 200), w)
+	if err != nil {
+		t.Fatalf("OpenWith: %v", err)
+	}
+	defer app.Close()
+	if err := app.Render(func() any { return gxscene.Render(tpl) }); err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	for _, op := range w.DrawLog() {
+		if op.Kind == "rect" && op.Name == "div" {
+			if !op.CornerSet {
+				t.Fatal("逐角圆角节点应记录 CornerSet=true")
+			}
+			want := [4]float32{8, 4, 12, 4}
+			if op.Corners != want {
+				t.Errorf("绘制 Corners=%v, want %v", op.Corners, want)
+			}
+			return
+		}
+	}
+	t.Errorf("DrawLog 应含 div rect, log=%v", w.DrawLog())
+}

@@ -492,6 +492,10 @@ pub(crate) struct ShapeDraw {
     /// 与文字渐变互斥：带 gradient-text 的 div 其渐变只裁剪到文字，不画背景。
     pub(crate) bg_gradient: Option<crate::text_effects::LinearGradient>,
     pub(crate) radius: f32,
+    /// 四角独立圆角 [TL,TR,BR,BL]（CSS/RN borderTopLeftRadius 等）。
+    /// Some 表示该节点声明了逐角圆角；绘制端当前以 max(四角) 作统一半径近似
+    /// （gx_gpu SDF 只吃单 r），Web/Skia 端为原生逐角。保留字段供协议一致与单测断言。
+    pub(crate) corners: Option<[f32; 4]>,
     /// 描边色（含 alpha）与线宽。CSS border 可为半透明高光（如 #ffffff14），
     /// alpha 必须保留并在 draw 时乘入，否则发丝高光被画成纯白实线。
     pub(crate) border: Option<((u8, u8, u8, u8), f32)>,
@@ -549,6 +553,7 @@ fn strikethrough_shape(x: f32, baseline_y: f32, width: f32, font_size: f32, colo
         bg_present: true,
         bg_gradient: None,
         radius: 0.0,
+        corners: None,
         border: None,
         edges: None,
         shadow: None,
@@ -1883,6 +1888,22 @@ impl DisplayList {
                             .or_else(|| parse_px(v))
                     })
                     .unwrap_or(0.0);
+                // 四角独立圆角 [TL,TR,BR,BL]：逐角 prop 缺省时沿用统一 radius。
+                // 绘制端当前用 max(四角) 统一半径近似（gx_gpu SDF 只吃单 r）；
+                // 字段保留供协议一致与 threeway/单测断言，Web/Skia 为原生逐角。
+                let corner_keys = [
+                    "border-top-left-radius", "border-top-right-radius",
+                    "border-bottom-right-radius", "border-bottom-left-radius",
+                ];
+                let mut corner_vals = [radius; 4];
+                let mut has_corner = false;
+                for (i, k) in corner_keys.iter().enumerate() {
+                    if let Some(v) = p(k).and_then(parse_px) {
+                        corner_vals[i] = v;
+                        has_corner = true;
+                    }
+                }
+                let corners = if has_corner { Some(corner_vals) } else { None };
                 let border = p("border").map(|c| {
                     let bw = p("border-width").and_then(parse_px).unwrap_or(1.0);
                     // 与背景色同理：border 可能是半透明高光 token（#ffffff14 = 8% 白），
@@ -1979,6 +2000,7 @@ impl DisplayList {
                         bg_present: bg.is_some() && bg_gradient.is_none(),
                         bg_gradient,
                         radius,
+                        corners,
                         border,
                         edges,
                         shadow: st.shadow.clone(),
