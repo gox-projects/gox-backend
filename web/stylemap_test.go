@@ -531,3 +531,29 @@ func TestBorderEdgeAndCornerStyleKeys(t *testing.T) {
 		t.Errorf("百分比圆角应原样透传，得到 %q", got)
 	}
 }
+
+// TestFlexDecorationStyleKeys 守护 flex/flex-basis/text-decoration(-line) 的 Web 透传：
+// flex:1 必须保持无量纲（不能变 1px），flex-basis 数值加 px；删除线原样透传。
+func TestFlexDecorationStyleKeys(t *testing.T) {
+	for _, k := range []string{"flex", "flex-basis", "text-decoration", "text-decoration-line"} {
+		if !isStyleKey(k) {
+			t.Errorf("isStyleKey(%q) 应为 true", k)
+		}
+	}
+	if got := cssValue("flex", "1"); got != "1" {
+		t.Errorf("flex:1 应无量纲，得到 %q", got)
+	}
+	if got := cssValue("flex", "1 1 0"); got != "1 1 0" {
+		t.Errorf("flex 多值应原样透传，得到 %q", got)
+	}
+	if got := cssValue("flex-basis", "100"); got != "100px" {
+		t.Errorf("flex-basis:100 应为 100px，得到 %q", got)
+	}
+	if got := cssValue("text-decoration", "line-through"); got != "line-through" {
+		t.Errorf("text-decoration 应原样透传，得到 %q", got)
+	}
+	// flex/flex-basis 表达子项伸缩，但不需要给自己补 display:flex（容器由 flex-direction 等触发）。
+	if isFlexLayoutKey("flex") || isFlexLayoutKey("flex-basis") {
+		t.Error("flex/flex-basis 不应触发容器 display:flex 补全")
+	}
+}

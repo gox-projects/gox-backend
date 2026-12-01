@@ -29,11 +29,12 @@ func isStyleKey(key string) bool {
 		"flex-direction", "flex-wrap", "justify-content", "align-items", "align-content",
 		"gap", "row-gap", "column-gap", "position", "top", "right", "bottom", "left",
 		"overflow", "scroll-top", "scroll-left", "transform", "transition", "box-shadow",
-		"flex-grow", "flex-shrink", "min-width", "max-width", "min-height", "max-height",
+		"flex", "flex-basis", "flex-grow", "flex-shrink", "min-width", "max-width", "min-height", "max-height",
 		"margin", "margin-top", "margin-bottom", "margin-left", "margin-right",
 		"margin-horizontal", "margin-vertical",
 		"text-align", "line-height", "letter-spacing", "z-index", "cursor",
-		"white-space", "animation", "animation-keyframes", "pointer-events":
+		"white-space", "text-decoration", "text-decoration-line",
+		"animation", "animation-keyframes", "pointer-events":
 		return true
 	}
 	if isPseudoElementKey(key) {
@@ -381,7 +382,7 @@ var boxShorthandProps = map[string]bool{
 // dimensionlessProps 是无量纲属性，数值不加 px。
 var dimensionlessProps = map[string]bool{
 	"opacity": true, "weight": true, "z-index": true,
-	"flex-grow": true, "flex-shrink": true, "line-height": true, "order": true,
+	"flex": true, "flex-grow": true, "flex-shrink": true, "line-height": true, "order": true,
 }
 
 // isFlexLayoutKey 判定一个 GX 样式属性是否表达了 flex 布局意图。
