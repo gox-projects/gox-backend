@@ -449,7 +449,9 @@ pub(crate) fn text_sig(t: &TextDraw) -> String {
 #[derive(Clone)]
 pub(crate) struct GlyphEntry {
     pub(crate) sig: String,
-    pub(crate) buffer: Buffer,
+    /// Arc 共享：prepare 产出 FrameText 载荷时按引用克隆进每帧文本载荷
+    /// （P4.7 文本随帧走），缓存与通道载荷廉价共享同一份 shaped Buffer。
+    pub(crate) buffer: std::sync::Arc<Buffer>,
 }
 
 /// 字形增量复用计划（纯逻辑，便于单测）：
@@ -2524,7 +2526,10 @@ mod text_sig_tests {
                 *id,
                 GlyphEntry {
                     sig: text_sig(&t),
-                    buffer: Buffer::new(&mut fs, Metrics::new(*size, *size * 1.35)),
+                    buffer: std::sync::Arc::new(Buffer::new(
+                        &mut fs,
+                        Metrics::new(*size, *size * 1.35),
+                    )),
                 },
             );
         }

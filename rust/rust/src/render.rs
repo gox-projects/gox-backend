@@ -103,6 +103,35 @@ struct TexEntry {
     persistent: bool,
 }
 
+/// TextArea 的所有权化规格：buffer 用 Arc 与 glyph_cache 共享同一份 shaped
+/// Buffer。glyphon 的 TextArea 内含 `&Buffer` 借用，无法跨线程入队——present
+/// 线程据此重建 TextArea（render_frame_text）。
+pub(crate) struct TextAreaSpec {
+    pub(crate) buffer: std::sync::Arc<Buffer>,
+    pub(crate) left: f32,
+    pub(crate) top: f32,
+    pub(crate) scale: f32,
+    pub(crate) bounds: TextBounds,
+    pub(crate) color: Color,
+}
+
+/// 单帧文本载荷（P4.7 文本随帧走）：prepare 产出的 per-frame 文本元数据，
+/// 与 GpuFrame 一起经 present 通道传递。
+///
+/// 为什么必须有它（回归背景）：旧实现 glyphon `prepare`（字形顶点构建 + atlas
+/// 上传）在 pump 线程执行，`render` 在 present 线程执行，两者共享同一个
+/// text_renderer 内部顶点缓冲。通道积压 ≥2 帧时（busy 在 present 线程 recv
+/// 后才置位、RedrawRequested 绕过节流门、100ms 超时兜底），后一帧的 prepare
+/// 会在前一帧 render 之前覆盖顶点缓冲 → 前一帧用后一帧的文字绘制；且 pump
+/// 每帧执行的 atlas.trim() 可能把仍在排队的帧正在引用的字形驱逐 → 该帧文字
+/// 整段消失。两者都表现为「文本时有时无、取决于时序」。文本数据随帧入队后，
+/// present 线程在 renderer 锁内背靠背 prepare → render → trim，严格原子配对，
+/// 与通道深度彻底无关。
+#[derive(Default)]
+pub(crate) struct FrameText {
+    pub(crate) specs: Vec<TextAreaSpec>,
+}
+
 pub struct Renderer {
     pub(crate) device: wgpu::Device,
     pub(crate) queue: wgpu::Queue,
@@ -872,11 +901,12 @@ impl Renderer {
         false
     }
 
-    /// 帧准备（P4.6 present 线程化）：布局/文本整形/GpuFrame 构建等 CPU 与
-    /// 纹理上传工作，**不触碰 surface**——acquire/encode/present 由专用渲染
-    /// 线程执行（lib.rs present_loop），Fifo 背压的阻塞只落在渲染线程。
+    /// 帧准备（P4.6 present 线程化 + P4.7 文本随帧走）：布局/文本整形/GpuFrame
+    /// 构建、TextArea 规格产出等 CPU 工作，**不触碰 surface、不执行 glyphon
+    /// prepare**——acquire/encode/present 与 glyphon prepare/render/trim 都由
+    /// 专用渲染线程执行（lib.rs present_loop），Fifo 背压的阻塞只落在渲染线程。
     /// 返回 None 表示无可提交内容（未建镜像树）。
-    pub fn prepare(&mut self) -> Option<gx_gpu::GpuFrame> {
+    pub fn prepare(&mut self) -> Option<(gx_gpu::GpuFrame, FrameText)> {
         let Some(scene) = self.scene.as_ref() else {
             return None;
         };
@@ -1038,7 +1068,7 @@ impl Renderer {
                     t.id,
                     GlyphEntry {
                         sig: text_sig(t),
-                        buffer: b,
+                        buffer: std::sync::Arc::new(b),
                     },
                 );
             }
@@ -1063,18 +1093,51 @@ impl Renderer {
         // 由 gx_gpu 的 GPU 管线执行；CPU 后端可接管同一份数据（打包期选型）。
         let frame = self.build_gpu_frame(&src);
 
-        // 从当前 DisplayList + 按 ID 缓存的 buffers 组装 areas（有无变化都要做，因为 prepare 每帧消费 areas）。
+        // 从当前 DisplayList + 按 ID 缓存的 buffers 组装文本规格（有无变化都要
+        // 做，因为每帧消费）。所有权化（Arc<Buffer>），随帧入队给 present 线程。
         // 坐标从逻辑空间 ×scale 映射到物理像素；TextArea.scale=dpr 让字形按
         // 字号×dpr 栅格化，高分屏清晰（dpr=1 时全部 no-op）。
+        // glyphon prepare（顶点构建 + atlas 上传）**不在这里做**：旧实现它在
+        // pump 线程执行而 render 在 present 线程，共享顶点缓冲 + pump 端
+        // atlas.trim() 驱逐在途帧字形 → 文本时有时无（见 FrameText 文档）。
+        // 现在载荷随帧走，present 线程 render_frame_text 内严格原子配对。
         let phys_w = (self.logical.0 * self.scale).round().max(1.0) as i32;
         let phys_h = (self.logical.1 * self.scale).round().max(1.0) as i32;
-        let areas = Self::build_text_areas(
-            &self.glyph_cache,
-            &self.display.texts,
-            phys_w,
-            phys_h,
-            self.scale,
-        );
+        let text = FrameText {
+            specs: Self::build_text_specs(
+                &self.glyph_cache,
+                &self.display.texts,
+                phys_w,
+                phys_h,
+                self.scale,
+            ),
+        };
+        Some((frame, text))
+    }
+
+    /// present 侧文本渲染：glyphon prepare → render → trim 背靠背原子配对。
+    /// 必须在持有 renderer 锁的线程上、与形状 pass 紧邻调用
+    /// （present_loop / render_now / render_offscreen_rgba 三路共用）。
+    /// prepare 与 render 之间的任何插入帧都会导致文本与形状错帧——这是
+    /// P4.7 之前「文本时有时无」的根因，勿拆开调用。
+    pub(crate) fn render_frame_text(
+        &mut self,
+        pass: &mut wgpu::RenderPass<'_>,
+        text: &FrameText,
+    ) -> Result<(), String> {
+        let areas: Vec<TextArea> = text
+            .specs
+            .iter()
+            .map(|s| TextArea {
+                buffer: &s.buffer,
+                left: s.left,
+                top: s.top,
+                scale: s.scale,
+                bounds: s.bounds,
+                default_color: s.color,
+                custom_glyphs: &[],
+            })
+            .collect();
         self.text_renderer
             .prepare(
                 &self.device,
@@ -1085,9 +1148,11 @@ impl Renderer {
                 areas,
                 &mut self.swash_cache,
             )
-            .unwrap();
+            .map_err(|e| e.to_string())?;
+        let _ = self.text_renderer.render(&self.atlas, &self.viewport, pass);
+        // trim 只在 render 之后做：正在绘制/在途的帧引用的字形不会被驱逐。
         self.atlas.trim();
-        Some(frame)
+        Ok(())
     }
 
     /// glyphon 0.9 的 TextBounds 是**绝对屏幕坐标**：physical_glyph.x/y 已含
@@ -1118,29 +1183,29 @@ impl Renderer {
         }
     }
 
-    /// 从当前 DisplayList + 按 ID 缓存的 buffers 组装 areas（有无变化都要做，因为 prepare 每帧消费 areas）。
-    /// 独立参数形式：TextArea 借用 glyph_cache 的 Buffer，若经 &self 方法借用
-    /// 会与后续 text_renderer.prepare 的 &mut 字段借用冲突（字段级不相交才可行）。
-    fn build_text_areas<'a>(
-        glyphs: &'a std::collections::HashMap<u64, GlyphEntry>,
-        texts: &'a [crate::paint::TextDraw],
+    /// 从当前 DisplayList + 按 ID 缓存的 buffers 组装所有权化文本规格。
+    /// 返回 TextAreaSpec（buffer 为 Arc）而非 glyphon::TextArea：TextArea 内含
+    /// `&Buffer` 借用，无法随帧入队跨线程；present 线程据此重建 TextArea。
+    fn build_text_specs(
+        glyphs: &std::collections::HashMap<u64, GlyphEntry>,
+        texts: &[crate::paint::TextDraw],
         win_w: i32,
         win_h: i32,
         scale: f32,
-    ) -> Vec<TextArea<'a>> {
+    ) -> Vec<TextAreaSpec> {
         texts
             .iter()
             .filter_map(|t| {
                 let b = match glyphs.get(&t.id) {
-                    Some(e) => &e.buffer,
+                    Some(e) => e.buffer.clone(),
                     None => return None, // 理论上不会发生；防御性跳过缺字形的项
                 };
-                // 逻辑坐标 → 物理像素：TextArea 的 left/top/bounds 均在物理空间。
+                // 逻辑坐标 → 物理像素：left/top/bounds 均在物理空间。
                 // glyphon 内部按 scale 放大字形栅格化与相对位移，buffer 保持逻辑字号。
                 let left = t.x * scale;
                 let top = t.y * scale;
                 let bounds = Self::compute_text_bounds(t.clip, win_w, win_h, scale);
-                Some(TextArea {
+                Some(TextAreaSpec {
                     buffer: b,
                     left,
                     top,
@@ -1148,7 +1213,7 @@ impl Renderer {
                     bounds,
                     // opacity（含声明式 blink 采样）作用于文字 alpha，对齐 Skia/Web。
                     // glyphon 颜色为 pre-multiplied，按 alpha 缩放三通道。
-                    default_color: {
+                    color: {
                         let a = t.alpha.clamp(0.0, 1.0);
                         Color::rgba(
                             (t.color.0 as f32 * a) as u8,
@@ -1157,7 +1222,6 @@ impl Renderer {
                             (a * 255.0) as u8,
                         )
                     },
-                    custom_glyphs: &[],
                 })
             })
             .collect()
@@ -1482,7 +1546,7 @@ impl Renderer {
     /// 与桌面渲染线程每帧逻辑同源（prepare → acquire → draw → text → present）。
     /// 返回 false 表示本帧无可绘内容或 surface 出错（已自愈重配置，宿主可跳过）。
     pub fn render_now(&mut self) -> bool {
-        let Some(frame) = self.prepare() else {
+        let Some((frame, text)) = self.prepare() else {
             return false;
         };
         let tex = {
@@ -1524,7 +1588,10 @@ impl Renderer {
                 occlusion_query_set: None,
             });
             self.gpu.draw(&mut pass, &frame);
-            let _ = self.text_renderer.render(&self.atlas, &self.viewport, &mut pass);
+            // 同线程配对路径：prepare → render → trim 背靠背（P4.7 契约）。
+            if let Err(e) = self.render_frame_text(&mut pass, &text) {
+                eprintln!("[rust-backend] render_frame_text: {e}");
+            }
         }
         self.queue.submit(Some(enc.finish()));
         tex.present();
@@ -1541,9 +1608,13 @@ impl Renderer {
     /// 与 render_now 的绘制逻辑逐行同源，唯一差别是目标是自建离屏 texture 而非
     /// surface，且末尾多做一次像素回读。
     ///
-    /// 先调 prepare() 填充 atlas 并产出 GpuFrame，再调本方法。返回 RGBA8888
+    /// 先调 prepare() 得到 (GpuFrame, FrameText)，再调本方法。返回 RGBA8888
     /// （BGRA surface 已转 RGB），尺寸 = frame.w×frame.h。
-    pub fn render_offscreen_rgba(&mut self, frame: &gx_gpu::GpuFrame) -> Result<Vec<u8>, String> {
+    pub fn render_offscreen_rgba(
+        &mut self,
+        frame: &gx_gpu::GpuFrame,
+        text: &FrameText,
+    ) -> Result<Vec<u8>, String> {
         let w = frame.w.max(1);
         let h = frame.h.max(1);
         // 离屏 texture 必须与本 Renderer 的 atlas/glyph 管线同格式（atlas 在
@@ -1583,9 +1654,12 @@ impl Renderer {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
-            // 与 render_now 完全同源：先形状，后 glyphon 文本——文本 pass 不可省。
+            // 与 render_now 完全同源：先形状，后 render_frame_text（prepare→render→trim
+            // 背靠背配对，P4.7 契约）——文本 pass 不可省。
             self.gpu.draw(&mut pass, frame);
-            let _ = self.text_renderer.render(&self.atlas, &self.viewport, &mut pass);
+            if let Err(e) = self.render_frame_text(&mut pass, text) {
+                eprintln!("[rust-backend] offscreen render_frame_text: {e}");
+            }
         }
         self.queue.submit(Some(enc.finish()));
 
@@ -2851,5 +2925,129 @@ mod border_alpha_tests {
         // opacity 越界不得放大描边 alpha。
         assert_eq!(Renderer::border_draw_alpha(200, 1.5), 200.0);
         assert_eq!(Renderer::border_draw_alpha(200, -0.3), 0.0);
+    }
+}
+
+#[cfg(test)]
+mod frame_text_tests {
+    use super::*;
+
+    /// 手编 GRX1 帧：root Div + 一个 Text 子节点（内容参数化）。
+    /// 编码手法与 binprotocol::tests::valid_frame 同源（对齐 Go serialize_bin.go）。
+    fn encode_text_frame(text: &str) -> Vec<u8> {
+        const HEADER: usize = 24;
+        const NODE_SZ: usize = 32;
+        const PROP_SZ: usize = 12;
+        const MAGIC: u32 = 0x3158_5247;
+        fn put32(b: &mut [u8], o: usize, v: u32) {
+            b[o..o + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        fn pool_str(buf: &mut Vec<u8>, s: &str) -> u32 {
+            let off = buf.len() as u32;
+            buf.extend_from_slice(&(s.len() as u16).to_le_bytes());
+            buf.extend_from_slice(s.as_bytes());
+            off
+        }
+        let mut pool = Vec::new();
+        let kind_root = pool_str(&mut pool, "div");
+        let id_root = pool_str(&mut pool, "root");
+        let empty = pool_str(&mut pool, "");
+        let kind_text = pool_str(&mut pool, "#text");
+        let id_t = pool_str(&mut pool, "t1");
+        let text_off = pool_str(&mut pool, text);
+        let k_fs = pool_str(&mut pool, "font-size");
+        let v_fs = pool_str(&mut pool, "24");
+        let k_color = pool_str(&mut pool, "color");
+        let v_color = pool_str(&mut pool, "#ff0000");
+
+        let mut root = vec![0u8; NODE_SZ];
+        root[0] = 1; // Div
+        put32(&mut root, 4, kind_root);
+        put32(&mut root, 8, id_root);
+        put32(&mut root, 12, empty);
+        put32(&mut root, 24, 0xFFFF_FFFF); // parent = none
+        let mut tnode = vec![0u8; NODE_SZ];
+        tnode[0] = 2; // Text
+        put32(&mut tnode, 4, kind_text);
+        put32(&mut tnode, 8, id_t);
+        put32(&mut tnode, 12, text_off);
+        put32(&mut tnode, 24, 0); // parent = node 0
+        let mut prop0 = vec![0u8; PROP_SZ];
+        put32(&mut prop0, 0, k_fs);
+        put32(&mut prop0, 4, v_fs);
+        let mut prop1 = vec![0u8; PROP_SZ];
+        put32(&mut prop1, 0, k_color);
+        put32(&mut prop1, 4, v_color);
+
+        let total = HEADER + 2 * NODE_SZ + 2 * PROP_SZ + pool.len();
+        let mut buf = vec![0u8; total];
+        put32(&mut buf, 0, MAGIC);
+        put32(&mut buf, 4, 160); // width
+        put32(&mut buf, 8, 60); // height
+        put32(&mut buf, 12, 2); // node_count
+        put32(&mut buf, 16, 2); // prop_count
+        put32(&mut buf, 20, pool.len() as u32);
+        let mut o = HEADER;
+        for seg in [&root, &tnode, &prop0, &prop1] {
+            buf[o..o + seg.len()].copy_from_slice(seg);
+            o += seg.len();
+        }
+        buf[o..].copy_from_slice(&pool);
+        buf
+    }
+
+    /// 无 GPU adapter 的环境（部分 CI 容器）优雅跳过：本模块验证的是真实
+    /// GPU 文本管线，CPU 环境下断言无意义。
+    fn make_renderer() -> Option<Renderer> {
+        if crate::gx_offscreen_available() == 0 {
+            eprintln!("[skip] no GPU adapter, frame_text_tests skipped");
+            return None;
+        }
+        let provider = std::sync::Arc::new(OffscreenProvider::new(160, 60, 1.0));
+        Some(pollster::block_on(Renderer::new(provider)))
+    }
+
+    /// P4.7 契约回归：FrameText 载荷必须随帧自洽——两帧各自持有自己的
+    /// shaped Buffer，绝不能共享（旧竞态的根源是单一共享顶点缓冲）。
+    #[test]
+    fn frame_text_payload_tracks_frame_content() {
+        let Some(mut r) = make_renderer() else { return };
+        assert!(r.apply_frame(&encode_text_frame("AAA")));
+        let (_, ta) = r.prepare().expect("prepare A");
+        assert_eq!(ta.specs.len(), 1, "应有 1 条文本规格");
+        assert!(r.apply_frame(&encode_text_frame("BBB")));
+        let (_, tb) = r.prepare().expect("prepare B");
+        assert_eq!(tb.specs.len(), 1);
+        assert!(
+            !std::sync::Arc::ptr_eq(&ta.specs[0].buffer, &tb.specs[0].buffer),
+            "不同帧文本载荷不得共享同一 shaped Buffer"
+        );
+    }
+
+    /// 像素级回归：prepare → render_offscreen_rgba 走「载荷随帧 + prepare/render
+    /// 配对」管线后，文字必须真实画上且逐帧自洽。若有人把文本渲染退回共享
+    /// 缓冲设计（或 atlas 驱逐在途字形），a==c（文字丢失）即测试失败。
+    #[test]
+    fn offscreen_render_uses_per_frame_text_payload() {
+        let Some(mut r) = make_renderer() else { return };
+        assert!(r.apply_frame(&encode_text_frame("AAA")));
+        let (fa, ta) = r.prepare().expect("prepare A");
+        let a = r
+            .render_offscreen_rgba(&fa, &ta)
+            .expect("offscreen A");
+        assert!(r.apply_frame(&encode_text_frame("BBB")));
+        let (fb, tb) = r.prepare().expect("prepare B");
+        let b = r
+            .render_offscreen_rgba(&fb, &tb)
+            .expect("offscreen B");
+        assert!(r.apply_frame(&encode_text_frame("")));
+        let (fc, tc) = r.prepare().expect("prepare C");
+        let c = r
+            .render_offscreen_rgba(&fc, &tc)
+            .expect("offscreen empty");
+        assert_eq!(a.len(), b.len());
+        assert_ne!(a, b, "不同文本帧渲染结果必须不同");
+        assert_ne!(a, c, "带文字帧不得渲染成空白（文字丢失=旧竞态症状）");
+        assert_ne!(b, c, "带文字帧不得渲染成空白（文字丢失=旧竞态症状）");
     }
 }
