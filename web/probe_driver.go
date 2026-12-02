@@ -29,6 +29,12 @@ type ProbeDriver struct {
 	width  int
 	height int
 	loaded bool
+
+	// 阶段 6（Web AppDriver）：经 gxapp.OpenWith + app.Render 装载的真实应用会话。
+	// app==nil 表示走声明式 Load 路径；app!=nil 表示真实 app 路径（LoadApp）。
+	app       *gxapp.App
+	blueprint *probe.AppBlueprint
+	cfg       probe.OffscreenConfig
 }
 
 func NewProbeDriver() *ProbeDriver { return &ProbeDriver{} }
@@ -39,7 +45,18 @@ func (p *ProbeDriver) Capabilities() probe.Capabilities {
 	return probe.Capabilities{
 		Backend: "web", Screenshot: false, Tree: true, Layout: true,
 		Click: true, Input: true, Scroll: true, Key: true, Focus: true,
+		Keyboard: true, Mouse: true,
 		Notes: "native memDriver：DOM 镜像树/样式/矩形/事件可用；像素截图需浏览器 CDP",
+		// 阶段 6：Web 实现 AppDriver，走真实 gxapp 生命周期加载 GX 应用。
+		// 但 Web 无光栅像素——用独立 dom-mirror 模式，不冒充 cpu-raster/GPU。
+		Headless: true, Offscreen: true, AppLoading: true, Readback: false,
+		RenderModes: []probe.RenderMode{probe.RenderModeDOMMirror},
+		InputPath:   "synthetic-tree", // memDriver 合成事件，非浏览器原生 pointer 链路
+		Unsupported: []string{
+			"pixel-readback: Web/native memDriver 无光栅像素；截图需浏览器 CDP",
+			"native-input: 事件经 DOM 镜像回投（synthetic-tree），非浏览器原生 pointer 链路",
+			"L3-visual: 无像素回读，视觉对比不可判定",
+		},
 	}
 }
 
@@ -65,10 +82,7 @@ func (p *ProbeDriver) Load(root *gxscene.Node, width, height int) error {
 	return nil
 }
 
-func (p *ProbeDriver) Close() error {
-	p.loaded = false
-	return nil
-}
+// Close 定义在 offscreen_driver.go（统一释放真实 app 会话 + 声明式会话）。
 
 // boxProvider 从 memDriver 的 ElemID→场景 ID 映射构造布局盒查询。
 func (p *ProbeDriver) boxProvider() probe.BoxProvider {
@@ -94,7 +108,19 @@ func (p *ProbeDriver) Snapshot(opts probe.SnapshotOpts) (*probe.Snapshot, error)
 		Viewport: probe.Rect{W: float64(p.width), H: float64(p.height)},
 		Frames: int(p.w.Frames()),
 	}
+	// 阶段 6：真实 app 路径标注 dom-mirror 模式并附观测面（Trace/Resources）。
+	// 声明式 Load 路径（app==nil）不填，保持既有语义。
+	if p.app != nil {
+		snap.Mode = probe.RenderModeDOMMirror
+		if tr, err := p.Trace(); err == nil {
+			snap.Trace = tr
+		}
+		if rs, err := p.Resources(); err == nil {
+			snap.Resources = rs
+		}
+	}
 	if opts.WithTree {
+		p.syncRoot()
 		snap.Tree = probe.BuildTree(p.root, p.boxProvider(), opts.PropsLimit)
 		// Web 端补充 CSS 计算样式面（GX props → CSS 的透传结果），作为 attrs 一部分。
 		p.enrichComputedStyle(snap.Tree)
@@ -139,6 +165,10 @@ func (p *ProbeDriver) Apply(a probe.Action) error {
 		}
 		return nil
 	}
+	// wait_idle：Web Present 同步完成，signal 写值已由 gxapp 同步重绘；无需额外等待。
+	if a.Kind == "wait_idle" {
+		return nil
+	}
 	// native 名须与场景树 Node.Handlers 的 key 一致（"onClick"/"onInput"/...）。
 	native := nativeEventName(a.Kind)
 	ev := FiredEvent{Name: native}
@@ -169,11 +199,33 @@ func (p *ProbeDriver) Apply(a probe.Action) error {
 		return fmt.Errorf("web 动作 %q 未定位到节点", a.Kind)
 	}
 	ev.NodeID = nodeID
-	if !p.w.FireEvent(ev) {
+	if p.w.FireEvent(ev) {
+		// 事件回投后 handler 可能写 signal → host 重绘；Web 由 gxapp 驱动，
+		// 直接重新 Draw 以捕获最新镜像（memDriver 场景下等价）。
+		return p.w.Draw(p.root)
+	}
+	// Fallback：选择器命中的是外层容器、handler 挂在内层后代（playground toolButton
+	// 的真实结构），FireEvent 的 DispatchBubble 从容器向上找不到 handler。
+	// 与 Rust/Skia/GPUI 同语义，下钻到持有该 handler 的后代节点派发。
+	p.w.mu.Lock()
+	m := p.w.nodes[nodeID]
+	p.w.mu.Unlock()
+	if m == nil || m.node == nil {
 		return fmt.Errorf("web 事件 %q 派发失败（节点无 handler）", a.Kind)
 	}
-	// 事件回投后 handler 可能写 signal → host 重绘；Web 由 gxapp 驱动，
-	// here 直接重新 Draw 以捕获最新镜像（memDriver 场景下等价）。
+	se := gxscene.NewSyntheticEvent(native, m.node, nil)
+	se.X, se.Y = ev.X, ev.Y
+	se.Key, se.Mods = ev.Key, gxscene.Modifier(ev.Mods)
+	if ev.Value != "" {
+		se.SetData(gxscene.EventFieldValue, ev.Value)
+	}
+	if ev.DeltaX != 0 || ev.DeltaY != 0 {
+		se.SetData(gxscene.EventFieldDeltaX, ev.DeltaX)
+		se.SetData(gxscene.EventFieldDeltaY, ev.DeltaY)
+	}
+	if !probe.DispatchDeepest(m.node, native, gxscene.EventContext{Synthetic: se}) {
+		return fmt.Errorf("web 事件 %q 派发失败（节点无 handler，下钻未命中）: %w", a.Kind, probe.ErrEventNotConsumed)
+	}
 	return p.w.Draw(p.root)
 }
 
