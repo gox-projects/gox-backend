@@ -1995,6 +1995,85 @@ pub unsafe extern "C" fn gx_offscreen_boxes_free(ptr: *mut c_char) {
     }
 }
 
+/// L4 原生输入链路：用真实 Renderer 命中测试把「物理坐标」翻译成 InputEvent。
+///
+/// 这是 backend-integration 级输入转换的核心 C ABI：与生产窗口输入处理
+/// （lib.rs WindowEvent::MouseInput → renderer.hit_click/hit_input）复用**同一**
+/// 命中规则（浮层优先、最小面积、裁剪检查），只是输入源从 winit 事件改为
+/// probe 主动注入的物理坐标。返回值是可直接回投 goEventBridge 的 InputEvent wire。
+///
+/// 参数：buf/len = GRX 二进制场景帧；w/h/dpr = 视口；
+///   kind = "click" | "input"（input 用于定位输入框并回投 focus）；
+///   x/y = 逻辑像素坐标；value = 控件值（input 时用，可空）。
+/// 返回：命中成功 → InputEvent JSON 堆串（含 node_id/event/x/y/kind）；
+///   未命中 / 无 adapter / 解析失败 → 空串。调用方用 gx_native_event_free 释放。
+#[no_mangle]
+#[cfg(not(target_os = "android"))]
+pub extern "C" fn gx_native_hit(
+    buf: *const c_uchar, len: c_int,
+    w: c_int, h: c_int, dpr: f32,
+    kind: *const c_char, x: f32, y: f32, value: *const c_char,
+) -> *mut c_char {
+    if buf.is_null() || len <= 0 || w <= 0 || h <= 0 || kind.is_null() {
+        return CString::default().into_raw();
+    }
+    if gx_offscreen_available() == 0 {
+        eprintln!("[gx_native_hit] no GPU adapter for native input hit");
+        return CString::default().into_raw();
+    }
+    let kind_s = unsafe { CStr::from_ptr(kind) }.to_string_lossy();
+    let value_s = if value.is_null() {
+        String::new()
+    } else {
+        unsafe { CStr::from_ptr(value) }.to_string_lossy().into_owned()
+    };
+    let (wu, hu) = (w as u32, h as u32);
+    let frame_bytes = unsafe { std::slice::from_raw_parts(buf, len as usize) };
+    let provider = std::sync::Arc::new(crate::render::OffscreenProvider::new(wu, hu, dpr));
+    let mut renderer = pollster::block_on(crate::render::Renderer::new(provider));
+    if !renderer.apply_frame(frame_bytes) {
+        return CString::default().into_raw();
+    }
+    let _ = renderer.prepare();
+
+    // 与生产 MouseInput 同一命中链：click → hit_click，input → hit_input（focus）。
+    let ev = match kind_s.as_ref() {
+        "input" => renderer.hit_input(x, y),
+        _ => renderer.hit_click(x, y),
+    };
+    let Some(mut ev) = ev else {
+        return CString::default().into_raw();
+    };
+    // input 命中回投 focus 事件并带上控件值；click 保留 hit_click 的事件名。
+    if kind_s == "input" {
+        ev.kind = "input".into();
+        ev.value = value_s;
+    }
+    match serde_json::to_string(&ev) {
+        Ok(s) => CString::new(s).unwrap_or_default().into_raw(),
+        Err(_) => CString::default().into_raw(),
+    }
+}
+
+// Android 存根：仅满足 Go 侧 ffi.go 链接，probe 原生输入只在桌面跑。
+#[no_mangle]
+#[cfg(target_os = "android")]
+pub extern "C" fn gx_native_hit(
+    _buf: *const c_uchar, _len: c_int,
+    _w: c_int, _h: c_int, _dpr: f32,
+    _kind: *const c_char, _x: f32, _y: f32, _value: *const c_char,
+) -> *mut c_char {
+    CString::default().into_raw()
+}
+
+/// 释放 gx_native_hit 返回的堆串。
+#[no_mangle]
+pub unsafe extern "C" fn gx_native_event_free(ptr: *mut c_char) {
+    if !ptr.is_null() {
+        drop(CString::from_raw(ptr));
+    }
+}
+
 /// 探测本构建是否具备 GPU 离屏能力（无需渲染）。返回 1=可用，0=无 adapter。
 #[no_mangle]
 pub extern "C" fn gx_offscreen_available() -> c_int {
@@ -2030,6 +2109,16 @@ pub static GX_KEEPALIVE_OFFSCREEN_BOXES_FREE: unsafe extern "C" fn(ptr: *mut c_c
 
 #[used]
 pub static GX_KEEPALIVE_OFFSCREEN_AVAILABLE: extern "C" fn() -> c_int = gx_offscreen_available;
+
+#[used]
+pub static GX_KEEPALIVE_NATIVE_HIT: extern "C" fn(
+    buf: *const c_uchar, len: c_int, w: c_int, h: c_int, dpr: f32,
+    kind: *const c_char, x: f32, y: f32, value: *const c_char,
+) -> *mut c_char = gx_native_hit;
+
+#[used]
+pub static GX_KEEPALIVE_NATIVE_EVENT_FREE: unsafe extern "C" fn(ptr: *mut c_char) =
+    gx_native_event_free;
 
 #[used]
 pub static GX_KEEPALIVE_GPU_NEW_OFFSCREEN: extern "C" fn(w: i32, h: i32) -> *mut gx_gpu::capi::GxGpuDev =

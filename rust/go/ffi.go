@@ -51,6 +51,10 @@ extern int gx_offscreen_available();
 extern char* gx_offscreen_node_boxes(const uint8_t* buf, int len, int w, int h, float dpr);
 extern void gx_offscreen_boxes_free(char* ptr);
 
+// L4 原生输入链路：物理坐标 → Rust 真实命中 → InputEvent wire。
+extern char* gx_native_hit(const uint8_t* buf, int len, int w, int h, float dpr, const char* kind, float x, float y, const char* value);
+extern void gx_native_event_free(char* ptr);
+
 // 定义在 bridge.c：把 Go 导出回调注册给 Rust。
 extern void install_event_cb(void* handle, void* ctx);
 */
@@ -314,6 +318,27 @@ func offscreenNodeBoxes(frame []byte, w, h int, dpr float32) string {
 	}
 	ptr := C.gx_offscreen_node_boxes(bp, C.int(len(frame)), C.int(w), C.int(h), C.float(dpr))
 	defer C.gx_offscreen_boxes_free(ptr)
+	if ptr == nil {
+		return ""
+	}
+	return C.GoString(ptr)
+}
+
+// nativeHit 走 Rust 真实命中测试把物理坐标翻译成 InputEvent wire（L4 原生输入链路）。
+// 与生产窗口输入处理复用同一命中规则（浮层优先 / 最小面积 / 裁剪检查）。
+// kind: "click" | "input"；返回 InputEvent JSON，未命中 / 无 adapter 返回空串。
+func nativeHit(frame []byte, w, h int, dpr float32, kind string, x, y float32, value string) string {
+	var bp *C.uint8_t
+	if len(frame) > 0 {
+		bp = (*C.uint8_t)(unsafe.Pointer(&frame[0]))
+	}
+	ckind := C.CString(kind)
+	defer C.free(unsafe.Pointer(ckind))
+	cval := C.CString(value)
+	defer C.free(unsafe.Pointer(cval))
+	ptr := C.gx_native_hit(bp, C.int(len(frame)), C.int(w), C.int(h), C.float(dpr),
+		ckind, C.float(x), C.float(y), cval)
+	defer C.gx_native_event_free(ptr)
 	if ptr == nil {
 		return ""
 	}
