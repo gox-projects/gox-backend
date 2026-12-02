@@ -60,6 +60,13 @@ fn no_line_end(ch: char) -> bool {
 ///   开括号不居行尾）；英文长单词超过行宽时退化为逐字断（浏览器 break-word 行为）。
 /// - 返回的每行都不含 `\n`；入参 `\n` 一律作为硬换行保留。
 pub(crate) fn wrap_text(text: &str, size: f32, max_width: f32, nowrap: bool) -> Vec<String> {
+    // 空文本 0 行：空 dynChild（如 form-field-error 无错误时）不应占一行
+    // 行盒，否则每个空错误槽都多出 1.35×size 的隐形高度（CSS 空元素语义
+    // 高度为 0；GPUI 端空文本节点高度为 0，此前两端不一致，widget-showcase
+    // 的 Form 卡实测偏差 -16px/槽）。
+    if text.is_empty() {
+        return Vec::new();
+    }
     let wrap = !nowrap && max_width > 0.0;
     let mut out = Vec::new();
     for hard_line in text.split('\n') {
