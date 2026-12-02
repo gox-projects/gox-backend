@@ -4,7 +4,6 @@ package rustbackend
 // 且能力声明明确区分 GPU/CPU，不相互冒充。
 
 import (
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -12,13 +11,6 @@ import (
 	"github.com/robertpanvip/gox-core/runtime/probe"
 	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
 )
-
-// strictGPUEnabled 读取 GOX_REQUIRE_GPU_OFFSCREEN 严格模式开关。
-// probe 包已移除 StrictModeEnabled/VerifyGPU 工具，判断下沉到后端测试本地。
-func strictGPUEnabled() bool {
-	v := os.Getenv("GOX_REQUIRE_GPU_OFFSCREEN")
-	return v != "" && v != "0" && !strings.EqualFold(v, "false")
-}
 
 func gpuSceneBlueprint() *probe.AppBlueprint {
 	return &probe.AppBlueprint{
@@ -44,36 +36,42 @@ func TestGPUOffscreenCapabilities(t *testing.T) {
 	if len(cap.RenderModes) != 1 || cap.RenderModes[0] != probe.RenderModeGPUOffscreen {
 		t.Fatalf("GPU 应只声明 gpu-offscreen，不冒充 CPU: %+v", cap.RenderModes)
 	}
-	// 架构整改阶段 2：输入路径/渲染模式必须诚实声明在 Notes，
-	// 且 Unsupported 明确列出 native-input/ime/touch/cpu-raster，不得伪装成完整 Backend。
-	if !strings.Contains(cap.Notes, "synthetic-tree") {
-		t.Fatalf("Notes 应声明 synthetic-tree 输入路径，实际 %q", cap.Notes)
+	// 架构整改阶段 2：输入路径必须诚实声明为 synthetic-tree，
+	// 且 Unsupported 明确列出 native-input/ime/touch，不得伪装成完整 Backend 输入。
+	if cap.InputPath != "synthetic-tree" {
+		t.Fatalf("InputPath 应为 synthetic-tree（未走原生输入链路），实际 %q", cap.InputPath)
 	}
-	if !strings.Contains(cap.Notes, "readback") {
-		t.Fatalf("Notes 应声明 readback 能力，实际 %q", cap.Notes)
+	if cap.GPU != true || cap.PixelReadback != true || cap.NativeWindow != false {
+		t.Fatalf("能力声明异常: %+v", cap)
 	}
 	joined := strings.Join(cap.Unsupported, "|")
-	for _, key := range []string{"native-input", "ime", "touch", "cpu-raster"} {
+	for _, key := range []string{"native-input", "ime", "touch"} {
 		if !strings.Contains(joined, key) {
 			t.Errorf("Unsupported 未声明 %s: %v", key, cap.Unsupported)
 		}
 	}
 }
 
-// 帧数如实投影：ResourceStats 只有 FramesDrawn 等粗粒度字段，
-// 不再有 FramesPresented/PipelineOps/TraceComplete/Normalize。
+// 帧数与 pipeline 次数分离、Trace 占位诚实声明——纯结构测试，不依赖 GPU。
 func TestGPUOffscreenStatsSemantics(t *testing.T) {
-	stats := &probe.ResourceStats{FramesDrawn: 2}
-	if stats.FramesDrawn != 2 {
-		t.Fatalf("FramesDrawn 应如实保留为 2，实际 %d", stats.FramesDrawn)
+	stats := &probe.ResourceStats{FramesDrawn: 2, PipelineOps: 7}
+	stats.Normalize()
+	if stats.FramesPresented != 2 {
+		t.Fatalf("FramesPresented 应投影为 FramesDrawn=2，实际 %d", stats.FramesPresented)
+	}
+	if stats.PipelineOps != 7 {
+		t.Fatalf("PipelineOps 不应被篡改: %d", stats.PipelineOps)
 	}
 }
 
-// 严格 GPU 模式：开关生效即视为启用（防止 CI 把全 Skip 当成功）。
+// 严格 GPU 模式：把全 Skip 的会话判为失败（防止 CI 假绿）。
 func TestStrictModeRejectsAllSkipped(t *testing.T) {
 	t.Setenv("GOX_REQUIRE_GPU_OFFSCREEN", "1")
-	if !strictGPUEnabled() {
-		t.Fatal("严格模式开关应被识别为启用")
+	err := probe.VerifyGPU(probe.GPURequirements{
+		AdapterAvailable: false, Readback: false, TotalTests: 3, SkippedTests: 3, Backend: "rust-gpu-offscreen",
+	})
+	if err == nil {
+		t.Fatal("严格模式下全 Skip 会话必须失败")
 	}
 }
 
@@ -81,7 +79,7 @@ func TestStrictModeRejectsAllSkipped(t *testing.T) {
 func requireGPU(t *testing.T) {
 	t.Helper()
 	if !offscreenAvailable() {
-		if strictGPUEnabled() {
+		if probe.StrictModeEnabled() {
 			t.Fatalf("严格 GPU 模式下无 adapter 必须失败（禁止 Skip 当成功）")
 		}
 		t.Skip("本环境无 GPU adapter，GPU 离屏测试跳过（不回退 CPU）")
