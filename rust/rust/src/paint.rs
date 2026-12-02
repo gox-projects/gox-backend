@@ -449,7 +449,9 @@ pub(crate) fn text_sig(t: &TextDraw) -> String {
 #[derive(Clone)]
 pub(crate) struct GlyphEntry {
     pub(crate) sig: String,
-    pub(crate) buffer: Buffer,
+    /// Arc 共享：prepare 产出 FrameText 载荷时按引用克隆进每帧文本载荷
+    /// （P4.7 文本随帧走），缓存与通道载荷廉价共享同一份 shaped Buffer。
+    pub(crate) buffer: std::sync::Arc<Buffer>,
 }
 
 /// 字形增量复用计划（纯逻辑，便于单测）：
@@ -490,6 +492,10 @@ pub(crate) struct ShapeDraw {
     /// 与文字渐变互斥：带 gradient-text 的 div 其渐变只裁剪到文字，不画背景。
     pub(crate) bg_gradient: Option<crate::text_effects::LinearGradient>,
     pub(crate) radius: f32,
+    /// 四角独立圆角 [TL,TR,BR,BL]（CSS/RN borderTopLeftRadius 等）。
+    /// Some 表示该节点声明了逐角圆角；绘制端当前以 max(四角) 作统一半径近似
+    /// （gx_gpu SDF 只吃单 r），Web/Skia 端为原生逐角。保留字段供协议一致与单测断言。
+    pub(crate) corners: Option<[f32; 4]>,
     /// 描边色（含 alpha）与线宽。CSS border 可为半透明高光（如 #ffffff14），
     /// alpha 必须保留并在 draw 时乘入，否则发丝高光被画成纯白实线。
     pub(crate) border: Option<((u8, u8, u8, u8), f32)>,
@@ -508,8 +514,13 @@ pub(crate) struct ShapeDraw {
         crate::background::BgPosition,
         crate::background::BgRepeat,
     )>,
-    /// canvas 原语：命令式绘制指令；None 表示普通节点。
+    /// canvas 原语 v1：命令式 Op 列表（全量重放）；None 表示无 v1 指令。
     pub(crate) canvas: Option<std::sync::Arc<Vec<crate::canvas::CanvasOp>>>,
+    /// canvas 原语 v2：位图命令流（增量 + 变换/混合/局部擦除）；None 表示无 v2 指令。
+    /// render 阶段 v2 优先、失败回退 v1，保证不黑屏。
+    pub(crate) canvas_cmds: Option<std::sync::Arc<Vec<crate::canvas_bitmap::BitmapCmd>>>,
+    /// canvas 节点 ID：位图缓冲按此索引（持久纹理的 key）。
+    pub(crate) canvas_id: String,
     /// opacity（含声明式动画采样后的值）用于背景 alpha，1.0 为不透明。
     pub(crate) alpha: f32,
     /// video 原语：ffmpeg 解码的当前帧；None 表示普通节点/无帧。
@@ -542,6 +553,7 @@ fn strikethrough_shape(x: f32, baseline_y: f32, width: f32, font_size: f32, colo
         bg_present: true,
         bg_gradient: None,
         radius: 0.0,
+        corners: None,
         border: None,
         edges: None,
         shadow: None,
@@ -549,6 +561,8 @@ fn strikethrough_shape(x: f32, baseline_y: f32, width: f32, font_size: f32, colo
         img: None,
         bg_image: None,
         canvas: None,
+        canvas_cmds: None,
+        canvas_id: String::new(),
         alpha,
         video: None,
         video_id: String::new(),
@@ -1042,6 +1056,27 @@ impl DisplayList {
                 // 滚动与滚动条都失效（标准滚动容器语义：子项 flex-shrink:0）。
                 if parent_scrollable {
                     ts.flex_shrink = 0.0;
+                }
+                // 文字节点自身的 position:absolute + inset（left/top/right/bottom）
+                // 与容器同口径解析：过去 Text 分支用默认 Style（Relative）直接建叶，
+                // inset 全被忽略，浮层/胶囊内 absolute 文字落在父容器流原点。
+                // 注意不含 gx-role 浮层：popover/modal 由容器级第二遍按锚点定位。
+                let tst = crate::style::parse_style(node);
+                if tst.position == crate::style::Position::Absolute {
+                    ts.position = Position::Absolute;
+                    let i = tst.inset;
+                    if !i[0].is_nan() {
+                        ts.inset.top = length(i[0]);
+                    }
+                    if !i[1].is_nan() {
+                        ts.inset.right = length(i[1]);
+                    }
+                    if !i[2].is_nan() {
+                        ts.inset.bottom = length(i[2]);
+                    }
+                    if !i[3].is_nan() {
+                        ts.inset.left = length(i[3]);
+                    }
                 }
                 // white-space:normal/nowrap/pre-line 与绘制端同口径折叠空白。
                 let text = if my_tinh.preserve_nl {
@@ -1853,6 +1888,22 @@ impl DisplayList {
                             .or_else(|| parse_px(v))
                     })
                     .unwrap_or(0.0);
+                // 四角独立圆角 [TL,TR,BR,BL]：逐角 prop 缺省时沿用统一 radius。
+                // 绘制端当前用 max(四角) 统一半径近似（gx_gpu SDF 只吃单 r）；
+                // 字段保留供协议一致与 threeway/单测断言，Web/Skia 为原生逐角。
+                let corner_keys = [
+                    "border-top-left-radius", "border-top-right-radius",
+                    "border-bottom-right-radius", "border-bottom-left-radius",
+                ];
+                let mut corner_vals = [radius; 4];
+                let mut has_corner = false;
+                for (i, k) in corner_keys.iter().enumerate() {
+                    if let Some(v) = p(k).and_then(parse_px) {
+                        corner_vals[i] = v;
+                        has_corner = true;
+                    }
+                }
+                let corners = if has_corner { Some(corner_vals) } else { None };
                 let border = p("border").map(|c| {
                     let bw = p("border-width").and_then(parse_px).unwrap_or(1.0);
                     // 与背景色同理：border 可能是半透明高光 token（#ffffff14 = 8% 白），
@@ -1910,8 +1961,17 @@ impl DisplayList {
                             )
                         })
                     };
-                    // canvas 原语：解析 Props["canvas-ops"]（runtime/canvas 协议）。
-                    let canvas = if node.kind.eq_ignore_ascii_case("canvas") {
+                    // canvas 原语：v2 位图命令流优先，v1 Op 列表兜底。
+                    // 两者都在 Props 里（core 双写），后端只走一条路径避免重复绘制。
+                    let is_canvas = node.kind.eq_ignore_ascii_case("canvas");
+                    let canvas_cmds = if is_canvas {
+                        let cmds = crate::canvas_bitmap::decode(p("canvas-cmds").unwrap_or(""));
+                        if cmds.is_empty() { None } else { Some(std::sync::Arc::new(cmds)) }
+                    } else {
+                        None
+                    };
+                    // v1 仍保留解析：v2 执行失败时 render 阶段可回退；无 v2 时直接用。
+                    let canvas = if is_canvas {
                         let ops = crate::canvas::decode(p("canvas-ops").unwrap_or(""));
                         if ops.is_empty() {
                             None
@@ -1921,6 +1981,8 @@ impl DisplayList {
                     } else {
                         None
                     };
+                    // canvas 节点 ID：位图缓冲按此索引（持久纹理的 key）。
+                    let canvas_id = if is_canvas { node_id_str(node) } else { String::new() };
                     // video 原语：ffmpeg 子进程解码动画（video.rs），当前帧在此取。
                     let is_video = node.kind.eq_ignore_ascii_case("video");
                     let video_frame = if is_video {
@@ -1938,6 +2000,7 @@ impl DisplayList {
                         bg_present: bg.is_some() && bg_gradient.is_none(),
                         bg_gradient,
                         radius,
+                        corners,
                         border,
                         edges,
                         shadow: st.shadow.clone(),
@@ -1945,6 +2008,8 @@ impl DisplayList {
                         img,
                         bg_image,
                         canvas,
+                        canvas_cmds,
+                        canvas_id,
                         alpha: st.opacity * bg_alpha,
                         video: video_frame,
                         video_id: if is_video {
@@ -2483,7 +2548,10 @@ mod text_sig_tests {
                 *id,
                 GlyphEntry {
                     sig: text_sig(&t),
-                    buffer: Buffer::new(&mut fs, Metrics::new(*size, *size * 1.35)),
+                    buffer: std::sync::Arc::new(Buffer::new(
+                        &mut fs,
+                        Metrics::new(*size, *size * 1.35),
+                    )),
                 },
             );
         }
@@ -2895,7 +2963,9 @@ mod selection_tests {
 
     #[test]
     pub(crate) fn font_family_maps_monospace_stack() {
-        // Editor 等宽栈应映射到已加载的 DejaVu Sans Mono。
+        // Editor 等宽栈：本机无 SFMono/Menlo/Consolas（精简 CI）时，
+        // 按 monospace 意图兜底到本机存在的等宽族 DejaVu Sans Mono。
+        // Windows/macOS 上若这些族名存在则会命中真实族名（见 resolve_family_stack_with 表驱动测试）。
         let f = parse_font_family(&font_props(
             "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
         ));
@@ -2911,13 +2981,30 @@ mod selection_tests {
 
     #[test]
     pub(crate) fn font_family_concrete_name_passthrough() {
+        // Menlo 在本机（精简 CI）通常不存在 → 走 monospace 兜底到本机真实等宽族。
         let f = parse_font_family(&font_props("Menlo, monospace"));
-        assert_eq!(f.as_deref(), Some("DejaVu Sans Mono"), "Menlo 属等宽候选");
-        let f2 = parse_font_family(&font_props("Fira Code, monospace"));
+        assert_eq!(f.as_deref(), Some("DejaVu Sans Mono"), "Menlo 缺失时兜底本机等宽族");
+
+        // 本机真实存在的具体族名应被采用（CSS 字体栈语义：取第一个存在的族名）。
+        // Liberation Sans 是主流 Linux 字体，沙箱/CI 普遍安装；用真实族名而非
+        // 虚构族名，避免把"缺失族名"误当 passthrough 成功。
+        let f2 = parse_font_family(&font_props("Liberation Sans, sans-serif"));
         assert_eq!(
             f2.as_deref(),
-            Some("Fira Code"),
-            "未在等宽名单的具体族名原样使用"
+            Some("Liberation Sans"),
+            "本机存在的具体族名应原样采用"
+        );
+    }
+
+    #[test]
+    pub(crate) fn font_family_missing_concrete_falls_back() {
+        // 不存在的具体族名不应被透传（否则绘制端拿到无效族名回退默认字体，
+        // 与测量端口径不一致）——应按 monospace 意图兜底到本机真实等宽族。
+        let f = parse_font_family(&font_props("Fira Code, monospace"));
+        assert_eq!(
+            f.as_deref(),
+            Some("DejaVu Sans Mono"),
+            "缺失的具体族名应兜底到本机存在的等宽族，而非透传无效名"
         );
     }
 
@@ -3243,5 +3330,149 @@ mod background_tests {
             &scene, 800.0, 600.0, &mut crate::layout::LayoutCache::new(),
         );
         assert!(dl.shapes[0].bg_image.is_none(), "坏 src 不应有背景图");
+    }
+}
+
+#[cfg(test)]
+mod abs_text_tests {
+    use super::*;
+    use crate::binprotocol::NodeType;
+
+    fn node(
+        typ: NodeType,
+        id: &str,
+        nid: u64,
+        text: &str,
+        props: Vec<(&str, &str)>,
+        children: Vec<crate::scene::SceneNode>,
+    ) -> crate::scene::SceneNode {
+        crate::scene::SceneNode {
+            typ,
+            kind: if typ == NodeType::Text { "#text".into() } else { "div".into() },
+            id: id.into(),
+            nid,
+            text: text.into(),
+            props: props
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            events: vec![],
+            children,
+        }
+    }
+
+    /// 胶囊：relative 120x40、overflow:hidden；内部一个文字节点。
+    /// 胶囊在根 (0,0)，clip 应为 (0,0,120,40)。
+    fn capsule_with_text(text_extra: Vec<(&str, &str)>) -> crate::scene::SceneNode {
+        let mut tp: Vec<(&str, &str)> =
+            vec![("font-size", "16"), ("color", "#ffffff")];
+        tp.extend(text_extra);
+        let t = node(NodeType::Text, "captext", 3, "胶囊文字", tp, vec![]);
+        node(
+            NodeType::Div,
+            "capsule",
+            2,
+            "",
+            vec![
+                ("width", "120"),
+                ("height", "40"),
+                ("overflow", "hidden"),
+                ("bg", "#ff0000"),
+            ],
+            vec![t],
+        )
+    }
+
+    fn run(root: crate::scene::SceneNode) -> DisplayList {
+        DisplayList::from_scene(&root, 800.0, 600.0, &mut crate::layout::LayoutCache::new())
+    }
+
+    fn find_text(dl: &DisplayList) -> &TextDraw {
+        dl.texts
+            .iter()
+            .find(|t| t.text.contains("胶囊文字"))
+            .expect("胶囊文字应进入绘制指令（背景画出但文字丢失=旧 bug）")
+    }
+
+    /// 文字节点自身 position:absolute + left/top 必须生效：
+    /// 过去 build() 的 Text 分支用默认 Style（Relative），inset 全被忽略，
+    /// 文字落在父容器 flex 流原点 (0,0) 而非 (30,10)。
+    #[test]
+    fn abs_text_honors_left_top() {
+        let root = node(
+            NodeType::Div,
+            "root",
+            1,
+            "",
+            vec![("width", "800"), ("height", "600")],
+            vec![capsule_with_text(vec![("position", "absolute"), ("left", "30"), ("top", "10")])],
+        );
+        let dl = run(root);
+        let t = find_text(&dl);
+        assert!(
+            (t.x - 30.0).abs() < 1.0,
+            "absolute left=30 应生效, got x={}",
+            t.x
+        );
+        assert!(
+            (t.y - 10.0).abs() < 1.0,
+            "absolute top=10 应生效, got y={}",
+            t.y
+        );
+    }
+
+    /// right/bottom inset 同样必须生效（CSS 绝对定位语义）。
+    #[test]
+    fn abs_text_honors_right_bottom() {
+        let root = node(
+            NodeType::Div,
+            "root",
+            1,
+            "",
+            vec![("width", "800"), ("height", "600")],
+            vec![capsule_with_text(vec![("position", "absolute"), ("right", "10"), ("bottom", "5")])],
+        );
+        let dl = run(root);
+        let t = find_text(&dl);
+        let tw = crate::wrap::text_width(&t.text, 16.0);
+        let expected_x = 120.0 - 10.0 - tw;
+        let expected_y = 40.0 - 5.0 - 16.0 * 1.35;
+        assert!(
+            (t.x - expected_x).abs() < 2.0,
+            "absolute right=10 应生效, got x={} expected={}",
+            t.x,
+            expected_x
+        );
+        assert!(
+            (t.y - expected_y).abs() < 2.0,
+            "absolute bottom=5 应生效, got y={} expected={}",
+            t.y,
+            expected_y
+        );
+    }
+
+    /// absolute 文字在 overflow:hidden 容器内的 clip 必须仍是容器矩形
+    /// （glyphon TextBounds 回归背景：坐标系错导致文字被整段剔除变空白）。
+    #[test]
+    fn abs_text_in_overflow_capsule_keeps_clip() {
+        let root = node(
+            NodeType::Div,
+            "root",
+            1,
+            "",
+            vec![("width", "800"), ("height", "600")],
+            vec![capsule_with_text(vec![("position", "absolute"), ("left", "30"), ("top", "10")])],
+        );
+        let dl = run(root);
+        let t = find_text(&dl);
+        let clip = t.clip.expect("overflow 容器内文字应有 clip");
+        assert!(
+            (clip.0 - 0.0).abs() < 0.5
+                && (clip.1 - 0.0).abs() < 0.5
+                && (clip.2 - 120.0).abs() < 0.5
+                && (clip.3 - 40.0).abs() < 0.5,
+            "clip 应为胶囊矩形 (0,0,120,40), got {:?}",
+            clip
+        );
     }
 }

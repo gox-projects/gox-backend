@@ -10,15 +10,16 @@ import (
 	"github.com/robertpanvip/gox-core/runtime/scheduler"
 )
 
-// PaintClock 把 x/mobile 的 paint.Event（系统 Choreographer / vsync 驱动）
-// 适配为 scheduler.FrameClock（BACKEND_ARCHITECTURE_V2 阶段 1 的 Android 实现）。
+// PaintClock 把 Kotlin 宿主的 Choreographer 帧回调（vsync 驱动）适配为
+// scheduler.FrameClock。迁移后不再经 x/mobile 的 a.Send(paint.Event{})——
+// send 回调由装配层注入为 JNI upcall：请求 Kotlin Choreographer.postFrameCallback，
+// 下一 vsync 回调里调 Go 的 onPaintTick → OnPaint。
 //
-// RequestFrame：置 pending 并向事件循环 Send 一次 paint.Event（CAS 去重，
-// 高频 Signal 更新不会堆积事件）；paint.Event 到达时主循环调用 emit() 派发
-// OnFrame → FrameScheduler 的 dirty 门控决定是否真正绘制（无变化零 blit）。
-// 动画续帧：drawNowErr 内的 RAF scheduleRAFNext → Scheduler.RequestFrame →
-// 本时钟再次 Send paint.Event，形成 vsync 对齐的动画循环，取代原来
-// hasPendingPaint 直发 paint.Event 的旁路机制（后者仍保留兜底，见 main.go）。
+// RequestFrame：置 pending 并触发一次 send()（CAS 去重，高频 Signal 更新不
+// 堆积）；onPaintTick 到达时调用 emit() 派发 OnFrame → FrameScheduler 的 dirty
+// 门控决定是否真正绘制（无变化零绘制）。动画续帧：drawNowErr 内的 RAF
+// scheduleRAFNext → Scheduler.RequestFrame → 本时钟再次触发 send()，形成
+// 严格 vsync 对齐的动画循环——这是迁移的核心收益（取代伪 vsync）。
 type PaintClock struct {
 	send    func() // 发送 paint.Event 的回调（由 main 注入 a.Send 包装）
 	pending atomic.Bool

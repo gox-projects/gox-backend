@@ -23,6 +23,7 @@
 mod background;
 mod binprotocol;
 mod canvas;
+mod canvas_bitmap;
 mod image;
 mod layout;
 mod paint;
@@ -258,18 +259,24 @@ pub type EventCallback = Option<extern "C" fn(*const c_char, *mut c_void)>;
 // 就会卡死整个 UI 线程：输入不泵、其它窗口不被轮询、Close 处理不了。
 // PresentHub 把 surface 从 Renderer 移交给专用渲染线程：
 //
-//   prepare（事件循环线程，CPU）：apply → 布局/文本 → GpuFrame → tx
+//   prepare（事件循环线程，CPU）：apply → 布局/文本整形 → GpuFrame+FrameText → tx
 //   present（渲染线程，GPU）：get_current_texture（阻塞，不持锁）→
-//                            持锁 encode（快）→ submit → present
+//                            持锁 encode（形状 + render_frame_text
+//                            内 glyphon prepare→render→trim 原子配对）→
+//                            submit → present
 //
 // busy 标志 + Condvar 构成节流门：gx_window_draw 在上一帧未上屏前短暂等待
 // （100ms 超时兜底），UI 线程节奏与屏幕刷新率对齐；事件循环在帧间自由泵事件，
 // 多窗口各自轮询互不拖累。锁序约定：renderer → surface → config（无环）。
 
-/// 渲染线程消息：帧数据 / surface 尺寸重配置 / present 模式切换 / 关闭。
+/// 渲染线程消息：帧数据（GpuFrame + 随帧文本载荷）/ surface 尺寸重配置 /
+/// present 模式切换 / 关闭。
 /// Resize 携带新尺寸（真相源由消息载荷带入，避免跨线程写 hub.config 的竞态）。
+/// P4.7 文本随帧走：文本载荷与 GpuFrame 一一对应入队，present 线程
+/// render_frame_text 内 prepare→render→trim 原子配对——通道深度不再影响
+/// 文本正确性（修复「文本时有时无」的根因）。
 enum PresentMsg {
-    Frame(gx_gpu::GpuFrame),
+    Frame(gx_gpu::GpuFrame, crate::render::FrameText),
     Resize { width: u32, height: u32 },
     PresentMode(wgpu::PresentMode),
     Shutdown,
@@ -329,9 +336,13 @@ impl PresentHub {
     }
 
     /// 提交一帧给渲染线程（prepare 完成后调用）。
-    fn submit(&self, frame: gx_gpu::GpuFrame) {
+    fn submit(&self, frame: gx_gpu::GpuFrame, text: crate::render::FrameText) {
+        // busy 在 submit 时即置位（而非 present 线程 recv 后）：gx_window_draw
+        // 的节流门从 submit 起就拦住下一帧，覆盖 submit→recv 的空窗——
+        // 旧实现该窗口内 busy=false，节流门放行导致通道积压多帧。
+        self.busy.store(true, std::sync::atomic::Ordering::Relaxed);
         if let Some(tx) = self.tx.lock().unwrap().as_ref() {
-            let _ = tx.send(PresentMsg::Frame(frame));
+            let _ = tx.send(PresentMsg::Frame(frame, text));
         }
     }
 
@@ -416,9 +427,8 @@ fn present_loop(
                     }
                 }
             }
-            PresentMsg::Frame(mut frame) => {
-                hub.busy
-                    .store(true, std::sync::atomic::Ordering::Relaxed);
+            PresentMsg::Frame(mut frame, text) => {
+                // busy 已在 submit 时置位（节流门覆盖 submit→recv 空窗）。
                 // acquire：Fifo 背压阻塞点。不持任何渲染器锁——UI 线程在等待
                 // 期间自由泵事件、prepare 下一帧。
                 let cfg = hub.config.lock().unwrap().clone();
@@ -488,9 +498,11 @@ fn present_loop(
                                 occlusion_query_set: None,
                             });
                             r.gpu.draw(&mut pass, &frame);
-                            r.text_renderer
-                                .render(&r.atlas, &r.viewport, &mut pass)
-                                .unwrap();
+                            // P4.7 文本随帧走：prepare→render→trim 在 renderer 锁内
+                            // 背靠背原子配对，本帧文本绝不与本帧形状错帧。
+                            if let Err(e) = r.render_frame_text(&mut pass, &text) {
+                                eprintln!("[rust-backend] render_frame_text: {e}");
+                            }
                         }
                         r.queue.submit(Some(enc.finish()));
                     }
@@ -1018,8 +1030,8 @@ impl winit::application::ApplicationHandler<GxEvent> for WinitApp {
                 // P4.6 present 线程化：prepare（CPU 布局/文本/GpuFrame）在事件
                 // 循环线程完成，present（acquire/encode/submit/present）交给
                 // 渲染线程——Fifo 背压阻塞不再占用 pump。
-                if let Some(frame) = renderer.prepare() {
-                    self.hub.submit(frame);
+                if let Some((frame, text)) = renderer.prepare() {
+                    self.hub.submit(frame, text);
                 }
                 // 回流实测尺寸：把本帧布局结果经事件回调送回 Host，供虚拟列表按
                 // node_id 订阅并修正 offsets/锚定。text 承载紧凑 JSON 数组。
@@ -1887,11 +1899,11 @@ pub extern "C" fn gx_offscreen_render_scene(
     if !renderer.apply_frame(frame_bytes) {
         return 3;
     }
-    let Some(frame) = renderer.prepare() else { return 3 };
+    let Some((frame, text)) = renderer.prepare() else { return 3 };
 
     // 3) 复用 Renderer 自身 GPU 上下文离屏渲染：形状 + 文本同一 pass，回读 RGBA8888。
     //    绝不能另建独立 gx_gpu::Offscreen——跨 device 的 atlas 文本会丢失。
-    let Ok(rgba) = renderer.render_offscreen_rgba(&frame) else {
+    let Ok(rgba) = renderer.render_offscreen_rgba(&frame, &text) else {
         return -2;
     };
     if (cap as usize) < rgba.len() {
@@ -1952,9 +1964,31 @@ pub extern "C" fn gx_offscreen_node_boxes(
     }
 }
 
+// Android 上 probe 离屏导出不参与主渲染链路，但 Go 侧 ffi.go 无条件引用这两个符号。
+// 若在 Android 静态库中缺失，libgoandroid.so 会留下 undefined 符号导致 dlopen 失败
+// （UnsatisfiedLinkError: cannot locate symbol "gx_offscreen_boxes_free"）。
+// 这里提供与桌面实现配对的空存根：仅满足链接，永不返回有效数据（probe 只在桌面跑）。
+#[no_mangle]
+#[cfg(target_os = "android")]
+pub extern "C" fn gx_offscreen_node_boxes(
+    _buf: *const c_uchar, _len: c_int,
+    _w: c_int, _h: c_int, _dpr: f32,
+) -> *mut c_char {
+    CString::default().into_raw()
+}
+
 /// 释放 gx_offscreen_node_boxes 返回的堆串。
 #[no_mangle]
 #[cfg(not(target_os = "android"))]
+pub unsafe extern "C" fn gx_offscreen_boxes_free(ptr: *mut c_char) {
+    if !ptr.is_null() {
+        drop(CString::from_raw(ptr));
+    }
+}
+
+// Android 存根：与上面的空 node_boxes 配对，正确释放其返回的空 C 串。
+#[no_mangle]
+#[cfg(target_os = "android")]
 pub unsafe extern "C" fn gx_offscreen_boxes_free(ptr: *mut c_char) {
     if !ptr.is_null() {
         drop(CString::from_raw(ptr));

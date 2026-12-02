@@ -22,6 +22,45 @@ use std::sync::{Arc, Mutex};
 /// 下次调用前有效。用 Mutex 保证跨线程调用安全（Go 侧从 UI 按钮触发）。
 static DIAG_BUF: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 
+/// V2 初始化 panic 详情缓冲：Android 真机 stderr 不可见，panic 的位置与
+/// 消息经这里记录，gx_android_diag 传回宿主诊断弹窗——否则 catch_unwind
+/// 把 panic 吞成 NULL 后，真机上完全无从知道挂在哪一步。
+static INIT_ERR: Mutex<String> = Mutex::new(String::new());
+
+fn record_init_err(s: &str) {
+    let mut g = INIT_ERR.lock().expect("init-err lock");
+    if g.len() > 4000 {
+        g.clear();
+        g.push_str("...（更早记录已截断）...\n");
+    }
+    g.push_str(s);
+    g.push('\n');
+}
+
+fn panic_payload_str(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "non-string panic payload".to_string()
+    }
+}
+
+/// 安装进程级 panic hook：把 panic 位置与消息记入 INIT_ERR（诊断弹窗可见），
+/// 同时保留 stderr 输出（接 adb 时仍可见）。不改变 panic 继续传播的语义。
+fn install_panic_hook() {
+    std::panic::set_hook(Box::new(|info| {
+        let loc = info
+            .location()
+            .map(|l| format!("{}:{}", l.file(), l.line()))
+            .unwrap_or_else(|| "<unknown loc>".to_string());
+        let msg = panic_payload_str(info.payload());
+        record_init_err(&format!("[panic] {} — {}", loc, msg));
+        eprintln!("[gx-android] PANIC {} — {}", loc, msg);
+    }));
+}
+
 /// Go 宿主持有的渲染句柄：surface provider + 渲染内核成对存放。
 /// Renderer 放 Option 以支持"surface 重建期短暂无渲染器"（lifecycle 窗口）。
 pub struct AndroidHost {
@@ -34,7 +73,18 @@ pub struct AndroidHost {
 /// 供 Go 侧"诊断按钮"调用，定位 V2 初始化失败、走 GLES 回退的确切原因。
 #[no_mangle]
 pub extern "C" fn gx_android_diag() -> *const c_char {
-    let text = gpu_probe();
+    // 关键：panic 日志前置。V2 初始化失败原因是最先要看的根因，若追加在
+    // gpu_probe 长串末尾，会被诊断弹窗底部裁掉看不到（真机已复现）。
+    let mut text = String::new();
+    {
+        let e = INIT_ERR.lock().expect("init-err lock");
+        if !e.is_empty() {
+            text.push_str("=== V2 初始化 panic 日志 ===\n");
+            text.push_str(&e);
+            text.push_str("\n");
+        }
+    }
+    text.push_str(&gpu_probe());
     let mut buf = DIAG_BUF.lock().expect("diag lock");
     buf.clear();
     buf.extend_from_slice(text.as_bytes());
@@ -67,14 +117,19 @@ pub extern "C" fn gx_android_new(
     // request_adapter/request_device 可能返回 None，Renderer::new 内部用
     // expect() 会 panic。绝不能让它穿越 FFI 崩掉整个 native 进程——否则
     // 宿主侧 GLES 回退路径永远没机会执行（现象=启动即黑屏/闪退）。
-    // 这里捕获 panic，转成 NULL 返回给 Go 侧触发回退。
+    // 这里捕获 panic，转成 NULL 返回给 Go 侧触发回退；panic 详情记入
+    // INIT_ERR 经 gx_android_diag 传回诊断弹窗（真机 stderr 不可见）。
+    static HOOK: std::sync::Once = std::sync::Once::new();
+    HOOK.call_once(install_panic_hook);
     let surface_for_init = surface.clone();
     let renderer = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
         pollster::block_on(Renderer::new(surface_for_init))
     })) {
         Ok(r) => r,
-        Err(_) => {
-            eprintln!("[gx-android] gx_android_new: wgpu 初始化 panic（无可用 adapter/device？），返回 NULL 触发宿主回退");
+        Err(payload) => {
+            let detail = panic_payload_str(&*payload);
+            record_init_err(&format!("[gx_android_new] Renderer::new panic: {}", detail));
+            eprintln!("[gx-android] gx_android_new: wgpu 初始化 panic（{}），返回 NULL 触发宿主回退", detail);
             return std::ptr::null_mut();
         }
     };
@@ -176,8 +231,10 @@ pub extern "C" fn gx_android_set_window(
         pollster::block_on(Renderer::new(surface))
     })) {
         Ok(r) => r,
-        Err(_) => {
-            eprintln!("[gx-android] gx_android_set_window: wgpu 重建 panic，保留旧渲染器");
+        Err(payload) => {
+            let detail = panic_payload_str(&*payload);
+            record_init_err(&format!("[gx_android_set_window] Renderer::new panic: {}", detail));
+            eprintln!("[gx-android] gx_android_set_window: wgpu 重建 panic（{}），保留旧渲染器", detail);
             return 3;
         }
     };

@@ -21,16 +21,20 @@ func isStyleKey(key string) bool {
 		"padding", "padding-top", "padding-right", "padding-bottom", "padding-left",
 		"padding-horizontal", "padding-vertical",
 		"border-radius", "border", "border-width", "border-color", "opacity",
+		// 四角独立圆角：Web 原生 CSS 属性，cssName 原样透传、cssValue 数值加 px。
+		"border-top-left-radius", "border-top-right-radius",
+		"border-bottom-left-radius", "border-bottom-right-radius",
 		"border-top-width", "border-right-width", "border-bottom-width", "border-left-width",
 		"border-top-color", "border-right-color", "border-bottom-color", "border-left-color",
 		"flex-direction", "flex-wrap", "justify-content", "align-items", "align-content",
 		"gap", "row-gap", "column-gap", "position", "top", "right", "bottom", "left",
 		"overflow", "scroll-top", "scroll-left", "transform", "transition", "box-shadow",
-		"flex-grow", "flex-shrink", "min-width", "max-width", "min-height", "max-height",
+		"flex", "flex-basis", "flex-grow", "flex-shrink", "min-width", "max-width", "min-height", "max-height",
 		"margin", "margin-top", "margin-bottom", "margin-left", "margin-right",
 		"margin-horizontal", "margin-vertical",
 		"text-align", "line-height", "letter-spacing", "z-index", "cursor",
-		"white-space", "animation", "animation-keyframes", "pointer-events":
+		"white-space", "text-decoration", "text-decoration-line",
+		"animation", "animation-keyframes", "pointer-events":
 		return true
 	}
 	if isPseudoElementKey(key) {
@@ -378,7 +382,7 @@ var boxShorthandProps = map[string]bool{
 // dimensionlessProps 是无量纲属性，数值不加 px。
 var dimensionlessProps = map[string]bool{
 	"opacity": true, "weight": true, "z-index": true,
-	"flex-grow": true, "flex-shrink": true, "line-height": true, "order": true,
+	"flex": true, "flex-grow": true, "flex-shrink": true, "line-height": true, "order": true,
 }
 
 // isFlexLayoutKey 判定一个 GX 样式属性是否表达了 flex 布局意图。

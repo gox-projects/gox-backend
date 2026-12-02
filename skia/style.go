@@ -46,19 +46,19 @@ import (
 //
 //	box-shadow     "offsetX offsetY blur spread color"，如 "0 4px 12px 0 rgba(0,0,0,0.35)"
 const (
-	propColor        = "color"
-	propBg           = "bg"
-	propBgAlt        = "background"
+	propColor = "color"
+	propBg    = "bg"
+	propBgAlt = "background"
 	// 背景图链路（CSS 语义，三端一致）
 	propBgImage    = "background-image"
 	propBgSize     = "background-size"
 	propBgPosition = "background-position"
 	propBgRepeat   = "background-repeat"
-	propWidth        = "width"
-	propHeight       = "height"
-	propFontSize     = "font-size"
-	propFontFamily   = "font-family"
-	propPadding      = "padding"
+	propWidth      = "width"
+	propHeight     = "height"
+	propFontSize   = "font-size"
+	propFontFamily = "font-family"
+	propPadding    = "padding"
 	// 逐边 padding 与 RN 水平/垂直简写（paddingHorizontal/paddingVertical → kebab）。
 	propPaddingTop        = "padding-top"
 	propPaddingRight      = "padding-right"
@@ -66,10 +66,15 @@ const (
 	propPaddingLeft       = "padding-left"
 	propPaddingHorizontal = "padding-horizontal"
 	propPaddingVertical   = "padding-vertical"
-	propWeight       = "weight"
-	propRadius       = "border-radius"
-	propBorder       = "border"
-	propBorderWidth  = "border-width"
+	propWeight            = "weight"
+	propRadius            = "border-radius"
+	// 四角独立圆角（CSS/RN borderTopLeftRadius 等，统一 border-radius 作默认值）。
+	propBorderTopLeftRadius     = "border-top-left-radius"
+	propBorderTopRightRadius    = "border-top-right-radius"
+	propBorderBottomLeftRadius  = "border-bottom-left-radius"
+	propBorderBottomRightRadius = "border-bottom-right-radius"
+	propBorder                  = "border"
+	propBorderWidth             = "border-width"
 	// 单边边框（RN 列表分隔线 borderBottomWidth:0.5 + borderColor 的经典写法）
 	propBorderTopWidth    = "border-top-width"
 	propBorderRightWidth  = "border-right-width"
@@ -80,15 +85,15 @@ const (
 	propBorderBottomColor = "border-bottom-color"
 	propBorderLeftColor   = "border-left-color"
 	propBorderColor       = "border-color"
-	propOpacity      = "opacity"
-	propDirection    = "flex-direction"
-	propWrap         = "flex-wrap"
-	propJustify      = "justify-content"
-	propAlign        = "align-items"
-	propAlignContent = "align-content"
-	propGap          = "gap"
-	propRowGap       = "row-gap"
-	propColumnGap    = "column-gap"
+	propOpacity           = "opacity"
+	propDirection         = "flex-direction"
+	propWrap              = "flex-wrap"
+	propJustify           = "justify-content"
+	propAlign             = "align-items"
+	propAlignContent      = "align-content"
+	propGap               = "gap"
+	propRowGap            = "row-gap"
+	propColumnGap         = "column-gap"
 
 	// flex 弹性与尺寸约束
 	propFlex       = "flex" // CSS/RN 简写：flex:1 == grow:1 shrink:1 basis:0
@@ -101,11 +106,11 @@ const (
 	propMaxHeight  = "max-height"
 
 	// 文本排版（text-align / white-space 继承语义见 paint.go textStyle）
-	propTextAlign  = "text-align"
-	propLineHeight = "line-height"
-	propWhiteSpace = "white-space"
-	propLetterSpacing = "letter-spacing"
-	propTextDecoration = "text-decoration"        // CSS 简写：line-through/underline/none
+	propTextAlign          = "text-align"
+	propLineHeight         = "line-height"
+	propWhiteSpace         = "white-space"
+	propLetterSpacing      = "letter-spacing"
+	propTextDecoration     = "text-decoration"      // CSS 简写：line-through/underline/none
 	propTextDecorationLine = "text-decoration-line" // CSS 长手（RN textDecorationLine）
 
 	// 交互与层级
@@ -141,12 +146,12 @@ const (
 	propTransition = "transition"
 
 	// 阴影
-	propBoxShadow      = "box-shadow"
-	propShadowColor    = "shadow-color"
-	propShadowOffsetX  = "shadow-offset-x"
-	propShadowOffsetY  = "shadow-offset-y"
-	propShadowOpacity  = "shadow-opacity"
-	propShadowRadius   = "shadow-radius"
+	propBoxShadow     = "box-shadow"
+	propShadowColor   = "shadow-color"
+	propShadowOffsetX = "shadow-offset-x"
+	propShadowOffsetY = "shadow-offset-y"
+	propShadowOpacity = "shadow-opacity"
+	propShadowRadius  = "shadow-radius"
 )
 
 // flexDirection 是 flex 主轴方向。零值 column 兼容原有纵向布局。
@@ -260,33 +265,38 @@ type transitionItem struct {
 
 // style 是一帧里从 Props 解析出的已解析样式值。
 type style struct {
-	color    uint32 // ARGB
-	hasColor bool
-	bg       uint32 // ARGB
-	hasBg    bool
-	bgImage  backgroundImage // CSS background-image / size / position / repeat
-	width    float32
-	height   float32
+	color     uint32 // ARGB
+	hasColor  bool
+	bg        uint32 // ARGB
+	hasBg     bool
+	bgImage   backgroundImage // CSS background-image / size / position / repeat
+	width     float32
+	height    float32
 	widthPct  float32 // 百分比宽度（0..100），NaN 表示未设置；非 NaN 时优先于 width
 	heightPct float32 // 百分比高度（0..100），NaN 表示未设置；非 NaN 时优先于 height
-	fontSize int
-	padding  edges // 四边内边距 [top,right,bottom,left]，支持 1~4 值简写
-	bold     bool
-	opacity  float32 // 0..1
+	fontSize  int
+	padding   edges // 四边内边距 [top,right,bottom,left]，支持 1~4 值简写
+	bold      bool
+	opacity   float32 // 0..1
 
 	// 视觉修饰：圆角、描边、阴影
-	radius      float32
-	radiusPct   float32 // 百分比圆角（0..100），NaN=未设置（CSS border-radius:50% 画圆头像）
+	radius    float32
+	radiusPct float32 // 百分比圆角（0..100），NaN=未设置（CSS border-radius:50% 画圆头像）
+	// 四角独立圆角：索引 0..3 = top-left/top-right/bottom-right/bottom-left。
+	// 有任一逐角声明时 hasCorner=true；未声明的角由 cornerSet 掩码回退到统一 radius。
+	cornerR     [4]float32
+	cornerSet   [4]bool
+	hasCorner   bool
 	border      uint32 // ARGB
 	hasBorder   bool
 	borderWidth float32
 	// 单边边框：索引 0..3 = top/right/bottom/left；width>0 表示该边单独绘制。
 	// 统一 border-color / border-width 作为四边默认值，单边属性覆盖对应边。
-	edgeW   [4]float32
-	edgeC   [4]uint32
-	hasEdge bool // 是否有任一单边边框属性被声明（绘制走逐边矩形而非统一 stroke）
-	shadow      boxShadow
-	hasShadow   bool
+	edgeW     [4]float32
+	edgeC     [4]uint32
+	hasEdge   bool // 是否有任一单边边框属性被声明（绘制走逐边矩形而非统一 stroke）
+	shadow    boxShadow
+	hasShadow bool
 
 	// 定位
 	position positionMode
@@ -530,6 +540,19 @@ func parseStyle(props map[string]any) style {
 		s.radiusPct = float32(v) // 百分比圆角：绘制时按盒子短边换算（CSS border-radius:50% 画圆）
 	} else if v, ok := propNum(props[propRadius]); ok && v >= 0 {
 		s.radius = float32(v)
+	}
+	// 四角独立圆角：逐角 prop 覆盖统一 radius 作为默认值。数字友好解析
+	// （propNum 容忍 "8"/"8px"）；百分比逐角暂不支持（统一 border-radius:50% 仍可用）。
+	// 索引 0..3 = TL/TR/BR/BL（顺时针，与 WGSL/CSS 顺序一致）。
+	for i, key := range [4]string{
+		propBorderTopLeftRadius, propBorderTopRightRadius,
+		propBorderBottomRightRadius, propBorderBottomLeftRadius,
+	} {
+		if v, ok := propNum(props[key]); ok && v >= 0 {
+			s.cornerR[i] = float32(v)
+			s.cornerSet[i] = true
+			s.hasCorner = true
+		}
 	}
 	if v, ok := propNum(props[propBorderWidth]); ok && v > 0 {
 		s.borderWidth = float32(v)
@@ -934,8 +957,10 @@ func parseBoxShadow(s string) (boxShadow, bool) {
 
 // rnShadowFromProps 把 RN 拆分阴影属性合成 boxShadow。
 // 语义对齐 React Native View shadow props：
-//   shadowColor → 颜色（含 alpha 基线）；shadowOpacity(0..1) → alpha；
-//   shadowOffset{x,y} → offsetX/Y；shadowRadius → blur。
+//
+//	shadowColor → 颜色（含 alpha 基线）；shadowOpacity(0..1) → alpha；
+//	shadowOffset{x,y} → offsetX/Y；shadowRadius → blur。
+//
 // 至少需要 offset 或 radius 之一才视为声明了阴影（RN 中 shadowOpacity 单独不给
 // 一般不显示阴影）。spread 恒为 0（RN 无 spread 概念）。
 func rnShadowFromProps(props map[string]any) (boxShadow, bool) {

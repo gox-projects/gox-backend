@@ -103,6 +103,35 @@ struct TexEntry {
     persistent: bool,
 }
 
+/// TextArea 的所有权化规格：buffer 用 Arc 与 glyph_cache 共享同一份 shaped
+/// Buffer。glyphon 的 TextArea 内含 `&Buffer` 借用，无法跨线程入队——present
+/// 线程据此重建 TextArea（render_frame_text）。
+pub(crate) struct TextAreaSpec {
+    pub(crate) buffer: std::sync::Arc<Buffer>,
+    pub(crate) left: f32,
+    pub(crate) top: f32,
+    pub(crate) scale: f32,
+    pub(crate) bounds: TextBounds,
+    pub(crate) color: Color,
+}
+
+/// 单帧文本载荷（P4.7 文本随帧走）：prepare 产出的 per-frame 文本元数据，
+/// 与 GpuFrame 一起经 present 通道传递。
+///
+/// 为什么必须有它（回归背景）：旧实现 glyphon `prepare`（字形顶点构建 + atlas
+/// 上传）在 pump 线程执行，`render` 在 present 线程执行，两者共享同一个
+/// text_renderer 内部顶点缓冲。通道积压 ≥2 帧时（busy 在 present 线程 recv
+/// 后才置位、RedrawRequested 绕过节流门、100ms 超时兜底），后一帧的 prepare
+/// 会在前一帧 render 之前覆盖顶点缓冲 → 前一帧用后一帧的文字绘制；且 pump
+/// 每帧执行的 atlas.trim() 可能把仍在排队的帧正在引用的字形驱逐 → 该帧文字
+/// 整段消失。两者都表现为「文本时有时无、取决于时序」。文本数据随帧入队后，
+/// present 线程在 renderer 锁内背靠背 prepare → render → trim，严格原子配对，
+/// 与通道深度彻底无关。
+#[derive(Default)]
+pub(crate) struct FrameText {
+    pub(crate) specs: Vec<TextAreaSpec>,
+}
+
 pub struct Renderer {
     pub(crate) device: wgpu::Device,
     pub(crate) queue: wgpu::Queue,
@@ -228,64 +257,97 @@ impl Renderer {
             }
             .expect("create_surface"))
         };
-        // Bgra8Unorm（非 sRGB target）：写入即显示，gamma 空间混合——与
-        // tiny-skia/Skia raster 旧管线同口径，也避免 glyphon 文本双次提亮。
-        let fmt = TextureFormat::Bgra8Unorm;
+        // surface 配置项（format / alpha_mode / present_mode）必须从设备实际支持
+        // 集合中选，绝不硬编码。Android Vulkan（如 Adreno 650）的 surface 通常：
+        // formats 只有 Rgba8Unorm 系（无 Bgra8Unorm）、alpha_modes 只有 [Inherit]
+        // （无 Opaque）——任一硬编码都会让 Surface::configure 抛 Validation Error
+        // → panic → gx_android_new 返回 NULL → V2 初始化失败黑屏。
+        // 选择策略：优先与桌面旧口径一致的项，缺失则退到设备支持的任意项。
+        // 离屏提供者（offscreen=true）无 surface，沿用桌面默认三件套。
+        let (fmt, alpha_mode, present_mode, supported_modes) = surface
+            .as_ref()
+            .map(|s| {
+                let caps = s.get_capabilities(&adapter);
+                let preferred_fmt = [
+                    TextureFormat::Bgra8Unorm,
+                    TextureFormat::Rgba8Unorm,
+                    TextureFormat::Bgra8UnormSrgb,
+                    TextureFormat::Rgba8UnormSrgb,
+                ];
+                let fmt = preferred_fmt
+                    .iter()
+                    .copied()
+                    .find(|f| caps.formats.contains(f))
+                    .or_else(|| {
+                        caps.formats.iter().copied().find(|f| {
+                            matches!(
+                                f,
+                                TextureFormat::Rgba8Unorm
+                                    | TextureFormat::Bgra8Unorm
+                                    | TextureFormat::Rgba8UnormSrgb
+                                    | TextureFormat::Bgra8UnormSrgb
+                            )
+                        })
+                    })
+                    .unwrap_or_else(|| caps.formats[0]);
+                // alpha：优先 Opaque（不透明背景，与旧口径一致），否则设备支持的第一个
+                // （Android Vulkan 常为 Inherit）。
+                let alpha_mode = [
+                    CompositeAlphaMode::Opaque,
+                    CompositeAlphaMode::PreMultiplied,
+                    CompositeAlphaMode::PostMultiplied,
+                    CompositeAlphaMode::Inherit,
+                ]
+                .iter()
+                .copied()
+                .find(|m| caps.alpha_modes.contains(m))
+                .unwrap_or_else(|| caps.alpha_modes[0]);
+                // present：优先 Fifo（通用、无撕裂），否则设备支持的第一个。
+                let present_mode = [
+                    PresentMode::Fifo,
+                    PresentMode::AutoVsync,
+                    PresentMode::AutoNoVsync,
+                    PresentMode::Mailbox,
+                    PresentMode::Immediate,
+                ]
+                .iter()
+                .copied()
+                .find(|m| caps.present_modes.contains(m))
+                .unwrap_or_else(|| caps.present_modes[0]);
+                (fmt, alpha_mode, present_mode, caps.present_modes.clone())
+            })
+            .unwrap_or((
+                TextureFormat::Bgra8Unorm,
+                CompositeAlphaMode::Opaque,
+                PresentMode::Fifo,
+                Vec::new(),
+            ));
+        eprintln!(
+            "[rust-backend] surface cfg: format={fmt:?} alpha={alpha_mode:?} present={present_mode:?}"
+        );
         let config = SurfaceConfiguration {
             usage: TextureUsages::RENDER_ATTACHMENT,
             format: fmt,
             width: w,
             height: h,
-            present_mode: PresentMode::Fifo,
-            alpha_mode: CompositeAlphaMode::Opaque,
+            present_mode,
+            alpha_mode,
             view_formats: vec![],
             desired_maximum_frame_latency: 2,
         };
         let present_modes = if let Some(s) = surface.as_ref() {
             s.configure(&device, &config);
-            s.get_capabilities(&adapter).present_modes
+            supported_modes
         } else {
             Vec::new()
         };
 
+        // 字体库：与测量端、族名查询共用同一套加载逻辑（util::load_extra_fonts），
+        // 保证绘制字体 == 测量字体 == 族名存在性查询所依据的字体集合。
+        // Windows/macOS 由 fontdb 自动扫描系统字体（Consolas/Menlo/PingFang），
+        // Linux 精简环境由 load_extra_fonts 补 CJK/等宽兜底路径。
         let mut font_system = FontSystem::new();
-        // 显式字体路径（fontdb 在 Android 上不扫描系统目录，必须手动加载）。
-        // 桌面/移动端各取所需，加载失败的路径静默跳过（EPERM/ENOENT 均可接受）。
-        #[cfg(target_os = "android")]
-        let font_paths: &[&str] = &[
-            // 等宽字体优先：Editor 代码行 font-family 栈含 monospace，
-            // 缺失时代码会 fallback 到比例字体 Roboto，细笔画发虚。
-            // Android 各版本常见等宽字体路径，命中任意一个即可。
-            "/system/fonts/DroidSansMono.ttf",           // Android 2.x~ 经典等宽
-            "/system/fonts/DejaVuSansMono.ttf",          // 部分厂商 ROM
-            "/system/fonts/NotoSansMono-Regular.ttf",    // Android 12+
-            "/system/fonts/RobotoMono-Regular.ttf",      // 可选
-            "/system/fonts/NotoSansCJK-Regular.ttc",     // Android 5.0+ 主力 CJK
-            "/system/fonts/NotoSansCJK-VF.ttf",          // Android 13+ 可变字体
-            "/system/fonts/NotoSansSC-Regular.ttf",      // Android 12+ 简体中文字体
-            "/system/fonts/NotoSansCJKsc-Regular.otf",
-            "/system/fonts/Roboto-Regular.ttf",
-        ];
-        #[cfg(not(target_os = "android"))]
-        let font_paths: &[&str] = &[
-            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-            "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
-            // 等宽字体：Editor 代码行 font-family 栈含 monospace 时使用，
-            // 三端统一（Web ui-monospace / Skia DejaVu Sans Mono）。
-            "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
-            "/usr/share/fonts/truetype/noto/NotoSansMono-Regular.ttf",
-        ];
-        let mut loaded = 0;
-        for path in font_paths {
-            match font_system.db_mut().load_font_file(path) {
-                Ok(()) => {
-                    loaded += 1;
-                    eprintln!("[rust-backend] font loaded: {}", path);
-                }
-                Err(e) => eprintln!("[rust-backend] font {} : {:?}", path, e),
-            }
-        }
-        eprintln!("[rust-backend] fonts loaded = {}", loaded);
+        crate::util::load_extra_fonts(&mut font_system);
         let swash_cache = SwashCache::new();
         let cache = Cache::new(&device);
         let viewport = Viewport::new(&device, &cache);
@@ -507,6 +569,9 @@ impl Renderer {
             // pending_rotate 由 quad/tex/gradient 构造时读取；每个绘制节点在此重设，
             // 提前 continue 的节点不产生图元，故不会泄漏到下一节点。
             f.pending_rotate = s.rotate;
+            // 逐角圆角：gx_gpu SDF 只接受统一半径，当前以四角最大值作近似
+            // （Web/Skia 端为原生逐角绘制）。corners=None 时与统一 s.radius 完全一致。
+            let draw_radius = s.corners.map(|c| c.into_iter().fold(0.0f32, f32::max)).unwrap_or(s.radius);
             // transform:translate/scale：仿射几何变换，quad/tex/gradient 构造时
             // 烘焙进 rect（scale 绕盒中心、translate 平移），C ABI/无 transform
             // 节点保持 [0,0,1,1] 单位变换。scaleX/scaleY 非等比分量与等比
@@ -549,7 +614,7 @@ impl Renderer {
                         [sx, sy, sw, shh],
                         clip,
                         [sh.color.0 as f32, sh.color.1 as f32, sh.color.2 as f32, a],
-                        s.radius + expand,
+                        draw_radius + expand,
                         0.0,
                     );
                 }
@@ -562,7 +627,7 @@ impl Renderer {
                     [rx, ry, rw, rh],
                     clip,
                     [s.bg.0 as f32, s.bg.1 as f32, s.bg.2 as f32, a],
-                    s.radius,
+                    draw_radius,
                     0.0,
                 );
             }
@@ -570,7 +635,7 @@ impl Renderer {
             // 路径一致；GPU 端按 quad 尺寸求渐变线长度。
             if let Some(g) = &s.bg_gradient {
                 if let Some(grad) = gradient_model(g, rw, rh) {
-                    f.gradient([rx, ry, rw, rh], clip, s.radius, grad);
+                    f.gradient([rx, ry, rw, rh], clip, draw_radius, grad);
                 }
             }
             // CSS 背景图：background-image + size/position/repeat。画在纯色/渐变
@@ -613,7 +678,7 @@ impl Renderer {
                                 tw,
                                 th,
                             ];
-                            f.tex(dst, clip, id, uv, s.radius, a);
+                            f.tex(dst, clip, id, uv, draw_radius, a);
                         }
                     }
                 }
@@ -642,7 +707,7 @@ impl Renderer {
                         std::sync::Arc::new(pix.data().to_vec()),
                         true,
                     );
-                    f.tex(dst, clip, id, uv, s.radius, 1.0);
+                    f.tex(dst, clip, id, uv, draw_radius, 1.0);
                 }
             }
             // video 原语：ffmpeg 解码的当前帧，contain 缩放 + 圆角裁剪；
@@ -670,37 +735,51 @@ impl Renderer {
                     fit_rect(vf.w as f32, vf.h as f32, ObjectFit::Contain, rx, ry, rw, rh);
                 if dst[2] > 0.0 && dst[3] > 0.0 {
                     used_keys.push(content);
-                    f.tex(dst, clip, id, uv, s.radius, 1.0);
+                    f.tex(dst, clip, id, uv, draw_radius, 1.0);
                 }
             }
-            // canvas 原语：命令式指令光栅到本盒纹理（坐标相对裁剪盒左上，
-            // 与旧实现 paint(pm, ops, rx, ry) 的落点语义一致）。
-            if let Some(ops) = &s.canvas {
-                let cw = rw.max(1.0) as u32;
-                let chh = rh.max(1.0) as u32;
-                if let Some(mut tmp) = tiny_skia::Pixmap::new(cw, chh) {
-                    crate::canvas::paint(&mut tmp, ops, 0.0, 0.0);
-                    let logical = canvas_ops_key(ops);
-                    let content = logical ^ self.rebuild_gen.rotate_left(32);
+            // canvas 原语：v2 位图命令流优先（持久位图 + 变换/混合/局部擦除），
+            // 失败回退 v1 Op 列表（全量重放）。两者只走一条，避免重复绘制。
+            // 坐标相对裁剪盒左上，与旧实现 paint(pm, ops, rx, ry) 落点一致。
+            let cw = rw.max(1.0) as u32;
+            let chh = rh.max(1.0) as u32;
+            let mut drawn = false;
+            if let Some(cmds) = &s.canvas_cmds {
+                // v2：增量执行到持久位图，拿像素当纹理上传。
+                if let Some((bw, bh, pixels)) = crate::canvas_bitmap::surface_pixels(
+                    &s.canvas_id, cmds, cw, chh,
+                ) {
+                    let logical = crate::util::canvas_bitmap_logical_key(&s.canvas_id);
+                    let content = crate::util::bitmap_pixels_key(&pixels)
+                        ^ self.rebuild_gen.rotate_left(32);
                     let id = self.ensure_tex(
-                        &mut f,
-                        logical,
-                        content,
-                        cw,
-                        chh,
-                        true,
-                        std::sync::Arc::new(tmp.data().to_vec()),
-                        false,
+                        &mut f, logical, content, bw, bh, true, pixels.clone(), false,
                     );
                     used_keys.push(content);
                     f.tex(
-                        [rx, ry, rw, rh],
-                        clip,
-                        id,
-                        [0.0, 0.0, cw as f32, chh as f32],
-                        s.radius,
-                        1.0,
+                        [rx, ry, rw, rh], clip, id,
+                        [0.0, 0.0, bw as f32, bh as f32], draw_radius, 1.0,
                     );
+                    drawn = true;
+                }
+            }
+            if !drawn {
+                if let Some(ops) = &s.canvas {
+                    // v1 兜底：全量重放到临时 Pixmap（现有行为，不回退）。
+                    if let Some(mut tmp) = tiny_skia::Pixmap::new(cw, chh) {
+                        crate::canvas::paint(&mut tmp, ops, 0.0, 0.0);
+                        let logical = canvas_ops_key(ops);
+                        let content = logical ^ self.rebuild_gen.rotate_left(32);
+                        let id = self.ensure_tex(
+                            &mut f, logical, content, cw, chh, true,
+                            std::sync::Arc::new(tmp.data().to_vec()), false,
+                        );
+                        used_keys.push(content);
+                        f.tex(
+                            [rx, ry, rw, rh], clip, id,
+                            [0.0, 0.0, cw as f32, chh as f32], draw_radius, 1.0,
+                        );
+                    }
                 }
             }
             // 描边：内侧环（CSS border 语义，f309dc4 已统一 GPU/CPU 几何）。
@@ -713,7 +792,7 @@ impl Renderer {
                         [rx, ry, rw, rh],
                         clip,
                         [c.0 as f32, c.1 as f32, c.2 as f32, border_a],
-                        s.radius,
+                        draw_radius,
                         bw,
                     );
                 }
@@ -825,11 +904,12 @@ impl Renderer {
         false
     }
 
-    /// 帧准备（P4.6 present 线程化）：布局/文本整形/GpuFrame 构建等 CPU 与
-    /// 纹理上传工作，**不触碰 surface**——acquire/encode/present 由专用渲染
-    /// 线程执行（lib.rs present_loop），Fifo 背压的阻塞只落在渲染线程。
+    /// 帧准备（P4.6 present 线程化 + P4.7 文本随帧走）：布局/文本整形/GpuFrame
+    /// 构建、TextArea 规格产出等 CPU 工作，**不触碰 surface、不执行 glyphon
+    /// prepare**——acquire/encode/present 与 glyphon prepare/render/trim 都由
+    /// 专用渲染线程执行（lib.rs present_loop），Fifo 背压的阻塞只落在渲染线程。
     /// 返回 None 表示无可提交内容（未建镜像树）。
-    pub fn prepare(&mut self) -> Option<gx_gpu::GpuFrame> {
+    pub fn prepare(&mut self) -> Option<(gx_gpu::GpuFrame, FrameText)> {
         let Some(scene) = self.scene.as_ref() else {
             return None;
         };
@@ -991,7 +1071,7 @@ impl Renderer {
                     t.id,
                     GlyphEntry {
                         sig: text_sig(t),
-                        buffer: b,
+                        buffer: std::sync::Arc::new(b),
                     },
                 );
             }
@@ -1016,18 +1096,51 @@ impl Renderer {
         // 由 gx_gpu 的 GPU 管线执行；CPU 后端可接管同一份数据（打包期选型）。
         let frame = self.build_gpu_frame(&src);
 
-        // 从当前 DisplayList + 按 ID 缓存的 buffers 组装 areas（有无变化都要做，因为 prepare 每帧消费 areas）。
+        // 从当前 DisplayList + 按 ID 缓存的 buffers 组装文本规格（有无变化都要
+        // 做，因为每帧消费）。所有权化（Arc<Buffer>），随帧入队给 present 线程。
         // 坐标从逻辑空间 ×scale 映射到物理像素；TextArea.scale=dpr 让字形按
         // 字号×dpr 栅格化，高分屏清晰（dpr=1 时全部 no-op）。
+        // glyphon prepare（顶点构建 + atlas 上传）**不在这里做**：旧实现它在
+        // pump 线程执行而 render 在 present 线程，共享顶点缓冲 + pump 端
+        // atlas.trim() 驱逐在途帧字形 → 文本时有时无（见 FrameText 文档）。
+        // 现在载荷随帧走，present 线程 render_frame_text 内严格原子配对。
         let phys_w = (self.logical.0 * self.scale).round().max(1.0) as i32;
         let phys_h = (self.logical.1 * self.scale).round().max(1.0) as i32;
-        let areas = Self::build_text_areas(
-            &self.glyph_cache,
-            &self.display.texts,
-            phys_w,
-            phys_h,
-            self.scale,
-        );
+        let text = FrameText {
+            specs: Self::build_text_specs(
+                &self.glyph_cache,
+                &self.display.texts,
+                phys_w,
+                phys_h,
+                self.scale,
+            ),
+        };
+        Some((frame, text))
+    }
+
+    /// present 侧文本渲染：glyphon prepare → render → trim 背靠背原子配对。
+    /// 必须在持有 renderer 锁的线程上、与形状 pass 紧邻调用
+    /// （present_loop / render_now / render_offscreen_rgba 三路共用）。
+    /// prepare 与 render 之间的任何插入帧都会导致文本与形状错帧——这是
+    /// P4.7 之前「文本时有时无」的根因，勿拆开调用。
+    pub(crate) fn render_frame_text(
+        &mut self,
+        pass: &mut wgpu::RenderPass<'_>,
+        text: &FrameText,
+    ) -> Result<(), String> {
+        let areas: Vec<TextArea> = text
+            .specs
+            .iter()
+            .map(|s| TextArea {
+                buffer: &s.buffer,
+                left: s.left,
+                top: s.top,
+                scale: s.scale,
+                bounds: s.bounds,
+                default_color: s.color,
+                custom_glyphs: &[],
+            })
+            .collect();
         self.text_renderer
             .prepare(
                 &self.device,
@@ -1038,9 +1151,11 @@ impl Renderer {
                 areas,
                 &mut self.swash_cache,
             )
-            .unwrap();
+            .map_err(|e| e.to_string())?;
+        let _ = self.text_renderer.render(&self.atlas, &self.viewport, pass);
+        // trim 只在 render 之后做：正在绘制/在途的帧引用的字形不会被驱逐。
         self.atlas.trim();
-        Some(frame)
+        Ok(())
     }
 
     /// glyphon 0.9 的 TextBounds 是**绝对屏幕坐标**：physical_glyph.x/y 已含
@@ -1071,29 +1186,29 @@ impl Renderer {
         }
     }
 
-    /// 从当前 DisplayList + 按 ID 缓存的 buffers 组装 areas（有无变化都要做，因为 prepare 每帧消费 areas）。
-    /// 独立参数形式：TextArea 借用 glyph_cache 的 Buffer，若经 &self 方法借用
-    /// 会与后续 text_renderer.prepare 的 &mut 字段借用冲突（字段级不相交才可行）。
-    fn build_text_areas<'a>(
-        glyphs: &'a std::collections::HashMap<u64, GlyphEntry>,
-        texts: &'a [crate::paint::TextDraw],
+    /// 从当前 DisplayList + 按 ID 缓存的 buffers 组装所有权化文本规格。
+    /// 返回 TextAreaSpec（buffer 为 Arc）而非 glyphon::TextArea：TextArea 内含
+    /// `&Buffer` 借用，无法随帧入队跨线程；present 线程据此重建 TextArea。
+    fn build_text_specs(
+        glyphs: &std::collections::HashMap<u64, GlyphEntry>,
+        texts: &[crate::paint::TextDraw],
         win_w: i32,
         win_h: i32,
         scale: f32,
-    ) -> Vec<TextArea<'a>> {
+    ) -> Vec<TextAreaSpec> {
         texts
             .iter()
             .filter_map(|t| {
                 let b = match glyphs.get(&t.id) {
-                    Some(e) => &e.buffer,
+                    Some(e) => e.buffer.clone(),
                     None => return None, // 理论上不会发生；防御性跳过缺字形的项
                 };
-                // 逻辑坐标 → 物理像素：TextArea 的 left/top/bounds 均在物理空间。
+                // 逻辑坐标 → 物理像素：left/top/bounds 均在物理空间。
                 // glyphon 内部按 scale 放大字形栅格化与相对位移，buffer 保持逻辑字号。
                 let left = t.x * scale;
                 let top = t.y * scale;
                 let bounds = Self::compute_text_bounds(t.clip, win_w, win_h, scale);
-                Some(TextArea {
+                Some(TextAreaSpec {
                     buffer: b,
                     left,
                     top,
@@ -1101,7 +1216,7 @@ impl Renderer {
                     bounds,
                     // opacity（含声明式 blink 采样）作用于文字 alpha，对齐 Skia/Web。
                     // glyphon 颜色为 pre-multiplied，按 alpha 缩放三通道。
-                    default_color: {
+                    color: {
                         let a = t.alpha.clamp(0.0, 1.0);
                         Color::rgba(
                             (t.color.0 as f32 * a) as u8,
@@ -1110,7 +1225,6 @@ impl Renderer {
                             (a * 255.0) as u8,
                         )
                     },
-                    custom_glyphs: &[],
                 })
             })
             .collect()
@@ -1435,7 +1549,7 @@ impl Renderer {
     /// 与桌面渲染线程每帧逻辑同源（prepare → acquire → draw → text → present）。
     /// 返回 false 表示本帧无可绘内容或 surface 出错（已自愈重配置，宿主可跳过）。
     pub fn render_now(&mut self) -> bool {
-        let Some(frame) = self.prepare() else {
+        let Some((frame, text)) = self.prepare() else {
             return false;
         };
         let tex = {
@@ -1477,7 +1591,10 @@ impl Renderer {
                 occlusion_query_set: None,
             });
             self.gpu.draw(&mut pass, &frame);
-            let _ = self.text_renderer.render(&self.atlas, &self.viewport, &mut pass);
+            // 同线程配对路径：prepare → render → trim 背靠背（P4.7 契约）。
+            if let Err(e) = self.render_frame_text(&mut pass, &text) {
+                eprintln!("[rust-backend] render_frame_text: {e}");
+            }
         }
         self.queue.submit(Some(enc.finish()));
         tex.present();
@@ -1494,12 +1611,18 @@ impl Renderer {
     /// 与 render_now 的绘制逻辑逐行同源，唯一差别是目标是自建离屏 texture 而非
     /// surface，且末尾多做一次像素回读。
     ///
-    /// 先调 prepare() 填充 atlas 并产出 GpuFrame，再调本方法。返回 RGBA8888
+    /// 先调 prepare() 得到 (GpuFrame, FrameText)，再调本方法。返回 RGBA8888
     /// （BGRA surface 已转 RGB），尺寸 = frame.w×frame.h。
-    pub fn render_offscreen_rgba(&mut self, frame: &gx_gpu::GpuFrame) -> Result<Vec<u8>, String> {
+    pub fn render_offscreen_rgba(
+        &mut self,
+        frame: &gx_gpu::GpuFrame,
+        text: &FrameText,
+    ) -> Result<Vec<u8>, String> {
         let w = frame.w.max(1);
         let h = frame.h.max(1);
-        let format = wgpu::TextureFormat::Bgra8Unorm;
+        // 离屏 texture 必须与本 Renderer 的 atlas/glyph 管线同格式（atlas 在
+        // new() 时按 config.format 创建），否则文字通道错位。复用 config.format。
+        let format = self.config.format;
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("gx-offscreen-target"),
             size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
@@ -1534,9 +1657,12 @@ impl Renderer {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
-            // 与 render_now 完全同源：先形状，后 glyphon 文本——文本 pass 不可省。
+            // 与 render_now 完全同源：先形状，后 render_frame_text（prepare→render→trim
+            // 背靠背配对，P4.7 契约）——文本 pass 不可省。
             self.gpu.draw(&mut pass, frame);
-            let _ = self.text_renderer.render(&self.atlas, &self.viewport, &mut pass);
+            if let Err(e) = self.render_frame_text(&mut pass, text) {
+                eprintln!("[rust-backend] offscreen render_frame_text: {e}");
+            }
         }
         self.queue.submit(Some(enc.finish()));
 
@@ -1577,9 +1703,17 @@ impl Renderer {
         let mut out = Vec::with_capacity(bytes_per_row as usize * h as usize);
         for y in 0..h as usize {
             let row = &mapped[y * padded as usize..y * padded as usize + bytes_per_row as usize];
-            // 目标是 Bgra8Unorm：BGR→RGB，得到统一 RGBA8888。
+            // BGRA 目标才做 BGR→RGB 交换；RGBA 目标直接拷贝，统一输出 RGBA8888。
+            let bgra = matches!(
+                format,
+                TextureFormat::Bgra8Unorm | TextureFormat::Bgra8UnormSrgb
+            );
             for px in row.chunks_exact(4) {
-                out.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
+                if bgra {
+                    out.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
+                } else {
+                    out.extend_from_slice(&[px[0], px[1], px[2], px[3]]);
+                }
             }
         }
         drop(mapped);
@@ -2156,6 +2290,48 @@ mod parity_tests {
     }
 
     #[test]
+    fn border_corner_radii_parse() {
+        // 四角独立圆角：逐角 prop 解析进 ShapeDraw.corners [TL,TR,BR,BL]；
+        // 未声明的角沿用统一 border-radius 作为默认。
+        let root = div(
+            "card",
+            &[
+                ("width", "100"), ("height", "100"),
+                ("border-radius", "4"),
+                ("border-top-left-radius", "8"),
+                ("border-bottom-right-radius", "12px"),
+            ],
+            vec![],
+        );
+        let dl =
+            DisplayList::from_scene(&root, 200.0, 200.0, &mut crate::layout::LayoutCache::new());
+        let with_corners: Vec<_> = dl.shapes.iter().filter_map(|s| s.corners).collect();
+        assert!(!with_corners.is_empty(), "应有逐角圆角 ShapeDraw");
+        let c = with_corners[0];
+        // 索引 0..3 = TL/TR/BR/BL；TR/BL 未声明，沿用统一 radius=4。
+        assert!((c[0] - 8.0).abs() < 0.01, "TL 应为 8, got {}", c[0]);
+        assert!((c[1] - 4.0).abs() < 0.01, "TR 应沿用统一 4, got {}", c[1]);
+        assert!((c[2] - 12.0).abs() < 0.01, "BR 应为 12px, got {}", c[2]);
+        assert!((c[3] - 4.0).abs() < 0.01, "BL 应沿用统一 4, got {}", c[3]);
+    }
+
+    #[test]
+    fn border_corner_radii_absent() {
+        // 无逐角声明：corners=None，绘制与统一 radius 完全一致（零回归）。
+        let root = div(
+            "plain",
+            &[("width", "50"), ("height", "50"), ("border-radius", "6")],
+            vec![],
+        );
+        let dl =
+            DisplayList::from_scene(&root, 100.0, 100.0, &mut crate::layout::LayoutCache::new());
+        assert!(
+            dl.shapes.iter().all(|s| s.corners.is_none()),
+            "无逐角声明时 corners 应为 None"
+        );
+    }
+
+    #[test]
     fn edge_border_bottom() {
         // RN 列表分隔线：borderBottomWidth:0.5 + borderColor:#ccc → 只有底边。
         // 修复前 GX 忽略单边边框，edges=None（无分隔线）。
@@ -2656,6 +2832,7 @@ fn region_rects(
             || sh.img.is_some()
             || sh.bg_image.is_some()
             || sh.canvas.is_some()
+            || sh.canvas_cmds.is_some()
             || sh.video.is_some()
             || sh.border.is_some();
         if painted && sh.alpha > 0.0 {
@@ -2683,6 +2860,7 @@ mod region_tests {
             bg_present: true,
             bg_gradient: None,
             radius: 0.0,
+            corners: None,
             border: None,
             edges: None,
             shadow: None,
@@ -2690,6 +2868,8 @@ mod region_tests {
             img: None,
             bg_image: None,
             canvas: None,
+            canvas_cmds: None,
+            canvas_id: String::new(),
             alpha: 1.0,
             video: None,
             video_id: String::new(),
@@ -2707,6 +2887,7 @@ mod region_tests {
             bg_present: false,
             bg_gradient: None,
             radius: 0.0,
+            corners: None,
             border: None,
             edges: None,
             shadow: None,
@@ -2714,6 +2895,8 @@ mod region_tests {
             img: None,
             bg_image: None,
             canvas: None,
+            canvas_cmds: None,
+            canvas_id: String::new(),
             alpha: 1.0,
             video: None,
             video_id: String::new(),
@@ -2731,6 +2914,7 @@ mod region_tests {
             bg_present: true,
             bg_gradient: None,
             radius: 0.0,
+            corners: None,
             border: None,
             edges: None,
             shadow: None,
@@ -2738,6 +2922,8 @@ mod region_tests {
             img: None,
             bg_image: None,
             canvas: None,
+            canvas_cmds: None,
+            canvas_id: String::new(),
             alpha: 0.0,
             video: None,
             video_id: String::new(),
@@ -2787,5 +2973,129 @@ mod border_alpha_tests {
         // opacity 越界不得放大描边 alpha。
         assert_eq!(Renderer::border_draw_alpha(200, 1.5), 200.0);
         assert_eq!(Renderer::border_draw_alpha(200, -0.3), 0.0);
+    }
+}
+
+#[cfg(test)]
+mod frame_text_tests {
+    use super::*;
+
+    /// 手编 GRX1 帧：root Div + 一个 Text 子节点（内容参数化）。
+    /// 编码手法与 binprotocol::tests::valid_frame 同源（对齐 Go serialize_bin.go）。
+    fn encode_text_frame(text: &str) -> Vec<u8> {
+        const HEADER: usize = 24;
+        const NODE_SZ: usize = 32;
+        const PROP_SZ: usize = 12;
+        const MAGIC: u32 = 0x3158_5247;
+        fn put32(b: &mut [u8], o: usize, v: u32) {
+            b[o..o + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        fn pool_str(buf: &mut Vec<u8>, s: &str) -> u32 {
+            let off = buf.len() as u32;
+            buf.extend_from_slice(&(s.len() as u16).to_le_bytes());
+            buf.extend_from_slice(s.as_bytes());
+            off
+        }
+        let mut pool = Vec::new();
+        let kind_root = pool_str(&mut pool, "div");
+        let id_root = pool_str(&mut pool, "root");
+        let empty = pool_str(&mut pool, "");
+        let kind_text = pool_str(&mut pool, "#text");
+        let id_t = pool_str(&mut pool, "t1");
+        let text_off = pool_str(&mut pool, text);
+        let k_fs = pool_str(&mut pool, "font-size");
+        let v_fs = pool_str(&mut pool, "24");
+        let k_color = pool_str(&mut pool, "color");
+        let v_color = pool_str(&mut pool, "#ff0000");
+
+        let mut root = vec![0u8; NODE_SZ];
+        root[0] = 1; // Div
+        put32(&mut root, 4, kind_root);
+        put32(&mut root, 8, id_root);
+        put32(&mut root, 12, empty);
+        put32(&mut root, 24, 0xFFFF_FFFF); // parent = none
+        let mut tnode = vec![0u8; NODE_SZ];
+        tnode[0] = 2; // Text
+        put32(&mut tnode, 4, kind_text);
+        put32(&mut tnode, 8, id_t);
+        put32(&mut tnode, 12, text_off);
+        put32(&mut tnode, 24, 0); // parent = node 0
+        let mut prop0 = vec![0u8; PROP_SZ];
+        put32(&mut prop0, 0, k_fs);
+        put32(&mut prop0, 4, v_fs);
+        let mut prop1 = vec![0u8; PROP_SZ];
+        put32(&mut prop1, 0, k_color);
+        put32(&mut prop1, 4, v_color);
+
+        let total = HEADER + 2 * NODE_SZ + 2 * PROP_SZ + pool.len();
+        let mut buf = vec![0u8; total];
+        put32(&mut buf, 0, MAGIC);
+        put32(&mut buf, 4, 160); // width
+        put32(&mut buf, 8, 60); // height
+        put32(&mut buf, 12, 2); // node_count
+        put32(&mut buf, 16, 2); // prop_count
+        put32(&mut buf, 20, pool.len() as u32);
+        let mut o = HEADER;
+        for seg in [&root, &tnode, &prop0, &prop1] {
+            buf[o..o + seg.len()].copy_from_slice(seg);
+            o += seg.len();
+        }
+        buf[o..].copy_from_slice(&pool);
+        buf
+    }
+
+    /// 无 GPU adapter 的环境（部分 CI 容器）优雅跳过：本模块验证的是真实
+    /// GPU 文本管线，CPU 环境下断言无意义。
+    fn make_renderer() -> Option<Renderer> {
+        if crate::gx_offscreen_available() == 0 {
+            eprintln!("[skip] no GPU adapter, frame_text_tests skipped");
+            return None;
+        }
+        let provider = std::sync::Arc::new(OffscreenProvider::new(160, 60, 1.0));
+        Some(pollster::block_on(Renderer::new(provider)))
+    }
+
+    /// P4.7 契约回归：FrameText 载荷必须随帧自洽——两帧各自持有自己的
+    /// shaped Buffer，绝不能共享（旧竞态的根源是单一共享顶点缓冲）。
+    #[test]
+    fn frame_text_payload_tracks_frame_content() {
+        let Some(mut r) = make_renderer() else { return };
+        assert!(r.apply_frame(&encode_text_frame("AAA")));
+        let (_, ta) = r.prepare().expect("prepare A");
+        assert_eq!(ta.specs.len(), 1, "应有 1 条文本规格");
+        assert!(r.apply_frame(&encode_text_frame("BBB")));
+        let (_, tb) = r.prepare().expect("prepare B");
+        assert_eq!(tb.specs.len(), 1);
+        assert!(
+            !std::sync::Arc::ptr_eq(&ta.specs[0].buffer, &tb.specs[0].buffer),
+            "不同帧文本载荷不得共享同一 shaped Buffer"
+        );
+    }
+
+    /// 像素级回归：prepare → render_offscreen_rgba 走「载荷随帧 + prepare/render
+    /// 配对」管线后，文字必须真实画上且逐帧自洽。若有人把文本渲染退回共享
+    /// 缓冲设计（或 atlas 驱逐在途字形），a==c（文字丢失）即测试失败。
+    #[test]
+    fn offscreen_render_uses_per_frame_text_payload() {
+        let Some(mut r) = make_renderer() else { return };
+        assert!(r.apply_frame(&encode_text_frame("AAA")));
+        let (fa, ta) = r.prepare().expect("prepare A");
+        let a = r
+            .render_offscreen_rgba(&fa, &ta)
+            .expect("offscreen A");
+        assert!(r.apply_frame(&encode_text_frame("BBB")));
+        let (fb, tb) = r.prepare().expect("prepare B");
+        let b = r
+            .render_offscreen_rgba(&fb, &tb)
+            .expect("offscreen B");
+        assert!(r.apply_frame(&encode_text_frame("")));
+        let (fc, tc) = r.prepare().expect("prepare C");
+        let c = r
+            .render_offscreen_rgba(&fc, &tc)
+            .expect("offscreen empty");
+        assert_eq!(a.len(), b.len());
+        assert_ne!(a, b, "不同文本帧渲染结果必须不同");
+        assert_ne!(a, c, "带文字帧不得渲染成空白（文字丢失=旧竞态症状）");
+        assert_ne!(b, c, "带文字帧不得渲染成空白（文字丢失=旧竞态症状）");
     }
 }
