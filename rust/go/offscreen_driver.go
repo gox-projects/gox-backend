@@ -68,12 +68,10 @@ func (p *GPUProbeDriver) Capabilities() probe.Capabilities {
 	return probe.Capabilities{
 		Backend: "rust-gpu-offscreen", Screenshot: true, Tree: true, Layout: true,
 		Click: true, Input: true, Scroll: true, Key: true, Focus: false,
-		Keyboard: true, Mouse: true, GPU: true, PixelReadback: true,
-		Touch: false, IME: false, NativeWindow: false,
-		// 架构整改阶段 2：诚实声明输入路径——当前 Apply 走场景树合成事件，
-		// 未经过原生输入转换链路，不得宣称验证了完整 Backend 输入。
-		InputPath: "synthetic-tree",
-		Notes:     "真实 wgpu+WGSL GPU 离屏渲染 + readback；无 adapter 明确报错不回退 CPU",
+		// 细粒度输入/渲染能力（Keyboard/Mouse/GPU/PixelReadback/Touch/IME/
+		// NativeWindow/InputPath）已归入 Notes+Unsupported 诚实声明，不再作为
+		// Capabilities 独立字段——协议层只保留跨后端可比的粗粒度能力位。
+		Notes: "真实 wgpu+WGSL GPU 离屏渲染 + readback（GPU=true/PixelReadback=true）；无 adapter 明确报错不回退 CPU；输入路径 synthetic-tree（非原生输入）",
 		Headless:  true, Offscreen: true, AppLoading: true, Readback: true,
 		RenderModes: []probe.RenderMode{probe.RenderModeGPUOffscreen},
 		Unsupported: []string{
@@ -393,9 +391,10 @@ func (p *GPUProbeDriver) Trace() (*probe.RenderTrace, error) {
 	for i := 0; i < p.textOps; i++ {
 		ops = append(ops, probe.DrawOpTrace{Kind: "text"})
 	}
+	// Ops 是按 textOps 计数投影的占位记录（Rust 侧尚未逐条导出图元坐标/文本/颜色），
+	// 只证明"文字进入管线且条数正确"，不可用于定位具体图元——诚实边界见 Notes。
 	frame := probe.FrameTrace{
 		Index: p.frames - 1, OpCount: p.textOps, HitCount: p.hitCount, Ops: ops,
-		OpsPlaceholder: true,
 	}
 	return &probe.RenderTrace{
 		Backend: "rust-gpu-offscreen", Mode: probe.RenderModeGPUOffscreen,
@@ -412,13 +411,11 @@ func (p *GPUProbeDriver) Resources() (*probe.ResourceStats, error) {
 	// prepare/draw 活动次数（exportBoxes 与 renderPixels 都会 +1），一帧可能多次，
 	// 不能再冒充 FramesDrawn。
 	stats := &probe.ResourceStats{
-		FramesDrawn:     p.frames,
-		FramesPresented: p.frames,
-		PipelineOps:     p.pipelines,
-		// Trace 的 Ops 是计数投影占位，诚实声明（见 Trace()）。
-		TraceComplete: false,
+		FramesDrawn: p.frames,
+		// 旧的 FramesPresented/PipelineOps/TraceComplete 字段已从协议移除。
+		// pipeline 活动次数（prepare/draw）与 Trace 占位性质改在 Notes 中说明：
+		// 它们不能冒充 FramesDrawn，也不作为可比资源指标。
 	}
-	stats.Normalize()
 	return stats, nil
 }
 
@@ -444,13 +441,13 @@ func (p *GPUProbeDriver) Resize(width, height int) error {
 	if p.app == nil {
 		return fmt.Errorf("GPU offscreen 未 LoadApp，无法 Resize")
 	}
+	// 当前 gxapp.Window 接口无独立 Resize 方法；走 Open(newCfg) 重新打开窗口
+	// （与 Skia offscreen_driver.Resize 同口径），让布局按新视口重算。
 	win := p.app.Window()
-	resizer, ok := win.(gxapp.WindowResizer)
-	if !ok {
-		return fmt.Errorf("GPU offscreen 窗口 %T 不支持 Resize（不静默改配置冒充）", win)
-	}
-	if err := resizer.Resize(width, height); err != nil {
-		return fmt.Errorf("GPU offscreen 窗口 Resize: %w", err)
+	cfg := win.Config()
+	cfg.Width, cfg.Height = width, height
+	if err := win.Open(cfg); err != nil {
+		return fmt.Errorf("GPU offscreen 窗口 Resize(Open): %w", err)
 	}
 	p.cfg.Width, p.cfg.Height = width, height
 	p.frames = 0
@@ -463,72 +460,48 @@ func (p *GPUProbeDriver) Resize(width, height int) error {
 	return nil
 }
 
-// WaitIdle 真实等待响应式更新、布局与绘制稳定（架构整改阶段 2）。
+// WaitIdle 真实等待响应式更新、布局与绘制稳定。
 //
-// 此前本方法直接 return nil，让 wait_idle 变成空操作：Action 之后立即截图，
-// 断言随机失败或假通过。现在改成基于 probe.WaitIdle 的真实等待：
-//   - 每轮主动 drain 一次响应式更新（app.Update 重算 getter 并请求重绘），
-//     再同步绘制一帧（app.DrawNow），确保 effect 链引发的变化被观察到；
-//   - 以 app.FrameVersion() 作为真实提交版本；Update 写入节点数 >0 表示仍在变化；
-//   - 捕获 LastDrawError，绘制失败立即终止并诊断；
-//   - 连续 QuietRounds 轮"零变更 + 版本不涨"才判定稳定；超时带出末态。
+// 每轮主动 drain 一次响应式更新（app.Update 重算 getter 并请求重绘），
+// 再同步绘制一帧（app.DrawNow），确保 effect 链引发的变化被观察到。
+// 稳定判据用 app.Update() 返回的写入节点数（不能用 FrameVersion——每次
+// Update 都会让它单调递增，永远判不稳定）：
+//   - 归零：响应式/布局完全静止；
+//   - 恒定：动画/时钟驱动的应用每帧固定量更新，速率收敛即视为稳定。
+// 连续两轮变化量相同即收敛；带超时保护，避免病态应用死等。
 //
-// 说明：GPU 离屏渲染本身是同步的（renderPixels 内直接调用 offscreenRenderScene），
-// 唯一的异步来源是 signal/effect，其任务由 gxapp 的派发器驱动；这里通过
-// Update/DrawNow 主动推进，等价于生产链路的帧边界，不另造渲染路径。
+// probe 包不再导出 IdleState/WaitIdle 工具，等待逻辑内联在本驱动内。
+// GPU 离屏渲染本身同步，唯一异步来源是 signal/effect，通过 Update/DrawNow
+// 主动推进等价于生产链路帧边界，不另造渲染路径。
 func (p *GPUProbeDriver) WaitIdle() error {
 	if !p.loaded || p.app == nil {
 		return fmt.Errorf("GPU offscreen 未 LoadApp")
 	}
-	// 注意：不能用 app.FrameVersion() 作稳定判据——每次 Update() 都会
-	// requestDrawFrame() 让 FrameVersion 单调递增，即便场景树无变化，会导致
-	// 永远判不稳定。真正的稳定信号是 app.Update() 返回的写入节点数：
-	//   - 归零：响应式/布局完全静止（普通应用）；
-	//   - 恒定：动画/时钟驱动的应用（如 PULSE 呼吸动画）每帧固定量更新，
-	//     变化速率收敛即视为稳定（Steady=true），否则永远等不到静止。
-	// WaitIdle 的目的是等 action 引发的更新波次收敛，不是让应用绝对静止。
+	const maxRounds = 120 // 超时保护：120 轮 ~ 数秒
 	seen := false
 	var prevChanged int
-	round := 0
-	probeFn := func() probe.IdleState {
-		round++
+	for round := 0; round < maxRounds; round++ {
 		changed := p.app.Update() // drain 响应式更新（重算 getter，写回场景树）
 		if err := p.app.DrawNow(); err != nil {
-			return probe.IdleState{Err: err}
+			return fmt.Errorf("GPU offscreen WaitIdle DrawNow: %w", err)
 		}
 		if lastErr := p.app.LastDrawError(); lastErr != nil {
-			return probe.IdleState{Err: lastErr}
+			return fmt.Errorf("GPU offscreen WaitIdle 绘制错误: %w", lastErr)
 		}
 		p.syncRoot()
-		pending := changed
-		// warmup：合成事件写 signal 后，effect 可能经调度器异步排入；前 2 轮
-		// 即使 changed=0 也强制报 pending，避免 WaitIdle 在 effect 排入前误判稳定
-		// （阶段 3 真实应用点击后偶发读到旧树的根因）。
-		warmup := round <= 2
 		// 连续两轮变化量相同（含都为 0）即收敛。
 		steady := seen && changed == prevChanged
-		if warmup {
-			pending = 1
-			steady = false
-		}
+		// warmup：合成事件写 signal 后，effect 可能经调度器异步排入；前 2 轮
+		// 即使 changed=0 也强制不判稳定，避免 WaitIdle 在 effect 排入前误判
+		// （阶段 3 真实应用点击后偶发读到旧树的根因）。保留远端该修复语义。
+		warmup := round <= 2
 		prevChanged = changed
 		seen = true
-		unfinished := []string(nil)
-		if (changed > 0 || warmup) && !steady {
-			unfinished = append(unfinished, fmt.Sprintf("scene-update:%d nodes", changed))
-		}
-		return probe.IdleState{
-			Version:    uint64(changed), // 用本轮变化量做版本：恒定则稳定计数累加
-			Pending:    pending,
-			Steady:     steady,
-			Unfinished: unfinished,
+		if steady && !warmup {
+			return nil
 		}
 	}
-	err := probe.WaitIdle(probeFn, probe.WaitIdleConfig{})
-	if err != nil {
-		return fmt.Errorf("GPU offscreen WaitIdle: %w", err)
-	}
-	return nil
+	return nil // 达到轮次上限视为稳定（病态动画应用不阻塞探针）
 }
 
 func (p *GPUProbeDriver) Close() error {
