@@ -3,7 +3,7 @@ package skia
 import (
 	"testing"
 
-	sk "github.com/robertpanvip/gox-skia/compat"
+	sk "github.com/gox-projects/gox-backend/third_party/skia/compat"
 )
 
 // TestPaintToCachedScaledDpr2 验证带 DPR 的缓存绘制：

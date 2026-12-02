@@ -1,4 +1,4 @@
-module github.com/robertpanvip/gox-skia
+module github.com/gox-projects/gox-backend/third_party/skia
 
 go 1.27.2
 

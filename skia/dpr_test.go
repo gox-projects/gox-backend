@@ -3,7 +3,7 @@ package skia
 import (
 	"testing"
 
-	sk "github.com/robertpanvip/gox-skia/compat"
+	sk "github.com/gox-projects/gox-backend/third_party/skia/compat"
 	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
 )
 

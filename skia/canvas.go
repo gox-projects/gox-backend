@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	sk "github.com/robertpanvip/gox-skia/compat"
+	sk "github.com/gox-projects/gox-backend/third_party/skia/compat"
 	"github.com/robertpanvip/gox-core/runtime/canvas"
 	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
 )

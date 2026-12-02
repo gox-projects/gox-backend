@@ -4,7 +4,7 @@ import (
 	"strings"
 	"sync"
 
-	sk "github.com/robertpanvip/gox-skia/compat"
+	sk "github.com/gox-projects/gox-backend/third_party/skia/compat"
 )
 
 // cjkFamilies 是跨平台的中日韩（CJK）无衬线字体族候选，按优先级排列。

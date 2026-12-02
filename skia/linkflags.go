@@ -4,6 +4,6 @@
 // 可整体切到独立仓库。接入点只有 gxapp.Window 接口，核心代码零改动。
 package skia
 
-// 链接 flags 现在由 fork 绑定 github.com/robertpanvip/gox-skia 的 cgo 指令
+// 链接 flags 现在由 fork 绑定 github.com/gox-projects/gox-backend/third_party/skia 的 cgo 指令
 // 提供（单一预编译库 libskia_<os>_<arch>.a + fontconfig/freetype/GL 等），
 // 无需本包再注入 --start-group 链接组。

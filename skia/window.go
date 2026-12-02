@@ -5,7 +5,7 @@ import (
 	"sync"
 	"time"
 
-	sk "github.com/robertpanvip/gox-skia/compat"
+	sk "github.com/gox-projects/gox-backend/third_party/skia/compat"
 	gxapp "github.com/robertpanvip/gox-core/runtime/app"
 	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
 )

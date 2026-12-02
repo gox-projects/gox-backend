@@ -1,4 +1,4 @@
-module github.com/robertpanvip/gox-backend-web
+module github.com/gox-projects/gox-backend/web
 
 go 1.27
 

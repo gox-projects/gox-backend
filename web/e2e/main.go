@@ -14,7 +14,7 @@ import (
 
 	gxapp "github.com/robertpanvip/gox-core/runtime/app"
 	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
-	gxweb "github.com/robertpanvip/gox-backend-web"
+	gxweb "github.com/gox-projects/gox-backend/web"
 )
 
 // captured 是单个事件被 handler 捕获后写入 window 的结构。

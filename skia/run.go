@@ -8,7 +8,7 @@ import (
 // 依赖方向保持单向（本包 → host），host 代码零改动。
 //
 //	// GX 业务代码（外部符号小写，编译器还原大写）：
-//	//   import skia "github.com/robertpanvip/gox-backend-skia"
+//	//   import skia "github.com/gox-projects/gox-backend/skia"
 //	//   skia.run({ title: "Demo", width: 800 }, () => <div>...</div>)
 //
 // 返回的 *Window 可用于绘制后取 DrawLog / Frames 做验证。

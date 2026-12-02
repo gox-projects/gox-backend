@@ -14,7 +14,7 @@ import (
 	gxapp "github.com/robertpanvip/gox-core/runtime/app"
 	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
 	gxrouter "github.com/robertpanvip/gox-core/runtime/router"
-	gxweb "github.com/robertpanvip/gox-backend-web"
+	gxweb "github.com/gox-projects/gox-backend/web"
 )
 
 // pageView 生成一个带 class 背景 + 标题 + 副标题的页面节点。

@@ -5,10 +5,11 @@ package rustbackend
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
 	"github.com/robertpanvip/gox-core/runtime/probe"
+	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
 )
 
 func gpuSceneBlueprint() *probe.AppBlueprint {
@@ -35,12 +36,58 @@ func TestGPUOffscreenCapabilities(t *testing.T) {
 	if len(cap.RenderModes) != 1 || cap.RenderModes[0] != probe.RenderModeGPUOffscreen {
 		t.Fatalf("GPU 应只声明 gpu-offscreen，不冒充 CPU: %+v", cap.RenderModes)
 	}
+	// 架构整改阶段 2：输入路径必须诚实声明为 synthetic-tree，
+	// 且 Unsupported 明确列出 native-input/ime/touch，不得伪装成完整 Backend 输入。
+	if cap.InputPath != "synthetic-tree" {
+		t.Fatalf("InputPath 应为 synthetic-tree（未走原生输入链路），实际 %q", cap.InputPath)
+	}
+	if cap.GPU != true || cap.PixelReadback != true || cap.NativeWindow != false {
+		t.Fatalf("能力声明异常: %+v", cap)
+	}
+	joined := strings.Join(cap.Unsupported, "|")
+	for _, key := range []string{"native-input", "ime", "touch"} {
+		if !strings.Contains(joined, key) {
+			t.Errorf("Unsupported 未声明 %s: %v", key, cap.Unsupported)
+		}
+	}
+}
+
+// 帧数与 pipeline 次数分离、Trace 占位诚实声明——纯结构测试，不依赖 GPU。
+func TestGPUOffscreenStatsSemantics(t *testing.T) {
+	stats := &probe.ResourceStats{FramesDrawn: 2, PipelineOps: 7}
+	stats.Normalize()
+	if stats.FramesPresented != 2 {
+		t.Fatalf("FramesPresented 应投影为 FramesDrawn=2，实际 %d", stats.FramesPresented)
+	}
+	if stats.PipelineOps != 7 {
+		t.Fatalf("PipelineOps 不应被篡改: %d", stats.PipelineOps)
+	}
+}
+
+// 严格 GPU 模式：把全 Skip 的会话判为失败（防止 CI 假绿）。
+func TestStrictModeRejectsAllSkipped(t *testing.T) {
+	t.Setenv("GOX_REQUIRE_GPU_OFFSCREEN", "1")
+	err := probe.VerifyGPU(probe.GPURequirements{
+		AdapterAvailable: false, Readback: false, TotalTests: 3, SkippedTests: 3, Backend: "rust-gpu-offscreen",
+	})
+	if err == nil {
+		t.Fatal("严格模式下全 Skip 会话必须失败")
+	}
+}
+
+// requireGPU 在严格模式下把无 adapter 变成 Fatal（不 Skip），普通模式仍 Skip。
+func requireGPU(t *testing.T) {
+	t.Helper()
+	if !offscreenAvailable() {
+		if probe.StrictModeEnabled() {
+			t.Fatalf("严格 GPU 模式下无 adapter 必须失败（禁止 Skip 当成功）")
+		}
+		t.Skip("本环境无 GPU adapter，GPU 离屏测试跳过（不回退 CPU）")
+	}
 }
 
 func TestGPUOffscreenRendersRealScene(t *testing.T) {
-	if !offscreenAvailable() {
-		t.Skip("本环境无 GPU adapter，GPU 离屏测试跳过（不回退 CPU）")
-	}
+	requireGPU(t)
 	p := NewGPUProbeDriver()
 	defer p.Close()
 	cfg := probe.OffscreenConfig{Mode: probe.RenderModeGPUOffscreen, Width: 128, Height: 128,

@@ -21,7 +21,7 @@ import (
 	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
 	gxrouter "github.com/robertpanvip/gox-core/runtime/router"
 
-	gxskia "github.com/robertpanvip/gox-backend-skia"
+	gxskia "github.com/gox-projects/gox-backend/skia"
 )
 
 const (

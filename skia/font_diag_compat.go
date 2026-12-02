@@ -14,7 +14,7 @@ package skia
 //
 // 桌面渲染行为零影响（这三个函数桌面端已不再调用）。
 import (
-	sk "github.com/robertpanvip/gox-skia/compat"
+	sk "github.com/gox-projects/gox-backend/third_party/skia/compat"
 )
 
 // SurfacePropsForDpr 返回与 dpr 匹配的 SurfaceProps。

@@ -8,7 +8,7 @@ import (
 	"unicode/utf8"
 
 	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
-	sk "github.com/robertpanvip/gox-skia/compat"
+	sk "github.com/gox-projects/gox-backend/third_party/skia/compat"
 )
 
 // DrawOp 是一条被记录下来的绘制指令（观测面，非 host 协议）。

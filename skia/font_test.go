@@ -3,7 +3,7 @@ package skia
 import (
 	"testing"
 
-	sk "github.com/robertpanvip/gox-skia/compat"
+	sk "github.com/gox-projects/gox-backend/third_party/skia/compat"
 )
 
 // TestResolveFontCJK：主字体 sans-serif 缺中文/日文字形，resolveFont 必须

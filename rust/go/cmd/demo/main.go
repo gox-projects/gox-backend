@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"time"
 
-	rb "github.com/robertpanvip/gox-backend-rust"
+	rb "github.com/gox-projects/gox-backend/rust/go"
 	gxapp "github.com/robertpanvip/gox-core/runtime/app"
 	"github.com/robertpanvip/gox-core/runtime/canvas"
 	gxscene "github.com/robertpanvip/gox-core/runtime/scene"

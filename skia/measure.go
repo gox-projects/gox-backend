@@ -1,7 +1,7 @@
 package skia
 
 import (
-	sk "github.com/robertpanvip/gox-skia/compat"
+	sk "github.com/gox-projects/gox-backend/third_party/skia/compat"
 )
 
 // MeasureEditorAdvances 实测编辑器代码字体的字符 advance（供桌面装配层启动时注入）。

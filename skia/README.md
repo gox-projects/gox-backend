@@ -14,7 +14,7 @@
 
 ```
 skia/
-  go.mod         独立 module（github.com/robertpanvip/gox-backend-skia）
+  go.mod         独立 module（github.com/gox-projects/gox-backend/skia）
   linkflags.go   修复上游 go-skia 的静态库链接顺序 bug（Linux）
   window.go      gxapp.Window 实现 + DrawLog 观测面
   paint.go       场景树遍历 → 布局 → Skia 绘制原语
@@ -46,7 +46,7 @@ GX 代码（外部符号小写，编译器还原大写）：
 
 ```gx
 import gxapp "github.com/robertpanvip/gox-sample/runtime/app"
-import skia "github.com/robertpanvip/gox-backend-skia"
+import skia "github.com/gox-projects/gox-backend/skia"
 
 skia.run({ title: "Demo", width: 800, height: 600 }, () =>
   <div bg="#1a1a1a">

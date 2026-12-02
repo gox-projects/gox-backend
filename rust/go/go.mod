@@ -1,4 +1,4 @@
-module github.com/robertpanvip/gox-backend-rust
+module github.com/gox-projects/gox-backend/rust/go
 
 go 1.27
 
