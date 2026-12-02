@@ -94,31 +94,10 @@ func (p *painter) shouldDraw(box layoutBox) bool {
 	return r.w > 0 && r.h > 0 && r.intersects(*p.clip) && (!box.HasClip || dirtyRect{box.ClipX, box.ClipY, box.ClipW, box.ClipH}.intersects(*p.clip))
 }
 
-// HitBox 是一个节点在最近一帧中的屏幕矩形，供事件命中测试使用。
-// 它由 painter 在绘制同帧时记录，坐标与 Skia canvas 一致（左上角原点）。
-// Clip 非零盒表示该节点受祖先 overflow 裁剪（坐标已含滚动偏移）。
-type HitBox struct {
-	Node         *gxscene.Node
-	X, Y         float32
-	W, H         float32
-	ClipX, ClipY float32
-	ClipW, ClipH float32
-	HasClip      bool
-	// cursor 属性值（""/default/pointer/text/wait...）：真实窗口集成层据此
-	// 把系统光标切换为对应形状（消费 Web 端 cursor:xxx 样式）。
-	Cursor string
-}
-
-// Contains 报告屏幕点 (px,py) 是否落在该矩形内（含祖先裁剪检查）。
-func (b HitBox) Contains(px, py float32) bool {
-	if px < b.X || px > b.X+b.W || py < b.Y || py > b.Y+b.H {
-		return false
-	}
-	if b.HasClip && (px < b.ClipX || px > b.ClipX+b.ClipW || py < b.ClipY || py > b.ClipY+b.ClipH) {
-		return false
-	}
-	return true
-}
+// HitBox 是后端中性的命中框契约，定义在 core（gxscene.HitBox）。
+// 这里用 alias 保持 Skia 后端既有调用方零改动；Rust V2 后端（Android）直接
+// 使用 gxscene.HitBox，从而无需依赖 skia 包。
+type HitBox = gxscene.HitBox
 
 func hitFrom(n *gxscene.Node, box layoutBox) HitBox {
 	return HitBox{

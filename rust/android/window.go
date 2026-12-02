@@ -19,6 +19,7 @@ package androidbackend
 // 命中框经 TouchSink 回调交给上层业务（见 TouchSink）。
 
 import (
+	"encoding/json"
 	"fmt"
 	"log"
 	"strconv"
@@ -27,11 +28,9 @@ import (
 	"unsafe"
 
 	rustbackend "github.com/robertpanvip/gox-backend-rust"
-	skia "github.com/robertpanvip/gox-backend-skia"
 	gxapp "github.com/robertpanvip/gox-core/runtime/app"
 	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
 	"github.com/robertpanvip/gox-core/runtime/scheduler"
-	sk "github.com/robertpanvip/gox-skia/compat"
 )
 
 var (
@@ -103,14 +102,13 @@ type Window struct {
 	painted bool
 	opened  bool
 
-	canvas sk.Canvas // 跨帧持久，配合 FrameCache 做命中框（hits）来源
 	physW  int
 	physH  int
 	dpr    float32
 
-	frameCache skia.FrameCache
-	fonts      map[int]sk.Font
-	hits       []skia.HitBox
+	// hits 来自 V2 渲染内核同源布局盒（gx_android_frame_meta），不再依赖 Skia
+	// 整树 CPU 光栅化。跨帧持有一份快照供触摸命中/滚动/编辑器定位/E2E 使用。
+	hits []gxscene.HitBox
 
 	touchGate TouchGate // 手势判定（tap vs drag），逻辑见 touch_gate.go
 
@@ -150,7 +148,6 @@ func (w *Window) Open(cfg gxapp.WindowConfig) error {
 	}
 	w.mu.Lock()
 	w.cfg = cfg
-	w.fonts = make(map[int]sk.Font)
 	w.opened = true
 	w.mu.Unlock()
 	return nil
@@ -208,7 +205,7 @@ func (w *Window) Present(frame *gxapp.Frame) error {
 	w.root = frame.Root
 	if !w.painted || frame.FullSync || len(frame.Changes) > 0 {
 		if frame.FullSync {
-			w.frameCache = skia.FrameCache{}
+			w.hits = nil
 		}
 		w.dirty = true
 		w.wakeIfDirtyLocked(prev)
@@ -263,11 +260,8 @@ func (w *Window) OnSurfaceReady(nativeWindow unsafe.Pointer) error {
 	w.mu.Lock()
 	w.nativeWindow = nativeWindow
 	w.visible = true
-	if w.canvas.IsNil() && w.physW > 0 {
-		w.rebuildCanvasLocked()
-	}
 	w.mu.Unlock()
-	// 首帧渲染所需的 hits 依赖 canvas；尺寸未到时由 OnSize 补建。
+	// 首帧渲染所需的 hits 由 V2 渲染后从 frameMeta 导出；尺寸未到时由 OnSize 补触发。
 	if nativeWindow == nil {
 		return fmt.Errorf("OnSurfaceReady: Kotlin 传入的 ANativeWindow 为空")
 	}
@@ -281,7 +275,7 @@ func (w *Window) OnSurfaceLost() {
 	w.visible = false
 	w.painted = false
 	w.nativeWindow = nil
-	w.frameCache = skia.FrameCache{}
+	w.hits = nil
 	w.mu.Unlock()
 	v2Destroy()
 }
@@ -296,28 +290,11 @@ func (w *Window) OnSize(physW, physH int, dpr float32) {
 	}
 	w.mu.Lock()
 	w.physW, w.physH, w.dpr = physW, physH, dpr
-	if w.opened {
-		w.rebuildCanvasLocked()
-	}
 	w.mu.Unlock()
 	if v2Ready() {
 		// 与 v2New 一致：surface 分辨率用物理像素；dpr 透传给渲染内核做 hiDPI。
 		v2Resize(physW, physH, dpr)
 	}
-}
-
-func (w *Window) rebuildCanvasLocked() {
-	if !w.canvas.IsNil() {
-		w.canvas.Delete()
-	}
-	if w.physW <= 0 || w.physH <= 0 {
-		return
-	}
-	// 整数 dpr → RGB_H 像素几何，配合字体 LCD subpixel 让字形 1:1 落位更锐利；
-	// 非整数 dpr → 未知几何，退回灰度 AA 避免彩边。
-	w.canvas = sk.NewCanvasWithDimensions(int32(w.physW), int32(w.physH), skia.SurfacePropsForDpr(w.dpr))
-	w.frameCache = skia.FrameCache{}
-	w.dirty = true
 }
 
 // OnPaint 由 Kotlin Choreographer 帧回调（onPaintTick）经 JNI 调用：先派发
@@ -357,14 +334,10 @@ func (w *Window) OnPaint() bool {
 	return true
 }
 
-// paintV2Locked 是 Rust 渲染内核路径：layout（skia，供命中框）→ GRX3 序列化
-// → apply/render。帧与 surface 用逻辑尺寸（系统拉伸到物理视口）。
+// paintV2Locked 是 Rust 渲染内核路径：GRX3 序列化 → apply/render → 从 V2 同源
+// display 布局盒导出命中框与实测尺寸。不再用 Skia 整树 CPU 光栅化。
+// 帧与 surface 用逻辑尺寸（系统拉伸到物理视口）。
 func (w *Window) paintV2Locked() {
-	if !w.canvas.IsNil() {
-		_, hits := skia.PaintToCachedScaled(&w.frameCache, w.canvas,
-			float32(w.physW), float32(w.physH), w.dpr, w.root, w.fonts)
-		w.hits = hits
-	}
 	lw, lh := w.logicalSizeLocked()
 	data, err := rustbackend.SerializeFrameBinV3(w.root, uint32(lw), uint32(lh))
 	if err != nil {
@@ -378,8 +351,139 @@ func (w *Window) paintV2Locked() {
 		log.Printf("[androidbackend] V2 render 失败: %v", err)
 		return
 	}
+	// 渲染成功后，命中框与实测尺寸取自同一份 display 快照——与屏幕像素同源。
+	w.refreshHitsAndMeasured()
+
 	w.painted = true
-	w.dirty = skia.HasActiveAnimation(w.root)
+	w.dirty = hasActiveAnimation(w.root)
+}
+
+// frameMetaJSON 是 gx_android_frame_meta 的 Go 侧解码结构。
+// hits 每项：[x,y,w,h,nid,clipX,clipY,clipW,clipH,hasClip,cursor]
+// measured 每项：[nid,w,h]
+type frameMetaJSON struct {
+	Hits     [][]json.RawMessage `json:"hits"`
+	Measured [][]json.RawMessage `json:"measured"`
+}
+
+// refreshHitsAndMeasured 从 V2 渲染导出重建命中框，并回流实测尺寸到 core。
+// 命中框坐标已在 Rust 侧按逻辑坐标产出的 display 盒（与 GRX3 布局同一份），
+// 与旧 Skia 路径口径一致，因此触摸层的坐标换算与 Contains 逻辑保持零改动。
+func (w *Window) refreshHitsAndMeasured() {
+	raw := frameMeta()
+	if raw == "" {
+		return
+	}
+	var m frameMetaJSON
+	if err := json.Unmarshal([]byte(raw), &m); err != nil {
+		log.Printf("[androidbackend] frameMeta 解析失败: %v", err)
+		return
+	}
+
+	// 先回流实测尺寸（虚拟列表/自动高度依赖）。
+	if len(m.Measured) > 0 {
+		ms := make([]gxscene.Measured, 0, len(m.Measured))
+		for _, row := range m.Measured {
+			if len(row) < 3 {
+				continue
+			}
+			var idStr string
+			var wv, hv float64
+			if json.Unmarshal(row[0], &idStr) != nil ||
+				json.Unmarshal(row[1], &wv) != nil ||
+				json.Unmarshal(row[2], &hv) != nil {
+				continue
+			}
+			ms = append(ms, gxscene.Measured{ID: gxscene.ParseNodeID(idStr), W: wv, H: hv})
+		}
+		if len(ms) > 0 {
+			gxscene.PublishMeasured(ms)
+		}
+	}
+
+	if len(m.Hits) == 0 {
+		return
+	}
+	// nid → *Node 映射：遍历场景树一次，命中框直接引用宿主节点指针，
+	// 上层 DispatchBubble 与旧 Skia 路径完全同构。
+	byID := make(map[gxscene.NodeID]*gxscene.Node)
+	var walk func(*gxscene.Node)
+	walk = func(n *gxscene.Node) {
+		if n == nil {
+			return
+		}
+		byID[n.ID] = n
+		for _, c := range n.Children {
+			walk(c)
+		}
+	}
+	walk(w.root)
+
+	// 注意：本函数在 paintV2Locked → OnPaint 的 w.mu 临界区内调用，
+	// 调用方已持锁，此处直接写 w.hits，不再加锁（避免重入死锁）。
+	hits := make([]gxscene.HitBox, 0, len(m.Hits))
+	for _, row := range m.Hits {
+		if len(row) < 11 {
+			continue
+		}
+		var x, y, bw, bh, cx, cy, cw, ch float32
+		if json.Unmarshal(row[0], &x) != nil || json.Unmarshal(row[1], &y) != nil ||
+			json.Unmarshal(row[2], &bw) != nil || json.Unmarshal(row[3], &bh) != nil ||
+			json.Unmarshal(row[5], &cx) != nil || json.Unmarshal(row[6], &cy) != nil ||
+			json.Unmarshal(row[7], &cw) != nil || json.Unmarshal(row[8], &ch) != nil {
+			continue
+		}
+		var nidStr, cursor string
+		var hasClip bool
+		_ = json.Unmarshal(row[4], &nidStr)
+		_ = json.Unmarshal(row[9], &hasClip)
+		_ = json.Unmarshal(row[10], &cursor)
+		hits = append(hits, gxscene.HitBox{
+			Node:    byID[gxscene.ParseNodeID(nidStr)],
+			X: x, Y: y, W: bw, H: bh,
+			ClipX: cx, ClipY: cy, ClipW: cw, ClipH: ch, HasClip: hasClip,
+			Cursor: cursor,
+		})
+	}
+	w.hits = hits
+}
+
+// dprAllowsSubpixel 判断 dpr 是否适合 LCD subpixel 渲染（整数倍为 true）。
+// 仅用于诊断串展示，内联自旧 skia 包的同款纯函数。
+func dprAllowsSubpixel(dpr float32) bool {
+	if dpr <= 0 {
+		return false
+	}
+	const eps = 1e-3
+	diff := dpr - float32(int(dpr))
+	if diff < 0 {
+		diff = -diff
+	}
+	return diff < eps
+}
+
+// hasActiveAnimation 报告树中是否存在活跃动画（blink 等），供帧循环维持重绘。
+// 纯 Go 遍历，语义与 Skia/Rust/Web 端 AnimationFromProps 对齐。
+func hasActiveAnimation(root *gxscene.Node) bool {
+	if root == nil {
+		return false
+	}
+	found := false
+	var visit func(*gxscene.Node)
+	visit = func(n *gxscene.Node) {
+		if n == nil || found {
+			return
+		}
+		if _, ok := gxscene.AnimationFromProps(n.Props); ok {
+			found = true
+			return
+		}
+		for _, c := range n.Children {
+			visit(c)
+		}
+	}
+	visit(root)
+	return found
 }
 
 // HasPendingPaint 报告是否有未消费的绘制请求（装配层用于续帧兜底）。
@@ -449,10 +553,10 @@ func (w *Window) OnTextInput(e TextInputEvent) {
 // ---- 供 TouchSink / 装配层查询 ----
 
 // Hits 返回最近一帧命中框快照（逻辑坐标）。
-func (w *Window) Hits() []skia.HitBox {
+func (w *Window) Hits() []gxscene.HitBox {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return append([]skia.HitBox(nil), w.hits...)
+	return append([]gxscene.HitBox(nil), w.hits...)
 }
 
 // Root 返回当前场景树根节点。
@@ -506,9 +610,9 @@ func (w *Window) FullDiag() string {
 	var b strings.Builder
 	b.WriteString("=== 渲染状态 ===\n")
 	b.WriteString(fmt.Sprintf("路径: %s\n", w.RenderPath()))
-	b.WriteString(fmt.Sprintf("DPR: %.6f (整数倍=%v)\n", dpr, skia.DprAllowsSubpixel(dpr)))
+	b.WriteString(fmt.Sprintf("DPR: %.6f (整数倍=%v)\n", dpr, dprAllowsSubpixel(dpr)))
 	b.WriteString(fmt.Sprintf("物理: %dx%d  逻辑: %dx%d\n", pw, ph, lw, lh))
-	b.WriteString(fmt.Sprintf("字体LCD(subpixel): %v\n", skia.TextSubpixelEnabled()))
+	b.WriteString(fmt.Sprintf("字体LCD(subpixel): %v\n", false))
 	b.WriteString(fmt.Sprintf("C ABI 版本: %s\n", Version()))
 	// 触摸链路计数：down/move/up 是原生事件，tap/drag 是判定后回调 sink 的次数。
 	// 场景：down 有值但 tap=0 → 手势判定吞掉点击；tap>0 但界面不动 → hits/命中问题。
@@ -551,11 +655,11 @@ func (w *Window) EditorRowAt(px, py float32) (line int, relX float64, ok bool) {
 }
 
 // EditorRowAtHits 是 EditorRowAt 的快照版本（调用方已持有 hits）。
-func (w *Window) EditorRowAtHits(hits []skia.HitBox, px, py float32) (int, float64, bool) {
+func (w *Window) EditorRowAtHits(hits []gxscene.HitBox, px, py float32) (int, float64, bool) {
 	return editorRowAt(hits, px, py)
 }
 
-func editorRowAt(hits []skia.HitBox, px, py float32) (int, float64, bool) {
+func editorRowAt(hits []gxscene.HitBox, px, py float32) (int, float64, bool) {
 	for i := range hits {
 		h := hits[i]
 		if h.Node == nil || h.Node.Props == nil || h.H <= 0 {
@@ -588,7 +692,7 @@ func (w *Window) DragScrollAt(px, py, delta float32) bool {
 		return false
 	}
 	var target *gxscene.Node
-	var box skia.HitBox
+	var box gxscene.HitBox
 	for i := range hits {
 		h := hits[i]
 		if h.Node == nil || !h.Contains(px, py) {
@@ -639,7 +743,7 @@ func (w *Window) DragScrollAt(px, py, delta float32) bool {
 	return true
 }
 
-func (w *Window) contentSizeLocked(container *gxscene.Node, box skia.HitBox, hits []skia.HitBox) float32 {
+func (w *Window) contentSizeLocked(container *gxscene.Node, box gxscene.HitBox, hits []gxscene.HitBox) float32 {
 	sub := map[*gxscene.Node]bool{}
 	var walk func(*gxscene.Node)
 	walk = func(n *gxscene.Node) {
@@ -661,13 +765,13 @@ func (w *Window) contentSizeLocked(container *gxscene.Node, box skia.HitBox, hit
 
 // hitBoxOf 返回节点在本帧的命中盒。overflow 容器 div 自身也会登记 hitbox，
 // 其 H 是裁剪后的可视高度（受 max-height 约束），用作滚动窗口高度。
-func hitBoxOf(hits []skia.HitBox, n *gxscene.Node) (skia.HitBox, bool) {
+func hitBoxOf(hits []gxscene.HitBox, n *gxscene.Node) (gxscene.HitBox, bool) {
 	for _, h := range hits {
 		if h.Node == n {
 			return h, true
 		}
 	}
-	return skia.HitBox{}, false
+	return gxscene.HitBox{}, false
 }
 
 func propFloat(v any) float32 {
@@ -691,7 +795,7 @@ func (w *Window) TestElements() string {
 	var b strings.Builder
 	b.WriteString("{")
 	first := true
-	add := func(k string, h skia.HitBox) {
+	add := func(k string, h gxscene.HitBox) {
 		if !first {
 			b.WriteString(",")
 		}

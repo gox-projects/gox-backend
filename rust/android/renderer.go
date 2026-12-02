@@ -23,6 +23,8 @@ extern int         gx_android_set_window(void* host, void* native_window, int wi
 extern void        gx_android_destroy(void* host);
 extern const char* gx_android_version();
 extern const char* gx_android_diag();
+extern char*       gx_android_frame_meta(void* host);
+extern void        gx_android_meta_free(char* ptr);
 */
 import "C"
 
@@ -194,3 +196,19 @@ func v2ResetForNewSurface() {
 
 // V2LastErr 返回最近一次 V2 失败原因（诊断弹窗/角标用）。
 func V2LastErr() string { return v2r.lastErr }
+
+// frameMeta 从 V2 渲染宿主导出最近一帧的命中盒与实测尺寸（只读、零成本视图）。
+// 取代旧 Skia 整树 CPU 光栅化：命中框与真实渲染同源（同一份 display 布局盒）。
+// 返回的 C 串经 GoString 拷贝后立即释放；渲染器未就绪时返回空串。
+func frameMeta() string {
+	if !v2r.inited || v2r.host == nil {
+		return ""
+	}
+	p := C.gx_android_frame_meta(v2r.host)
+	if p == nil {
+		return ""
+	}
+	s := C.GoString(p)
+	C.gx_android_meta_free(p)
+	return s
+}

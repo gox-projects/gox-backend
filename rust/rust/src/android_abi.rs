@@ -15,7 +15,7 @@
 
 use crate::android_surface::AndroidSurface;
 use crate::render::{gpu_probe, Renderer};
-use std::ffi::{c_char, c_int, c_uchar, c_void};
+use std::ffi::{c_char, c_int, c_uchar, c_void, CString};
 use std::sync::{Arc, Mutex};
 
 /// 诊断探针结果缓存：gx_android_diag 每次调用重新探测并覆盖，返回指针在
@@ -257,9 +257,60 @@ pub extern "C" fn gx_android_destroy(host: *mut AndroidHost) {
     }
 }
 
+/// 从当前宿主 renderer 导出最近一帧的命中元数据（全节点布局盒 + 实测尺寸），
+/// 供 Go 侧构造 gxscene.HitBox —— 取代旧 Skia CPU 光栅化命中框。
+///
+/// 纯只读视图：不重新布局、不 present；命中盒来自 render_now 后的 display 快照，
+/// measured 为 "take"（取走即清空，避免重复回流）。返回的 C 串由调用方用
+/// gx_android_meta_free 释放。JSON：
+///   {"hits":[[x,y,w,h,nid,clipX,clipY,clipW,clipH,hasClip,cursor],...],
+///    "measured":[[nid,w,h],...]}
+/// 无渲染器 / 无帧时返回空串（Go 侧据此保留上一帧命中框）。
+#[no_mangle]
+pub extern "C" fn gx_android_frame_meta(host: *mut AndroidHost) -> *mut c_char {
+    if host.is_null() {
+        return CString::default().into_raw();
+    }
+    let h = unsafe { &*host };
+    let mut g = match h.renderer.lock() {
+        Ok(g) => g,
+        Err(_) => return CString::default().into_raw(),
+    };
+    let r = match g.as_mut() {
+        Some(r) => r,
+        None => return CString::default().into_raw(),
+    };
+    // 命中盒 JSON（全节点，含裁剪/cursor），去掉外层 {"boxes":...} 包装。
+    let hits_raw = r.android_hit_boxes_json();
+    let hits = hits_raw
+        .strip_prefix("{\"boxes\":")
+        .and_then(|s| s.strip_suffix('}'))
+        .unwrap_or("[]");
+    // 实测尺寸回流（take 语义）。
+    let measured = r.take_measured();
+    let measured_rows: Vec<serde_json::Value> = measured
+        .iter()
+        .map(|(nid, w, h)| serde_json::json!([nid.to_string(), w, h]))
+        .collect();
+    let out = format!(
+        "{{\"hits\":{},\"measured\":{}}}",
+        hits,
+        serde_json::to_string(&measured_rows).unwrap_or_else(|_| "[]".into())
+    );
+    CString::new(out).unwrap_or_default().into_raw()
+}
+
+/// 释放 gx_android_frame_meta 返回的 C 串。
+#[no_mangle]
+pub unsafe extern "C" fn gx_android_meta_free(ptr: *mut c_char) {
+    if !ptr.is_null() {
+        drop(CString::from_raw(ptr));
+    }
+}
+
 /// C ABI 版本探针（供 Go 侧 InitBackend 预检静态库/符号是否齐全）。
 /// 返回静态 'static 字符串，Go 侧只读取、不释放。
 #[no_mangle]
 pub extern "C" fn gx_android_version() -> *const std::os::raw::c_char {
-    b"gxbackend-android 0.1.0\0".as_ptr() as *const std::os::raw::c_char
+    b"gxbackend-android 0.2.0\0".as_ptr() as *const std::os::raw::c_char
 }

@@ -1259,6 +1259,70 @@ impl Renderer {
         &self.display.node_boxes
     }
 
+    /// Android 命中框导出：全节点布局盒（scan 全树，含编辑器行等静态节点），
+    /// 并按 nid 合并 hitboxes 里的祖先 overflow 裁剪盒与 cursor 属性。
+    ///
+    /// 语义对齐旧 Skia 后端 hitAppend：每个节点一个矩形（pointer-events:none
+    /// 的交互节点跳过），带 CSS 继承裁剪盒。这样 Android 后端可用 V2 同源布局
+    /// 结果构造 gxscene.HitBox，去掉整棵场景树的 CPU 光栅化（skia 依赖）。
+    /// 输出 JSON：{"boxes":[[x,y,w,h,nid,clipX,clipY,clipW,clipH,hasClip,cursor],...]}。
+    pub fn android_hit_boxes_json(&self) -> String {
+        #[derive(serde::Serialize)]
+        struct HitJson {
+            boxes: Vec<serde_json::Value>,
+        }
+        // 按 nid 索引交互节点的裁剪盒（Option<(x,y,w,h)>）与 cursor。
+        // hitboxes 元素：(x,y,w,h,nid,event,is_overlay,clip,cursor)。
+        let mut clip_by_nid: std::collections::HashMap<u64, (f32, f32, f32, f32)> =
+            std::collections::HashMap::new();
+        let mut cursor_by_nid: std::collections::HashMap<u64, String> =
+            std::collections::HashMap::new();
+        let mut pe_none_nids: std::collections::HashSet<u64> = std::collections::HashSet::new();
+        for hb in &self.display.hitboxes {
+            if let Some((cx, cy, cw, ch)) = hb.7 {
+                clip_by_nid.insert(hb.4, (cx, cy, cw, ch));
+            }
+            if !hb.8.is_empty() {
+                cursor_by_nid.entry(hb.4).or_insert_with(|| hb.8.clone());
+            }
+        }
+        // pointer-events:none 的交互节点在 hitboxes 里被跳过；这里从 scene 反查
+        // 其 props 补记 nid，使全节点盒也能跳过自身命中（后代仍保留）。
+        if let Some(scene) = &self.scene {
+            fn walk_pe(scene: &crate::scene::SceneNode, out: &mut std::collections::HashSet<u64>) {
+                if scene
+                    .props
+                    .get("pointer-events")
+                    .map(|s| s.trim().eq_ignore_ascii_case("none"))
+                    .unwrap_or(false)
+                {
+                    out.insert(scene.nid);
+                }
+                for c in &scene.children {
+                    walk_pe(c, out);
+                }
+            }
+            walk_pe(scene, &mut pe_none_nids);
+        }
+
+        let mut boxes = Vec::with_capacity(self.display.node_boxes.len());
+        for &(x, y, w, h, nid) in &self.display.node_boxes {
+            if pe_none_nids.contains(&nid) {
+                continue;
+            }
+            let (cx, cy, cw, ch, has_clip) = match clip_by_nid.get(&nid) {
+                Some(&(cx, cy, cw, ch)) => (cx, cy, cw, ch, true),
+                None => (0.0, 0.0, 0.0, 0.0, false),
+            };
+            let cursor = cursor_by_nid.get(&nid).cloned().unwrap_or_default();
+            boxes.push(serde_json::json!([
+                x, y, w, h, nid.to_string(),
+                cx, cy, cw, ch, has_clip, cursor
+            ]));
+        }
+        serde_json::to_string(&HitJson { boxes }).unwrap_or_default()
+    }
+
     /// GPU 离屏导出：最近一帧文字绘制指令数。供 probe Trace 观测面投影，
     /// 等价 Skia DrawLog 里的 text 指令计数（验证文字确实进入绘制管线）。
     pub fn display_text_count(&self) -> usize {
