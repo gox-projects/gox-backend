@@ -20,6 +20,7 @@ package rustbackend
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
 	"github.com/robertpanvip/gox-core/runtime/probe"
@@ -102,6 +103,13 @@ func (p *ProbeDriver) Apply(a probe.Action) error {
 	if !p.loaded {
 		return fmt.Errorf("Rust probe 未 Load")
 	}
+	// wait：显式等待毫秒，用于动画/异步稳定；不伪装成事件。
+	if a.Kind == "wait" {
+		if a.Ms > 0 {
+			time.Sleep(time.Duration(a.Ms) * time.Millisecond)
+		}
+		return nil
+	}
 	node := findNodeBySelector(p.root, a.NodeID)
 	if node == nil && (a.X != 0 || a.Y != 0) {
 		node = findNodeAtPoint(p.root, a.X, a.Y)
@@ -117,11 +125,15 @@ func (p *ProbeDriver) Apply(a probe.Action) error {
 		se.SetData(gxscene.EventFieldScrollTop, a.Top)
 		se.SetData(gxscene.EventFieldScrollLeft, a.Left)
 	}
-	if a.Kind == "wheel" {
-		se.SetData(gxscene.EventFieldDeltaX, a.DeltaX)
-		se.SetData(gxscene.EventFieldDeltaY, a.DeltaY)
+	if a.Kind == "wheel" || a.Kind == "drag" {
+		dx, dy := a.DeltaX, a.DeltaY
+		if a.Kind == "drag" {
+			dx, dy = a.ToX-a.X, a.ToY-a.Y
+		}
+		se.SetData(gxscene.EventFieldDeltaX, dx)
+		se.SetData(gxscene.EventFieldDeltaY, dy)
 	}
-	if !node.DispatchBubble(native, gxscene.EventContext{Synthetic: se}) {
+	if !probe.DispatchDeepest(node, native, gxscene.EventContext{Synthetic: se}) {
 		return fmt.Errorf("Rust probe 事件 %q 未命中 handler", native)
 	}
 	return nil
@@ -131,29 +143,9 @@ func (p *ProbeDriver) Apply(a probe.Action) error {
 func (p *ProbeDriver) NodeCount() int { return p.nodeCount }
 
 func findNodeBySelector(root *gxscene.Node, selector string) *gxscene.Node {
-	if selector == "" || root == nil {
-		return nil
-	}
-	var found *gxscene.Node
-	var walk func(*gxscene.Node)
-	walk = func(n *gxscene.Node) {
-		if found != nil || n == nil {
-			return
-		}
-		if n.ID.String() == selector {
-			found = n
-			return
-		}
-		if name, ok := n.Props["gx-name"].(string); ok && name == selector {
-			found = n
-			return
-		}
-		for _, c := range n.Children {
-			walk(c)
-		}
-	}
-	walk(root)
-	return found
+	// 阶段 3：统一委托给 core 的选择器实现，支持 gx-name/id/text/class=/
+	// data-action=/data-index= 等属性选择器，保证三端语义一致。
+	return probe.FindSceneNode(root, selector)
 }
 
 // findNodeAtPoint 用 gxscene.MeasuredSize 的 W/H 做简易命中（从左上原点累加）。
@@ -191,6 +183,12 @@ func nativeName(kind string) string {
 		return "onKeyDown"
 	case "keyup":
 		return "onKeyUp"
+	case "longpress":
+		return "onLongPress"
+	case "drag":
+		return "onDrag"
+	case "dblclick":
+		return "onDblClick"
 	default:
 		if len(kind) > 0 && kind[0] >= 'a' && kind[0] <= 'z' {
 			return "on" + strings.ToUpper(kind[:1]) + kind[1:]

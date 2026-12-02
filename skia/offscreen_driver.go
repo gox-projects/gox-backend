@@ -189,8 +189,43 @@ func (p *ProbeDriver) WaitIdle() error {
 	if !p.loaded {
 		return fmt.Errorf("skia probe 未 Load")
 	}
-	p.syncRoot()
-	return p.w.Draw(p.root)
+	// 阶段 3：与 GPU 后端对齐——复用 core 的 probe.WaitIdle（Steady 收敛 + 多轮
+	// drain + 超时诊断）。signal handler 写值后需连续 drain 响应式 effect 重建树，
+	// 固定两轮变化量相同（含都为 0）才收敛，避免"changed==0 提前退出"读到旧树。
+	seen := false
+	var prevChanged int
+	round := 0
+	probeFn := func() probe.IdleState {
+		round++
+		changed := 0
+		if p.app != nil {
+			changed = p.app.Update() // drain 响应式更新，写回场景树
+		}
+		p.syncRoot()
+		if err := p.w.Draw(p.root); err != nil {
+			return probe.IdleState{Err: err}
+		}
+		pending := changed
+		// warmup：合成事件写 signal 后 effect 可能异步排入；前 2 轮强制不稳定。
+		warmup := round <= 2
+		steady := seen && changed == prevChanged
+		if warmup {
+			pending, steady = 1, false
+		}
+		prevChanged = changed
+		seen = true
+		unfinished := []string(nil)
+		if (changed > 0 || warmup) && !steady {
+			unfinished = append(unfinished, fmt.Sprintf("scene-update:%d nodes", changed))
+		}
+		return probe.IdleState{
+			Version: uint64(changed), Pending: pending, Steady: steady, Unfinished: unfinished,
+		}
+	}
+	if err := probe.WaitIdle(probeFn, probe.WaitIdleConfig{}); err != nil {
+		return fmt.Errorf("Skia offscreen WaitIdle: %w", err)
+	}
+	return nil
 }
 
 // closeSession 关闭 gxapp 应用与 window（幂等）。

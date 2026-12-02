@@ -348,6 +348,12 @@ func (p *GPUProbeDriver) Apply(a probe.Action) error {
 	if a.Kind == "wait_idle" {
 		return p.WaitIdle()
 	}
+	if a.Kind == "wait" {
+		if a.Ms > 0 {
+			time.Sleep(time.Duration(a.Ms) * time.Millisecond)
+		}
+		return nil
+	}
 	// 坐标动作前先从 GPU 管线导出最新布局盒，保证命中定位与真实渲染同帧。
 	if a.X != 0 || a.Y != 0 {
 		p.exportBoxes()
@@ -364,7 +370,11 @@ func (p *GPUProbeDriver) Apply(a probe.Action) error {
 	se := gxscene.NewSyntheticEvent(native, node, nil)
 	se.X, se.Y = a.X, a.Y
 	se.SetData(gxscene.EventFieldValue, a.Value)
-	if !node.DispatchBubble(native, gxscene.EventContext{Synthetic: se}) {
+	if a.Kind == "drag" {
+		se.SetData(gxscene.EventFieldDeltaX, a.ToX-a.X)
+		se.SetData(gxscene.EventFieldDeltaY, a.ToY-a.Y)
+	}
+	if !probe.DispatchDeepest(node, native, gxscene.EventContext{Synthetic: se}) {
 		return fmt.Errorf("GPU offscreen 事件 %q 未被消费", native)
 	}
 	return nil
@@ -479,7 +489,9 @@ func (p *GPUProbeDriver) WaitIdle() error {
 	// WaitIdle 的目的是等 action 引发的更新波次收敛，不是让应用绝对静止。
 	seen := false
 	var prevChanged int
+	round := 0
 	probeFn := func() probe.IdleState {
+		round++
 		changed := p.app.Update() // drain 响应式更新（重算 getter，写回场景树）
 		if err := p.app.DrawNow(); err != nil {
 			return probe.IdleState{Err: err}
@@ -489,12 +501,20 @@ func (p *GPUProbeDriver) WaitIdle() error {
 		}
 		p.syncRoot()
 		pending := changed
+		// warmup：合成事件写 signal 后，effect 可能经调度器异步排入；前 2 轮
+		// 即使 changed=0 也强制报 pending，避免 WaitIdle 在 effect 排入前误判稳定
+		// （阶段 3 真实应用点击后偶发读到旧树的根因）。
+		warmup := round <= 2
 		// 连续两轮变化量相同（含都为 0）即收敛。
 		steady := seen && changed == prevChanged
+		if warmup {
+			pending = 1
+			steady = false
+		}
 		prevChanged = changed
 		seen = true
 		unfinished := []string(nil)
-		if changed > 0 && !steady {
+		if (changed > 0 || warmup) && !steady {
 			unfinished = append(unfinished, fmt.Sprintf("scene-update:%d nodes", changed))
 		}
 		return probe.IdleState{

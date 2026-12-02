@@ -181,13 +181,54 @@ func (p *ProbeDriver) Apply(a probe.Action) error {
 		return fmt.Errorf("skia probe 未 Load")
 	}
 	switch a.Kind {
-	case "click":
-		if !p.w.Click(float32(a.X), float32(a.Y)) {
-			return fmt.Errorf("click(%.0f,%.0f) 未命中节点", a.X, a.Y)
+	case "wait":
+		if a.Ms > 0 {
+			time.Sleep(time.Duration(a.Ms) * time.Millisecond)
 		}
-	case "dblclick":
-		if !p.w.DblClick(float32(a.X), float32(a.Y)) {
-			return fmt.Errorf("dblclick(%.0f,%.0f) 未命中节点", a.X, a.Y)
+		return nil
+	case "longpress":
+		// 真实按下→等待→抬起，走窗口坐标链路。
+		p.w.Mouse("onMouseDown", float32(a.X), float32(a.Y), 0)
+		if a.Ms > 0 {
+			time.Sleep(time.Duration(a.Ms) * time.Millisecond)
+		}
+		p.w.Mouse("onMouseUp", float32(a.X), float32(a.Y), 0)
+		return p.redraw()
+	case "drag":
+		tx, ty := a.X+a.DeltaX, a.Y+a.DeltaY
+		if a.ToX != 0 || a.ToY != 0 {
+			tx, ty = a.ToX, a.ToY
+		}
+		p.w.Mouse("onMouseDown", float32(a.X), float32(a.Y), 0)
+		p.w.Mouse("onMouseMove", float32(tx), float32(ty), 0)
+		p.w.Mouse("onMouseUp", float32(tx), float32(ty), 0)
+		return p.redraw()
+	case "click", "dblclick":
+		native := "onClick"
+		if a.Kind == "dblclick" {
+			native = "onDblClick"
+		}
+		if a.NodeID != "" {
+			// 选择器模式：定位节点后下钻到真正持有 handler 的后代（与 Rust/GPUI 同语义）。
+			n := p.findNode(a.NodeID)
+			if n == nil {
+				return fmt.Errorf("%s 选择器 %q 未定位节点", a.Kind, a.NodeID)
+			}
+			se := gxscene.NewSyntheticEvent(native, n, nil)
+			se.X, se.Y = a.X, a.Y
+			if !probe.DispatchDeepest(n, native, gxscene.EventContext{Synthetic: se}) {
+				return fmt.Errorf("%s 选择器 %q 未命中 handler", a.Kind, a.NodeID)
+			}
+			return p.redraw()
+		}
+		var fired bool
+		if a.Kind == "click" {
+			fired = p.w.Click(float32(a.X), float32(a.Y))
+		} else {
+			fired = p.w.DblClick(float32(a.X), float32(a.Y))
+		}
+		if !fired {
+			return fmt.Errorf("%s(%.0f,%.0f) 未命中节点", a.Kind, a.X, a.Y)
 		}
 	case "hover", "mousemove":
 		p.w.Mouse("onMouseMove", float32(a.X), float32(a.Y), 0)
@@ -276,29 +317,10 @@ func (p *ProbeDriver) applyKey(a probe.Action) error {
 	return nil
 }
 
-// findNode 按 gx-name / 节点 ID 从场景树查找。
+// findNode 按选择器从场景树查找：gx-name/id/text/class=/data-action=/data-index=。
+// 阶段 3：统一委托给 core 的选择器实现，与 Rust/GPUI 语义一致。
 func (p *ProbeDriver) findNode(selector string) *gxscene.Node {
-	if selector == "" {
-		return nil
-	}
-	var found *gxscene.Node
-	var walk func(*gxscene.Node)
-	walk = func(n *gxscene.Node) {
-		if found != nil || n == nil {
-			return
-		}
-		if n.ID.String() == selector || n.Props != nil {
-			if name, ok := n.Props["gx-name"].(string); ok && name == selector {
-				found = n
-				return
-			}
-		}
-		for _, c := range n.Children {
-			walk(c)
-		}
-	}
-	walk(p.root)
-	return found
+	return probe.FindSceneNode(p.root, selector)
 }
 
 func parseNodeID(s string) (gxscene.NodeID, error) {

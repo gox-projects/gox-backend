@@ -13,6 +13,8 @@ package gxweb
 import (
 	"fmt"
 	"strconv"
+	"strings"
+	"time"
 
 	gxapp "github.com/robertpanvip/gox-core/runtime/app"
 	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
@@ -131,6 +133,12 @@ func (p *ProbeDriver) Apply(a probe.Action) error {
 	if !p.loaded {
 		return fmt.Errorf("web probe 未 Load")
 	}
+	if a.Kind == "wait" {
+		if a.Ms > 0 {
+			time.Sleep(time.Duration(a.Ms) * time.Millisecond)
+		}
+		return nil
+	}
 	// native 名须与场景树 Node.Handlers 的 key 一致（"onClick"/"onInput"/...）。
 	native := nativeEventName(a.Kind)
 	ev := FiredEvent{Name: native}
@@ -144,6 +152,11 @@ func (p *ProbeDriver) Apply(a probe.Action) error {
 	case "wheel":
 		ev.X, ev.Y = a.X, a.Y
 		ev.DeltaX, ev.DeltaY = a.DeltaX, a.DeltaY
+	case "drag":
+		ev.X, ev.Y = a.X, a.Y
+		ev.DeltaX, ev.DeltaY = a.ToX-a.X, a.ToY-a.Y
+	case "longpress":
+		ev.X, ev.Y = a.X, a.Y
 	case "key", "keydown", "keyup":
 		ev.Key = a.Value
 		ev.Mods = parseMods(a.Mods)
@@ -170,10 +183,31 @@ func (p *ProbeDriver) resolveNode(a probe.Action) gxscene.NodeID {
 		if id, err := strconv.ParseUint(a.NodeID, 10, 64); err == nil {
 			return gxscene.NodeID(id)
 		}
-		// gx-name：遍历镜像找 attrs["gx-name"]
-		for id, m := range p.w.nodes {
-			if m.attrs["gx-name"] == a.NodeID {
-				return id
+		// 阶段 3：支持属性选择器 key=value（class=/data-action=/data-index=
+		// /gx-name=/text= 等），与 Skia/Rust/GPUI 语义对齐。
+		if key, value, ok := probe.ParseSelector(a.NodeID); ok {
+			for id, m := range p.w.nodes {
+				switch strings.ToLower(key) {
+				case "id":
+					if strconv.FormatUint(uint64(id), 10) == value {
+						return id
+					}
+				case "text":
+					if m.text == value {
+						return id
+					}
+				default:
+					if m.attrs[key] == value {
+						return id
+					}
+				}
+			}
+		} else {
+			// gx-name 裸串：遍历镜像找 attrs["gx-name"]
+			for id, m := range p.w.nodes {
+				if m.attrs["gx-name"] == a.NodeID || m.attrs["text"] == a.NodeID {
+					return id
+				}
 			}
 		}
 	}
