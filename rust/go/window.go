@@ -13,6 +13,7 @@ package rustbackend
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -31,8 +32,9 @@ import (
 // 增量由 Host 通过 Frame 契约随帧交付（Present），后端不再反向持有 App 取
 // Changes——这正是 Host 架构评审 P0「增量提交通道」要求的接入方式。
 type Window struct {
-	handle unsafe.Pointer
-	cfg    gxapp.WindowConfig
+	dumpSeq int
+	handle  unsafe.Pointer
+	cfg     gxapp.WindowConfig
 
 	hasBase     bool   // Rust 侧是否已成功建立基线镜像树
 	lastVersion uint64 // 最近一次成功 Present 的 Frame.Version（丢帧检测）
@@ -389,6 +391,11 @@ func (w *Window) Present(frame *gxapp.Frame) error {
 		}
 	}
 
+	if p := os.Getenv("GX_DUMP_FRAME"); p != "" {
+		w.dumpSeq++
+		_ = os.WriteFile(fmt.Sprintf("%s-%04d.bin", p, w.dumpSeq), data, 0o644)
+	}
+
 	// 只有 draw 成功才确认基线；失败回退让下一帧全量重建。
 	if rc := w.draw(data); rc != 0 {
 		w.hasBase = false
@@ -553,14 +560,14 @@ type InputEvent struct {
 	Width      float32 // onResize 视口宽
 	Height     float32 // onResize 视口高
 
-	DeltaX    float32 // onWheel 水平滚动量
-	DeltaY    float32 // onWheel 垂直滚动量
-	DeltaMode int     // onWheel 单位：0=像素 1=行 2=页
-	Code      string  // 键盘物理键码
-	Repeat    bool    // 键盘长按重复
-	Detail    int     // 鼠标连击计数
-	Buttons   int     // 鼠标按键位掩码
-	RelatedTarget string // 焦点/移入移出相关目标 ID
+	DeltaX        float32 // onWheel 水平滚动量
+	DeltaY        float32 // onWheel 垂直滚动量
+	DeltaMode     int     // onWheel 单位：0=像素 1=行 2=页
+	Code          string  // 键盘物理键码
+	Repeat        bool    // 键盘长按重复
+	Detail        int     // 鼠标连击计数
+	Buttons       int     // 鼠标按键位掩码
+	RelatedTarget string  // 焦点/移入移出相关目标 ID
 	PointerID     int     // 指针 ID
 	PointerType   string  // "mouse"/"pen"/"touch"
 	Pressure      float32 // 指针压力 0..1

@@ -1414,7 +1414,16 @@ impl Animator {
         let Some(target) = AnimValue::parse(property, &src.props) else {
             return;
         };
-        let key = (src.id.clone(), property.to_string());
+        // 动画状态 key：字符串 id 优先（GRX1/测试），GRX3 下 id 恒为空串、
+        // 身份在 nid——若不兜底，同帧内所有带 transition 的节点共享 ("","bg")
+        // 类 key，互相重启动画且采样永远停在 t≈0（实测踩坑：Segmented/Tabs
+        // 选中项的动态 bg/color 全部被未选中项的起点值覆盖）。
+        let node_key = if src.id.is_empty() {
+            format!("\u{0}{}", src.nid)
+        } else {
+            src.id.clone()
+        };
+        let key = (node_key, property.to_string());
         let prev = self.targets.get(&key).cloned();
         if prev.as_ref() != Some(&target) {
             // 目标变化：从「当前插值值」起新动画，平滑衔接中途改向。
@@ -1995,6 +2004,29 @@ mod tests {
         assert_eq!(out1.props["opacity"], "0.000");
         // 常驻树不被污染
         assert!(!n.props.contains_key("opacity"));
+    }
+
+    /// GRX3 下节点 id 恒为空串（身份走 nid）：同帧多个带 transition 的节点
+    /// 不得共享动画状态——否则每个节点处理时都会「目标变化 → 重启动画」，
+    /// 采样永远停在 t≈0，选中项颜色被上一个节点的起点值覆盖。
+    #[test]
+    fn animator_keys_by_nid_when_id_empty() {
+        let mut a = Animator::new();
+        // 两个节点 id 均为空串（GRX3 形态），nid 不同；bg 值不同。
+        let mut sel = node(&[("transition", "bg 160ms ease"), ("bg", "#0a84ff")]);
+        sel.id.clear();
+        sel.nid = 11;
+        let mut unsel = node(&[("transition", "bg 160ms ease"), ("bg", "#3a3a3c")]);
+        unsel.id.clear();
+        unsel.nid = 12;
+        let mut root = node(&[]);
+        root.children.push(sel);
+        root.children.push(unsel);
+        a.set_now(0);
+        let out = a.apply(&root);
+        // 首帧 t=0：各自停在自身起点，互不污染。
+        assert_eq!(out.children[0].props["bg"], "#0a84ffff", "选中项应为蓝");
+        assert_eq!(out.children[1].props["bg"], "#3a3a3cff", "未选中项应为灰");
     }
 
     #[test]
