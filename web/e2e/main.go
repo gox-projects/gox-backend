@@ -57,6 +57,8 @@ func main() {
 		"onDrop", "onDragStart", "onPaste", "onCopy", "onAnimationEnd",
 		"onTransitionEnd", "onTimeUpdate", "onCompositionUpdate",
 		"onVisibilityChange", "onPageShow", "onWheel", "onKeyDown", "onPointerDown",
+		// CDP 原生输入链路（阶段 9）：page.mouse.click → 浏览器命中 → DOM click → wasm handler。
+		"onClick", "onInput",
 	}
 	handlers := map[string]any{}
 	for _, n := range nativeNames {
