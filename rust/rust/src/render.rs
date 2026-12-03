@@ -2286,6 +2286,7 @@ mod parity_tests {
             align: 0,
             multiline: false,
             strikethrough: false,
+            underline: false,
             letter_spacing: 0.0,
         };
         assert!(!text_sig(&t).contains("@w"));
@@ -2379,6 +2380,47 @@ mod parity_tests {
         // 删除线作为细矩形 ShapeDraw：高度 ≤ fontSize*0.1 且宽度 > 0。
         let strikes: Vec<_> = dl.shapes.iter().filter(|s| s.h > 0.0 && s.h <= 2.0 && s.w > 0.0).collect();
         assert!(!strikes.is_empty(), "应产出至少一条删除线矩形, shapes={:?}", dl.shapes.iter().map(|s| (s.x, s.y, s.w, s.h)).collect::<Vec<_>>());
+    }
+
+    /// text-decoration:underline（IME 组字 preedit span）：父容器声明 → 文本子节点
+    /// 继承 underline；emit 应额外产出一条细矩形下划线，且位置在基线之下（与删除线区分）。
+    #[test]
+    fn text_decoration_underline() {
+        let root = div(
+            "row",
+            &[("text-decoration", "underline"), ("width", "200"), ("height", "40")],
+            vec![text("t1", "nihao", &[])],
+        );
+        let dl =
+            DisplayList::from_scene(&root, 200.0, 40.0, &mut crate::layout::LayoutCache::new());
+        assert_eq!(dl.texts.len(), 1, "应有 1 条文本");
+        assert!(dl.texts[0].underline, "文本应继承 underline=true");
+        assert!(!dl.texts[0].strikethrough, "underline 不应误置 strikethrough");
+        // 下划线是细矩形；其 y 应大于文本行盒 y + size（基线下方）。
+        let t = &dl.texts[0];
+        let baseline = t.y + t.size;
+        let unders: Vec<_> = dl
+            .shapes
+            .iter()
+            .filter(|s| s.h > 0.0 && s.h <= 2.0 && s.w > 0.0 && s.y >= baseline - 1.0)
+            .collect();
+        assert!(!unders.is_empty(), "应产出至少一条下划线矩形, shapes={:?}", dl.shapes.iter().map(|s| (s.x, s.y, s.w, s.h)).collect::<Vec<_>>());
+    }
+
+    /// underline 与 line-through 可共存（如 "underline line-through"），两种装饰都绘制。
+    #[test]
+    fn text_decoration_underline_and_line_through() {
+        let root = div(
+            "row",
+            &[("text-decoration-line", "underline line-through"), ("width", "200"), ("height", "40")],
+            vec![text("t1", "ab", &[])],
+        );
+        let dl =
+            DisplayList::from_scene(&root, 200.0, 40.0, &mut crate::layout::LayoutCache::new());
+        let t = &dl.texts[0];
+        assert!(t.underline && t.strikethrough, "两种装饰都应解析");
+        let thin: Vec<_> = dl.shapes.iter().filter(|s| s.h > 0.0 && s.h <= 2.0 && s.w > 0.0).collect();
+        assert!(thin.len() >= 2, "应产出至少 2 条装饰矩形(下划线+删除线), got {}", thin.len());
     }
 
     #[test]

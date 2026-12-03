@@ -341,6 +341,9 @@ pub(crate) struct TextDraw {
     pub(crate) multiline: bool,
     /// text-decoration:line-through（CSS 继承 / RN textDecorationLine）：渲染时叠加横线。
     pub(crate) strikethrough: bool,
+    /// text-decoration:underline（CSS 继承 / RN textDecorationLine）：渲染时叠加下划线。
+    /// IME 组字态 preedit span 依赖此标记显示临时串下划线。
+    pub(crate) underline: bool,
     /// letter-spacing 字间距（像素，0=无间距）。cosmic-text Attrs 以 EM 为单位，
     /// 绘制端换算成 px/size；纳入 text_sig 触发重新 shape。
     pub(crate) letter_spacing: f32,
@@ -549,6 +552,42 @@ fn strikethrough_shape(x: f32, baseline_y: f32, width: f32, font_size: f32, colo
         y: strike_y,
         w: width,
         h: strike_h,
+        bg: color,
+        bg_present: true,
+        bg_gradient: None,
+        radius: 0.0,
+        corners: None,
+        border: None,
+        edges: None,
+        shadow: None,
+        clip,
+        img: None,
+        bg_image: None,
+        canvas: None,
+        canvas_cmds: None,
+        canvas_id: String::new(),
+        alpha,
+        video: None,
+        video_id: String::new(),
+        rotate: 0.0,
+        translate_x: 0.0,
+        translate_y: 0.0,
+        scale: 1.0,
+        scale_x: 1.0,
+        scale_y: 1.0,
+    }
+}
+
+/// text-decoration:underline 的下划线矩形（覆盖文字内容宽度，基线下方）。
+/// 与删除线共用 quad 管线，位置在 baseline 之下、留出少量 offset 避免贴字形。
+fn underline_shape(x: f32, baseline_y: f32, width: f32, font_size: f32, color: (u8, u8, u8), alpha: f32, clip: ClipRect) -> ShapeDraw {
+    let under_y = baseline_y + font_size * 0.08;
+    let under_h = (font_size * 0.06).max(1.0);
+    ShapeDraw {
+        x,
+        y: under_y,
+        w: width,
+        h: under_h,
         bg: color,
         bg_present: true,
         bg_gradient: None,
@@ -968,6 +1007,8 @@ impl DisplayList {
             nowrap: bool,
             /// text-decoration:line-through（CSS 继承 / RN textDecorationLine）。
             strikethrough: bool,
+            /// text-decoration:underline（CSS 继承 / RN textDecorationLine）。
+            underline: bool,
             /// letter-spacing 字间距（像素，CSS 继承属性）。绘制端换算成 EM 传给 cosmic-text。
             letter_spacing: f32,
         }
@@ -1030,6 +1071,11 @@ impl DisplayList {
                         .find_map(|k| props.get(*k))
                         .map(|s| crate::style::has_strikethrough_str(s))
                         .unwrap_or(parent.strikethrough),
+                    underline: ["text-decoration", "text-decoration-line"]
+                        .iter()
+                        .find_map(|k| props.get(*k))
+                        .map(|s| crate::style::has_underline_str(s))
+                        .unwrap_or(parent.underline),
                 }
             }
         }
@@ -1840,13 +1886,28 @@ impl DisplayList {
                         align: my_tinh.align,
                         multiline,
                         strikethrough: my_tinh.strikethrough,
+                        underline: my_tinh.underline,
                         letter_spacing: my_tinh.letter_spacing,
                     });
+                    // 行盒顶部 + 字号 ≈ 基线（与 glyphon Metrics 口径近似）。
+                    let baseline_y = y + size;
                     // text-decoration:line-through：叠加一条删除线矩形，复用 quad 绘制。
                     if my_tinh.strikethrough && tw > 0.0 {
                         dl.shapes.push(strikethrough_shape(
                             x + dx,
-                            y + size, // 行盒顶部 + 字号 ≈ 基线（与 glyphon Metrics 口径近似）
+                            baseline_y,
+                            tw,
+                            size,
+                            color,
+                            st.opacity,
+                            my_clip,
+                        ));
+                    }
+                    // text-decoration:underline：叠加下划线矩形（基线下方）。
+                    if my_tinh.underline && tw > 0.0 {
+                        dl.shapes.push(underline_shape(
+                            x + dx,
+                            baseline_y,
                             tw,
                             size,
                             color,
@@ -2039,6 +2100,12 @@ impl DisplayList {
                     .unwrap_or(false);
                 if let Some(ev) = node.events.iter().find(|e| e.starts_with("on")) {
                     if !pe_none {
+                        // 命中优先级标志：用「是否浮层遍」而非节点自身 gx-role。
+                        // 浮层遍（scrim / popover / modal / portal 及其整棵子树）写的 hitbox
+                        // 都算高优先级，才能在 display.hit 里压过主树；浮层内部再按面积最小
+                        // 决胜——菜单项 select-option 面积远小于全屏 scrim，故点菜单项命中
+                        // 选项而非 scrim（旧逻辑只认 overlay 角色，scrim 全屏且优先级最高，
+                        // 导致菜单项永远被 scrim 抢走，点击只关菜单不选值）。
                         dl.hitboxes.push((
                             x,
                             y,
@@ -2046,7 +2113,7 @@ impl DisplayList {
                             h,
                             node.nid,
                             ev.clone(),
-                            is_overlay(node),
+                            !skip_overlays,
                             my_clip,
                             node.props.get("cursor").cloned().unwrap_or_default(),
                         ));
@@ -2536,6 +2603,7 @@ mod text_sig_tests {
             align: 0,
             multiline: false,
             strikethrough: false,
+            underline: false,
             letter_spacing: 0.0,
         }
     }
@@ -2841,6 +2909,71 @@ mod overlay_tests {
         assert_ne!(ov_key(&g1), ov_key(&g2), "GRX1 应回退到字符串 id");
     }
 
+    fn hit_node(nid: u64, role: &str, props: &[(&str, &str)], events: &[&str], children: Vec<crate::scene::SceneNode>) -> crate::scene::SceneNode {
+        use crate::binprotocol::NodeType;
+        let mut p: std::collections::HashMap<String, String> = props.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        p.insert("gx-role".into(), role.into());
+        crate::scene::SceneNode {
+            typ: NodeType::Div, kind: "div".into(), id: String::new(), nid,
+            text: String::new(), props: p,
+            events: events.iter().map(|s| s.to_string()).collect(),
+            children,
+        }
+    }
+
+    /// 回归：下拉菜单展开时，点击菜单项必须命中 select-option 而不是全屏 scrim。
+    /// 旧逻辑用节点自身 gx-role 判 is_overlay：scrim 是全屏 overlay 优先级最高，
+    /// select-option 不在 overlay 角色集合被归为普通内容，点击永远命中 scrim → 只关菜单不选值。
+    /// 修复后浮层遍（含 popover 子树）写的 hitbox 都是高优先级，浮层内按面积决胜，
+    /// 小菜单项胜过大 scrim。
+    #[test]
+    fn hit_prefers_menu_option_over_scrim() {
+        use crate::binprotocol::NodeType;
+        use crate::scene::SceneNode;
+        // 主树：一个普通按钮（低优先级），不参与展开态命中。
+        let main_btn = hit_node(
+            2001, "button",
+            &[("width", "80"), ("height", "30"), ("position", "absolute"), ("left", "10"), ("top", "10")],
+            &["onClick"], vec![],
+        );
+        // scrim：全屏遮罩，带 onClick 关闭浮层。
+        let scrim = hit_node(
+            2002, "scrim",
+            &[("width", "800"), ("height", "600")],
+            &["onClick"], vec![],
+        );
+        // popover 内的菜单项：绝对定位于 (100,100)，尺寸 100x30，带 onClick 选中。
+        let option = hit_node(
+            2003, "select-option",
+            &[("width", "100"), ("height", "30"), ("position", "absolute"), ("left", "100"), ("top", "100")],
+            &["onClick"], vec![],
+        );
+        let popover = hit_node(
+            2004, "popover",
+            &[("width", "120"), ("height", "80"), ("position", "absolute"), ("left", "90"), ("top", "90")],
+            &[], vec![option],
+        );
+        let root = SceneNode {
+            typ: NodeType::Div, kind: "div".into(), id: String::new(), nid: 1,
+            text: String::new(), props: std::collections::HashMap::new(),
+            events: vec![], children: vec![main_btn, scrim, popover],
+        };
+        let dl = DisplayList::from_scene(&root, 800.0, 600.0, &mut crate::layout::LayoutCache::new());
+
+        // 菜单项 hitbox 必须被标记为高优先级（h.6=true），才可能与 scrim 同组决胜。
+        let opt_hb = dl.hitboxes.iter().find(|h| h.4 == 2003).expect("菜单项应进入 hitbox");
+        assert!(opt_hb.6, "popover 子树内的菜单项 hitbox 应为高优先级");
+
+        // 菜单项实际位于 (190,190)-(290,220)（popover 原点 90,90 + 相对 left/top 100,100）。
+        // 点击其中心 (240,205)：应命中 2003，而不是全屏 scrim 2002。
+        let hit = dl.hit(240.0, 205.0).expect("应命中某节点");
+        assert_eq!(hit.4, 2003, "点击菜单项应命中 select-option(2003), 实际命中 nid={}", hit.4);
+
+        // 点击菜单外、scrim 覆盖区 (400,400)：应命中 scrim 关闭浮层。
+        let hit2 = dl.hit(400.0, 400.0).expect("应命中 scrim");
+        assert_eq!(hit2.4, 2002, "点击空白遮罩区应命中 scrim(2002), 实际 nid={}", hit2.4);
+    }
+
 }
 
 #[cfg(test)]
@@ -2941,6 +3074,7 @@ mod selection_tests {
             align: 0,
             multiline: false,
             strikethrough: false,
+            underline: false,
             letter_spacing: 0.0,
         };
         let mut a = base.clone();
@@ -3032,6 +3166,7 @@ mod selection_tests {
             align: 0,
             multiline: false,
             strikethrough: false,
+            underline: false,
             letter_spacing: 0.0,
         };
         let mut mono = base.clone();

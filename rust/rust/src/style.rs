@@ -495,6 +495,14 @@ pub fn has_strikethrough_str(v: &str) -> bool {
         .any(|tok| tok.eq_ignore_ascii_case("line-through"))
 }
 
+/// 报告 text-decoration / text-decoration-line 值是否含下划线（underline）。
+/// 大小写不敏感，支持空格分隔多值（如 "underline line-through"）；
+/// IME 组字态的 preedit span 用 underline 标记临时串——必须与 Skia/Web 端一致绘制。
+pub fn has_underline_str(v: &str) -> bool {
+    v.split_whitespace()
+        .any(|tok| tok.eq_ignore_ascii_case("underline"))
+}
+
 /// 从 props 解析字重：font-weight（CSS 标准）优先，weight（仓库历史约定）兜底。
 /// "bold"/"bolder" → 700；数值 100..900 原样（clamp 到合法区间）。未声明返回 None。
 pub fn font_weight_from_props(props: &std::collections::HashMap<String, String>) -> Option<u32> {
