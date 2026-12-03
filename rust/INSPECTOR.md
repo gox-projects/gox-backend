@@ -51,6 +51,69 @@ goxinspect --live
 
 在检查器页面点任意元素，运行中的应用画面上即刻出现蒙层；关掉检查器页面/进程，蒙层自动消失。
 
+## Console：应用日志零改动进检查器
+
+检查器的「控制台」tab 实时显示运行应用的日志。做到**业务代码零改动**：应用照常 `fmt.Println` / `print`，日志自动进来。
+
+### 原理（两层）
+
+1. **stdout/stderr 捕获**：调试桥启动时接管标准输出，每行一边回显终端、一边镜像进 Console（来源 `stdout`/`stderr`）。所以 `fmt.Print*` 天然进 Console。
+2. **编译期 print 改写**：Go 内置 `print`/`println` 直写 fd 2，捕获不到。用 `gxprintfix` 在构建前把源码里的普通打印调用改成统一入口 `gxos.Print*`，于是内置 print 也走 stdout、能被捕获。
+
+### gxprintfix（编译期改写工具）
+
+```bash
+# 安装 CLI
+go build -o gxprintfix ./go/cmd/gxprintfix
+
+# 预览（dry-run，默认）
+gxprintfix ./your-app
+
+# 写回（-w）；目录递归，可排除文件
+gxprintfix -w ./your-app
+gxprintfix -w -exclude _test.go ./your-app
+```
+
+改写规则（被同名声明遮蔽的调用不误改）：
+
+| 原写法 | 改写为 |
+|---|---|
+| `fmt.Println(x)` | `gxos.Println(x)` |
+| `fmt.Printf(f,..)` | `gxos.Printf(f,..)` |
+| `fmt.Print(x)` | `gxos.Print(x)` |
+| `print(x)` | `gxos.Print(x)` |
+| `println(x)` | `gxos.Println(x)` |
+
+工具自动移除不再使用的 `fmt` import、注入 `gxos` import（已存在则不重复），保持 gofmt 规范。
+
+### gxos（统一打印入口）
+
+`github.com/gox-projects/gox-backend/rust/go/gxos` 提供 `Print/Println/Printf`：
+
+- **默认（普通发布版）**：直接调原来的 `fmt.Print*`，终端所见与原来一致，零额外开销、不依赖 inspectbridge。
+- **inspector 模式**：调试桥已接管 stdout，打印内容自动进 Console；传给它的结构化对象（struct/map/slice）自动序列化为 JSON 并独占一行，**在 Console 里可直接展开成树**（Chrome DevTools 风格，类型配色 + 嵌套）。
+
+```go
+import "github.com/gox-projects/gox-backend/rust/go/gxos"
+
+gxos.Println("订单已提交")                    // 普通文本
+gxos.Print(order)                            // 对象 → JSON，Console 可展开
+gxos.Println(map[string]any{"fps": 60, "ok": true})
+```
+
+### 集成到构建
+
+对 GX 项目，在 `gox dist` 产物上跑（GX 源码 `fmt.println` 会被编译成 `fmt.Println`）：
+
+```bash
+gox dist . -out ./dist -check
+gxprintfix -w ./dist          # 改写产物里的打印，源码保持纯净
+```
+
+对纯 Go 应用，在 `go build` 前跑 `gxprintfix -w ./...`，或放进 `go generate` / Makefile。无需改写时不跑即可，工具是纯增量、可重复执行（幂等）。
+
+> 小提示：不想改写内置 print 时加 `-skip-builtin`；只想改内置 print 时加 `-skip-fmt`。
+
 ## 改动点
 
 | 层 | 文件 | 作用 |

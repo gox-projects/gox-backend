@@ -16,6 +16,7 @@ import (
 	"time"
 
 	rb "github.com/gox-projects/gox-backend/rust/go"
+	"github.com/gox-projects/gox-backend/rust/go/gxos"
 	"github.com/gox-projects/gox-backend/rust/go/inspectbridge"
 	app "github.com/robertpanvip/gox-core/runtime/app"
 	scene "github.com/robertpanvip/gox-core/runtime/scene"
@@ -109,11 +110,13 @@ func main() {
 
 			// 应用照常 fmt.Println —— stdout 已被调试桥接管，自动进 inspector Console。
 			// 业务代码无需改成 inspectbridge.Log()，这就是零改用的日志体验。
-			fmt.Println("inspectdemo 启动完成，调试桥就绪")
+			gxos.Println("inspectdemo 启动完成，调试桥就绪")
 
-			// print 对象：用 inspectbridge.Print，对象独占一行输出 JSON，Console 里可直接展开。
-			fmt.Println("当前订单：")
-			inspectbridge.Print(demoOrder{ID: 1001, Name: "MacBook Pro", Tags: []string{"数码", "热销"}, Active: true})
+			// 打印对象：用统一入口 gxos，对象独占一行输出 JSON，Console 里可直接展开。
+			// 实际项目里业务代码照常写 print(order)，构建前跑 gxprintfix 会自动改成这里；
+			// demo 直接调用 gxos.Print 以便 go run 即可看到效果（见 INSPECTOR.md）。
+			gxos.Println("当前订单：")
+			gxos.Print(demoOrder{ID: 1001, Name: "MacBook Pro", Tags: []string{"数码", "热销"}, Active: true})
 
 			go func() {
 				msgs := []string{
@@ -128,9 +131,9 @@ func main() {
 				for range t.C {
 					if i%3 == 2 {
 						// 周期性打印一个结构化对象，Console 里可展开对比。
-						inspectbridge.Print(map[string]any{"frame": 120 + i, "fps": 60, "dirty": false})
+						gxos.Print(map[string]any{"frame": 120 + i, "fps": 60, "dirty": false})
 					} else {
-						fmt.Println(msgs[i%len(msgs)]) // 普通文本直接打印
+						gxos.Println(msgs[i%len(msgs)]) // 普通文本直接打印
 					}
 					i++
 				}

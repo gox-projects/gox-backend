@@ -37,6 +37,14 @@ test-rust:
 	cargo test --manifest-path rust/rust/Cargo.toml
 	cargo test --manifest-path gpu/Cargo.toml
 
+## gxprintfix: 构建编译期打印改写工具（普通 print → gxos.Print，Console 可展开对象）
+gxprintfix:
+	cd rust && $(TOOLCHAIN) $(GO) build -o $(CURDIR)/gxprintfix ./go/cmd/gxprintfix
+
+## test-inspect-printfix: 验证「零改动 print → 改写 → Console 展开对象」全链路
+test-inspect-printfix:
+	bash rust/tests/e2e_printfix.sh
+
 ## clean: 清理 Rust 构建产物
 clean:
 	rm -rf rust/rust/target gpu/target
