@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	gxapp "github.com/robertpanvip/gox-core/runtime/app"
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	app "github.com/robertpanvip/gox-core/runtime/app"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 	gxvideo "github.com/robertpanvip/gox-core/runtime/video"
 )
 
@@ -95,17 +95,17 @@ func TestVideoDecoderNoFFmpeg(t *testing.T) {
 // TestVideoPosterFallback 无帧时画 poster 占位（不依赖 ffmpeg，走 imgutil 解码）。
 func TestVideoPosterFallback(t *testing.T) {
 	w := NewWindow()
-	if err := w.Open(gxapp.WindowConfig{Width: 300, Height: 200}); err != nil {
+	if err := w.Open(app.WindowConfig{Width: 300, Height: 200}); err != nil {
 		t.Fatal(err)
 	}
 	defer w.Close()
 	poster := testDataURI(t, 40, 30) // 复用 image_test 的 data URI 生成
-	inst := gxscene.Render(gxscene.Template{Ops: []gxscene.Op{
-		{Code: gxscene.OpElem, Arg: "video"},
-		{Code: gxscene.OpAttr, Key: "poster", Arg: poster},
-		{Code: gxscene.OpAttr, Key: "width", Arg: "120"},
-		{Code: gxscene.OpAttr, Key: "height", Arg: "80"},
-		{Code: gxscene.OpClose},
+	inst := scene.Render(scene.Template{Ops: []scene.Op{
+		{Code: scene.OpElem, Arg: "video"},
+		{Code: scene.OpAttr, Key: "poster", Arg: poster},
+		{Code: scene.OpAttr, Key: "width", Arg: "120"},
+		{Code: scene.OpAttr, Key: "height", Arg: "80"},
+		{Code: scene.OpClose},
 	}})
 	if err := w.Draw(inst.Root()); err != nil {
 		t.Fatal(err)

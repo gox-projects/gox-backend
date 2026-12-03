@@ -1,4 +1,4 @@
-package gxweb
+package web
 
 // 三端一致性矩阵测试（Web 端）：读取 testdata/threeway/cases.json 的共享用例，
 // 用 memDriver（native 无头 DOM 镜像）消费每个场景，断言两件事：
@@ -22,8 +22,8 @@ import (
 	"os"
 	"testing"
 
-	gxapp "github.com/robertpanvip/gox-core/runtime/app"
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	app "github.com/robertpanvip/gox-core/runtime/app"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 )
 
 func TestThreeWayMatrixWeb(t *testing.T) {
@@ -53,7 +53,7 @@ func TestThreeWayMatrixWeb(t *testing.T) {
 			root := twBuildNodeWeb(c.Scene, new(twIDGen))
 			d := newMemDriver()
 			w := NewWithDriver(d)
-			if err := w.Open(gxapp.DefaultConfig()); err != nil {
+			if err := w.Open(app.DefaultConfig()); err != nil {
 				t.Fatalf("case %s: 打开窗口: %v", c.Name, err)
 			}
 			if err := w.Draw(root); err != nil {
@@ -156,20 +156,20 @@ type twNodeWeb struct {
 
 // twIDGen 给手工构造的场景树分配唯一 NodeID。真实场景树由 host 分配稳定 ID；
 // web 镜像按 NodeID 登记（重名节点先销毁），全零 ID 会让文本子节点把容器挤掉。
-type twIDGen struct{ n gxscene.NodeID }
+type twIDGen struct{ n scene.NodeID }
 
-func (g *twIDGen) next() gxscene.NodeID {
+func (g *twIDGen) next() scene.NodeID {
 	g.n++
 	return g.n
 }
 
-func twBuildNodeWeb(n twNodeWeb, gen *twIDGen) *gxscene.Node {
-	node := &gxscene.Node{}
+func twBuildNodeWeb(n twNodeWeb, gen *twIDGen) *scene.Node {
+	node := &scene.Node{}
 	if n.Kind == "text" {
-		node.Type = gxscene.NodeText
+		node.Type = scene.NodeText
 		node.Text = n.Text
 	} else {
-		node.Type = gxscene.NodeDiv
+		node.Type = scene.NodeDiv
 		node.Kind = "div"
 	}
 	node.ID = gen.next()

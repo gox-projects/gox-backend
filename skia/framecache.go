@@ -7,7 +7,7 @@ import (
 	"strings"
 
 	sk "github.com/gox-projects/gox-backend/third_party/skia/compat"
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 )
 
 // 本文件实现帧间缓存 + 脏矩形检测，让"没变化就不重算、只重画变化区域"落在后端。
@@ -32,25 +32,25 @@ import (
 
 // nodeStamp 是一个节点在某帧的"内容快照"：只含影响布局与绘制的字段。
 type nodeStamp struct {
-	typ      gxscene.NodeType
+	typ      scene.NodeType
 	kind     string
 	text     string
-	id       gxscene.NodeID
+	id       scene.NodeID
 	propsSig string           // props 的确定性签名（不含纯事件 handler）
-	childIDs []gxscene.NodeID // 子节点 ID 序列：结构变化（增删/重排）也会被捕获
+	childIDs []scene.NodeID // 子节点 ID 序列：结构变化（增删/重排）也会被捕获
 }
 
 // snapshotTree 给整棵树拍照，返回按 *Node 索引的快照表 + 整棵树的结构签名。
 // 结构签名是"遍历顺序上每个节点 stamp 的拼接"，用于 O(1) 判断整帧是否完全没变。
-func snapshotTree(root *gxscene.Node) (map[*gxscene.Node]nodeStamp, string) {
-	stamps := make(map[*gxscene.Node]nodeStamp)
+func snapshotTree(root *scene.Node) (map[*scene.Node]nodeStamp, string) {
+	stamps := make(map[*scene.Node]nodeStamp)
 	var sb strings.Builder
-	var walk func(*gxscene.Node)
-	walk = func(n *gxscene.Node) {
+	var walk func(*scene.Node)
+	walk = func(n *scene.Node) {
 		if n == nil {
 			return
 		}
-		ids := make([]gxscene.NodeID, len(n.Children))
+		ids := make([]scene.NodeID, len(n.Children))
 		for i, c := range n.Children {
 			ids[i] = c.ID
 		}
@@ -108,10 +108,10 @@ func stableValueSig(v any) string {
 			return "<nil>"
 		}
 		// 子树指针：用 ID 标识（若指向 Node），避免把内容展开导致递归/抖动。
-		if n, ok := v.(*gxscene.Node); ok {
+		if n, ok := v.(*scene.Node); ok {
 			return fmt.Sprintf("*Node:%d", n.ID)
 		}
-		if inst, ok := v.(*gxscene.Instance); ok {
+		if inst, ok := v.(*scene.Instance); ok {
 			return fmt.Sprintf("*Instance:%d", inst.Root().ID)
 		}
 		return fmt.Sprintf("%s:%p", rv.Type(), v)
@@ -150,9 +150,9 @@ func stableValueSig(v any) string {
 // FrameCache 是跨帧持有的缓存。挂在 skia.Window 上；PaintTo 的带缓存版本由调用方持有。
 type FrameCache struct {
 	valid     bool
-	root      *gxscene.Node
+	root      *scene.Node
 	w, h      float32
-	stamps    map[*gxscene.Node]nodeStamp
+	stamps    map[*scene.Node]nodeStamp
 	structSig string      // 整棵树的快照拼接，用于 O(1) 无变化判断
 	layout    layoutCache // 上一帧布局结果
 	log       DrawLog     // 上一帧绘制指令（整帧复用时返回）
@@ -163,11 +163,11 @@ type FrameCache struct {
 	// lastMeasured 是最近一次真实布局导出的尺寸回流（node ID → W/H）。
 	// 由 renderCached 在布局后填入，Window.Draw 在释放 canvas 锁后投递给 Host，
 	// 避免 PublishMeasured 回调写 signal → 重入 Draw 造成锁互等。
-	lastMeasured []gxscene.Measured
+	lastMeasured []scene.Measured
 }
 
 // shouldReuse 判断本帧能否整体复用上一帧：根/尺寸不变且内容快照一致。
-func (c *FrameCache) shouldReuse(root *gxscene.Node, w, h float32, structSig string) bool {
+func (c *FrameCache) shouldReuse(root *scene.Node, w, h float32, structSig string) bool {
 	return c.valid && c.root == root && c.w == w && c.h == h && c.structSig == structSig
 }
 
@@ -178,7 +178,7 @@ func (c *FrameCache) shouldReuse(root *gxscene.Node, w, h float32, structSig str
 //
 // 这是 skia 接入 FramePresenter 的核心收益：无变化的帧从 O(N) snapshotTree
 // 降到 O(1)。老 Draw 路径不传 changeHint，仍走全量快照，行为完全不变。
-func (c *FrameCache) canReuseFast(root *gxscene.Node, w, h float32) bool {
+func (c *FrameCache) canReuseFast(root *scene.Node, w, h float32) bool {
 	return c.valid && c.root == root && c.w == w && c.h == h
 }
 
@@ -216,7 +216,7 @@ func (r dirtyRect) intersects(o dirtyRect) bool {
 //
 // 由于节点是原地更新、指针稳定，未变化节点的 layoutBox 在新旧 cache 里完全相同，
 // 直接跳过——这正是脏矩形能只重画一小条的关键。
-func diffLayout(prev, next layoutCache, prevRoot, nextRoot *gxscene.Node) []dirtyRect {
+func diffLayout(prev, next layoutCache, prevRoot, nextRoot *scene.Node) []dirtyRect {
 	if !prev.valid() {
 		// 无上一帧布局：整屏脏。用 next 全部节点的包围盒。
 		return []dirtyRect{boundsOf(next)}
@@ -224,8 +224,8 @@ func diffLayout(prev, next layoutCache, prevRoot, nextRoot *gxscene.Node) []dirt
 	var rects []dirtyRect
 	// 新树里所有节点：只要矩形/裁剪与上一帧不同就纳入。
 	if nextRoot != nil {
-		var walk func(*gxscene.Node)
-		walk = func(n *gxscene.Node) {
+		var walk func(*scene.Node)
+		walk = func(n *scene.Node) {
 			if n == nil || isOverlay(n) {
 				return // 浮层由 paintOverlays 单独处理，后面统一兜底
 			}
@@ -269,7 +269,7 @@ func boxChanged(a, b layoutBox) bool {
 }
 
 // boxDirtyRect 取节点新旧矩形的并集，并按阴影/描边外扩。
-func boxDirtyRect(n *gxscene.Node, old, cur layoutBox) dirtyRect {
+func boxDirtyRect(n *scene.Node, old, cur layoutBox) dirtyRect {
 	or := boxToRect(old)
 	cr := boxToRect(cur)
 	var d dirtyRect
@@ -338,7 +338,7 @@ func boundsOf(c layoutCache) dirtyRect {
 // overlayChanged 用浮层节点数量与 ID 判断浮层集合是否变化（变化时整屏兜底）。
 func overlayChanged(prev, next layoutCache) bool {
 	var pn, nn int
-	var pid, nid gxscene.NodeID
+	var pid, nid scene.NodeID
 	for n := range prev {
 		if isOverlay(n) {
 			pn++
@@ -386,7 +386,7 @@ func mergeRects(in []dirtyRect) []dirtyRect {
 // renderCached 是帧缓存的核心编排：判断整帧复用、算脏区、按脏区局部重绘、更新缓存。
 // canvas 的清屏/裁剪由本函数管理；log/hits 始终是全树结果（绘制原语被 clip 限制，
 // 但 log 记录与命中记录不受影响），因此对调用方与测试完全透明。
-func renderCached(c *FrameCache, canvas sk.Canvas, root *gxscene.Node, w, h float32, fonts map[int]sk.Font) (log DrawLog, hits []HitBox) {
+func renderCached(c *FrameCache, canvas sk.Canvas, root *scene.Node, w, h float32, fonts map[int]sk.Font) (log DrawLog, hits []HitBox) {
 	return renderCachedInner(c, canvas, root, w, h, fonts, false)
 }
 
@@ -398,13 +398,13 @@ func renderCached(c *FrameCache, canvas sk.Canvas, root *gxscene.Node, w, h floa
 //
 // 因未拍快照，缓存的 stamps/structSig 不更新并置为恒不匹配，避免后续误命中
 // 整帧复用；桌面的无变化帧由 Present 的帧级短路拦截，不依赖这里的复用判定。
-func renderCachedKnownChange(c *FrameCache, canvas sk.Canvas, root *gxscene.Node, w, h float32, fonts map[int]sk.Font) (log DrawLog, hits []HitBox) {
+func renderCachedKnownChange(c *FrameCache, canvas sk.Canvas, root *scene.Node, w, h float32, fonts map[int]sk.Font) (log DrawLog, hits []HitBox) {
 	return renderCachedInner(c, canvas, root, w, h, fonts, true)
 }
 
 // renderCachedInner 是帧缓存编排的实际实现。knownChange=true 时跳过快照与复用判定。
-func renderCachedInner(c *FrameCache, canvas sk.Canvas, root *gxscene.Node, w, h float32, fonts map[int]sk.Font, knownChange bool) (log DrawLog, hits []HitBox) {
-	var stamps map[*gxscene.Node]nodeStamp
+func renderCachedInner(c *FrameCache, canvas sk.Canvas, root *scene.Node, w, h float32, fonts map[int]sk.Font, knownChange bool) (log DrawLog, hits []HitBox) {
+	var stamps map[*scene.Node]nodeStamp
 	var sig string
 	if !knownChange {
 		stamps, sig = snapshotTree(root)

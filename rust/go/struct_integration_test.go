@@ -4,23 +4,23 @@ import (
 	"encoding/binary"
 	"testing"
 
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 	"github.com/robertpanvip/gox-core/runtime/signal"
 )
 
-func forTpl() gxscene.Template {
-	return gxscene.Template{Ops: []gxscene.Op{
-		{Code: gxscene.OpElem, Arg: "ul"},
-		{Code: gxscene.OpFor, Slot: 0},
-		{Code: gxscene.OpClose},
+func forTpl() scene.Template {
+	return scene.Template{Ops: []scene.Op{
+		{Code: scene.OpElem, Arg: "ul"},
+		{Code: scene.OpFor, Slot: 0},
+		{Code: scene.OpClose},
 	}, N: 1}
 }
 
-func itemTpl() gxscene.Template {
-	return gxscene.Template{Ops: []gxscene.Op{
-		{Code: gxscene.OpElem, Arg: "li"},
-		{Code: gxscene.OpDynChild, Slot: 0},
-		{Code: gxscene.OpClose},
+func itemTpl() scene.Template {
+	return scene.Template{Ops: []scene.Op{
+		{Code: scene.OpElem, Arg: "li"},
+		{Code: scene.OpDynChild, Slot: 0},
+		{Code: scene.OpClose},
 	}, N: 1}
 }
 
@@ -28,7 +28,7 @@ func itemTpl() gxscene.Template {
 // 能被 GRX2 编码（不回退全量），且 blob 内含合法 GRX1 子树。
 func TestForStructuralChangesSerialize(t *testing.T) {
 	items := signal.New([]int{1, 2, 3})
-	f := gxscene.NewFor(
+	f := scene.NewFor(
 		func() []any {
 			src := items()
 			out := make([]any, len(src))
@@ -36,12 +36,12 @@ func TestForStructuralChangesSerialize(t *testing.T) {
 			return out
 		},
 		func(v any) any { return v.(int) },
-		func(v any) *gxscene.Instance {
+		func(v any) *scene.Instance {
 			n := v.(int)
-			return gxscene.Render(itemTpl(), func() any { return n })
+			return scene.Render(itemTpl(), func() any { return n })
 		},
 	)
-	root := gxscene.Render(forTpl(), func() any { return f })
+	root := scene.Render(forTpl(), func() any { return f })
 	root.BindReactive(signal.Effect)
 	root.EnableChanges()
 	root.TakeChanges() // 清接线期
@@ -51,8 +51,8 @@ func TestForStructuralChangesSerialize(t *testing.T) {
 	changes := root.TakeChanges()
 	hasStruct := false
 	for _, c := range changes {
-		if c.Kind == gxscene.ChangeInsertBefore || c.Kind == gxscene.ChangeReplaceChildren ||
-			c.Kind == gxscene.ChangeRemoveChild || c.Kind == gxscene.ChangeMoveChild {
+		if c.Kind == scene.ChangeInsertBefore || c.Kind == scene.ChangeReplaceChildren ||
+			c.Kind == scene.ChangeRemoveChild || c.Kind == scene.ChangeMoveChild {
 			hasStruct = true
 		}
 	}

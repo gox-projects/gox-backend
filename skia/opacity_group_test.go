@@ -3,7 +3,7 @@ package skia
 import (
 	"testing"
 
-	gxapp "github.com/robertpanvip/gox-core/runtime/app"
+	app "github.com/robertpanvip/gox-core/runtime/app"
 )
 
 // 组透明度（CSS opacity 语义）：祖先节点的 opacity 必须作用于整棵子树，
@@ -20,7 +20,7 @@ func sampleAt(px []byte, w, x, y int) (r, g, b, a uint8) {
 // 子节点应被父透明度稀释——中心像素不再是纯红。
 func TestGroupOpacityBackground(t *testing.T) {
 	w := NewWindow()
-	if err := w.Open(gxapp.WindowConfig{Width: 80, Height: 80}); err != nil {
+	if err := w.Open(app.WindowConfig{Width: 80, Height: 80}); err != nil {
 		t.Fatalf("Open: %v", err)
 	}
 	defer w.Close()
@@ -46,7 +46,7 @@ func TestGroupOpacityBackground(t *testing.T) {
 // TestGroupOpacityChain：多层祖先 opacity 相乘（0.5 × 0.5 = 0.25）。
 func TestGroupOpacityChain(t *testing.T) {
 	w := NewWindow()
-	if err := w.Open(gxapp.WindowConfig{Width: 80, Height: 80}); err != nil {
+	if err := w.Open(app.WindowConfig{Width: 80, Height: 80}); err != nil {
 		t.Fatalf("Open: %v", err)
 	}
 	defer w.Close()
@@ -68,7 +68,7 @@ func TestGroupOpacityChain(t *testing.T) {
 // TestOwnOpacityStillApplies：节点自身 opacity 仍须生效（caret blink 等依赖此语义）。
 func TestOwnOpacityStillApplies(t *testing.T) {
 	w := NewWindow()
-	if err := w.Open(gxapp.WindowConfig{Width: 80, Height: 80}); err != nil {
+	if err := w.Open(app.WindowConfig{Width: 80, Height: 80}); err != nil {
 		t.Fatalf("Open: %v", err)
 	}
 	defer w.Close()
@@ -88,7 +88,7 @@ func TestOwnOpacityStillApplies(t *testing.T) {
 // TestGroupOpacityText：父 opacity 应作用于子树文字（此前 paintText 完全没读 opacity）。
 func TestGroupOpacityText(t *testing.T) {
 	w := NewWindow()
-	if err := w.Open(gxapp.WindowConfig{Width: 120, Height: 60}); err != nil {
+	if err := w.Open(app.WindowConfig{Width: 120, Height: 60}); err != nil {
 		t.Fatalf("Open: %v", err)
 	}
 	defer w.Close()

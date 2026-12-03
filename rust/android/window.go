@@ -2,7 +2,7 @@
 
 package androidbackend
 
-// Window 是 Android 平台的 gxapp.Window / FramePresenter 实现，承接与桌面
+// Window 是 Android 平台的 app.Window / FramePresenter 实现，承接与桌面
 // rustbackend.Window 对等的职责：持有场景树、产出帧、管理 surface 与渲染内核。
 //
 // 平台差异只在事件源：桌面窗口由 Host 主循环 Poll 驱动；Android 的生命周期 /
@@ -10,7 +10,7 @@ package androidbackend
 // JNI 转发。因此本类型把这些事件以公开方法暴露（OnSurfaceReady / OnSurfaceLost /
 // OnSize / OnPaint / OnTouch / OnTextInput），由装配层转发。装配后与桌面同构：
 //
-//	handle := gxapp.Use(androidbackend.NewBackend())
+//	handle := app.Use(androidbackend.NewBackend())
 //	app, _ := handle.Render(func() any { return ui.Playground() }, cfg)
 //	win := handle.WindowOf(app).(*androidbackend.Window)
 //	app.SetFrameClock(win.FrameClock())
@@ -28,15 +28,15 @@ import (
 	"unsafe"
 
 	rustbackend "github.com/gox-projects/gox-backend/rust/go"
-	gxapp "github.com/robertpanvip/gox-core/runtime/app"
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	app "github.com/robertpanvip/gox-core/runtime/app"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 	"github.com/robertpanvip/gox-core/runtime/scheduler"
 )
 
 var (
-	_ gxapp.Window         = (*Window)(nil)
-	_ gxapp.FramePresenter = (*Window)(nil)
-	_ gxapp.HostedWindow   = (*Window)(nil)
+	_ app.Window         = (*Window)(nil)
+	_ app.FramePresenter = (*Window)(nil)
+	_ app.HostedWindow   = (*Window)(nil)
 	_ scheduler.FrameClock = (*PaintClock)(nil)
 )
 
@@ -96,8 +96,8 @@ type wakeFunc func()
 
 type Window struct {
 	mu      sync.Mutex
-	cfg     gxapp.WindowConfig
-	root    *gxscene.Node
+	cfg     app.WindowConfig
+	root    *scene.Node
 	dirty   bool
 	painted bool
 	opened  bool
@@ -108,7 +108,7 @@ type Window struct {
 
 	// hits 来自 V2 渲染内核同源布局盒（gx_android_frame_meta），不再依赖 Skia
 	// 整树 CPU 光栅化。跨帧持有一份快照供触摸命中/滚动/编辑器定位/E2E 使用。
-	hits []gxscene.HitBox
+	hits []scene.HitBox
 
 	touchGate TouchGate // 手势判定（tap vs drag），逻辑见 touch_gate.go
 
@@ -137,9 +137,9 @@ func NewWindow() *Window {
 	return &Window{clock: NewPaintClock(nil)}
 }
 
-// ---- gxapp.Window 契约 ----
+// ---- app.Window 契约 ----
 
-func (w *Window) Open(cfg gxapp.WindowConfig) error {
+func (w *Window) Open(cfg app.WindowConfig) error {
 	if cfg.Width <= 0 {
 		cfg.Width = 1080
 	}
@@ -153,13 +153,13 @@ func (w *Window) Open(cfg gxapp.WindowConfig) error {
 	return nil
 }
 
-func (w *Window) Config() gxapp.WindowConfig {
+func (w *Window) Config() app.WindowConfig {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.cfg
 }
 
-func (w *Window) Draw(root *gxscene.Node) error {
+func (w *Window) Draw(root *scene.Node) error {
 	w.mu.Lock()
 	prev := w.dirty
 	w.root = root
@@ -172,13 +172,13 @@ func (w *Window) Draw(root *gxscene.Node) error {
 // Run 是 no-op：Android 事件循环由 app.Main 驱动，不阻塞在 Window 内。
 func (w *Window) Run() error { return nil }
 
-// Poll 实现 gxapp.HostedWindow（P4 目标态硬约束）：Android 的事件源是
+// Poll 实现 app.HostedWindow（P4 目标态硬约束）：Android 的事件源是
 // x/mobile 的 app.Main（生命周期/size/paint/touch 经 On* 方法转发），装配层
 // 不跑 Host.Run，而在每个 paint 周期手动 DrainTurn（见 main.go）。因此这里
 // 与 Web 后端同语义——无可轮询事件，no-op；存在仅为满足开窗契约。
 func (w *Window) Poll() error { return nil }
 
-// ShouldClose 实现 gxapp.HostedWindow：Android 关闭走 app.Main 生命周期，
+// ShouldClose 实现 app.HostedWindow：Android 关闭走 app.Main 生命周期，
 // 不由 Host 主循环查询；窗口 Close 后返回 true，恒不主动触发关闭。
 func (w *Window) ShouldClose() bool {
 	w.mu.Lock()
@@ -195,8 +195,8 @@ func (w *Window) Close() error {
 	return nil
 }
 
-// Present 实现 gxapp.FramePresenter：与桌面同语义的帧级短路。
-func (w *Window) Present(frame *gxapp.Frame) error {
+// Present 实现 app.FramePresenter：与桌面同语义的帧级短路。
+func (w *Window) Present(frame *app.Frame) error {
 	if frame == nil {
 		return w.Draw(nil)
 	}
@@ -382,7 +382,7 @@ func (w *Window) refreshHitsAndMeasured() {
 
 	// 先回流实测尺寸（虚拟列表/自动高度依赖）。
 	if len(m.Measured) > 0 {
-		ms := make([]gxscene.Measured, 0, len(m.Measured))
+		ms := make([]scene.Measured, 0, len(m.Measured))
 		for _, row := range m.Measured {
 			if len(row) < 3 {
 				continue
@@ -394,10 +394,10 @@ func (w *Window) refreshHitsAndMeasured() {
 				json.Unmarshal(row[2], &hv) != nil {
 				continue
 			}
-			ms = append(ms, gxscene.Measured{ID: gxscene.ParseNodeID(idStr), W: wv, H: hv})
+			ms = append(ms, scene.Measured{ID: scene.ParseNodeID(idStr), W: wv, H: hv})
 		}
 		if len(ms) > 0 {
-			gxscene.PublishMeasured(ms)
+			scene.PublishMeasured(ms)
 		}
 	}
 
@@ -406,9 +406,9 @@ func (w *Window) refreshHitsAndMeasured() {
 	}
 	// nid → *Node 映射：遍历场景树一次，命中框直接引用宿主节点指针，
 	// 上层 DispatchBubble 与旧 Skia 路径完全同构。
-	byID := make(map[gxscene.NodeID]*gxscene.Node)
-	var walk func(*gxscene.Node)
-	walk = func(n *gxscene.Node) {
+	byID := make(map[scene.NodeID]*scene.Node)
+	var walk func(*scene.Node)
+	walk = func(n *scene.Node) {
 		if n == nil {
 			return
 		}
@@ -421,7 +421,7 @@ func (w *Window) refreshHitsAndMeasured() {
 
 	// 注意：本函数在 paintV2Locked → OnPaint 的 w.mu 临界区内调用，
 	// 调用方已持锁，此处直接写 w.hits，不再加锁（避免重入死锁）。
-	hits := make([]gxscene.HitBox, 0, len(m.Hits))
+	hits := make([]scene.HitBox, 0, len(m.Hits))
 	for _, row := range m.Hits {
 		if len(row) < 11 {
 			continue
@@ -438,8 +438,8 @@ func (w *Window) refreshHitsAndMeasured() {
 		_ = json.Unmarshal(row[4], &nidStr)
 		_ = json.Unmarshal(row[9], &hasClip)
 		_ = json.Unmarshal(row[10], &cursor)
-		hits = append(hits, gxscene.HitBox{
-			Node:    byID[gxscene.ParseNodeID(nidStr)],
+		hits = append(hits, scene.HitBox{
+			Node:    byID[scene.ParseNodeID(nidStr)],
 			X: x, Y: y, W: bw, H: bh,
 			ClipX: cx, ClipY: cy, ClipW: cw, ClipH: ch, HasClip: hasClip,
 			Cursor: cursor,
@@ -464,17 +464,17 @@ func dprAllowsSubpixel(dpr float32) bool {
 
 // hasActiveAnimation 报告树中是否存在活跃动画（blink 等），供帧循环维持重绘。
 // 纯 Go 遍历，语义与 Skia/Rust/Web 端 AnimationFromProps 对齐。
-func hasActiveAnimation(root *gxscene.Node) bool {
+func hasActiveAnimation(root *scene.Node) bool {
 	if root == nil {
 		return false
 	}
 	found := false
-	var visit func(*gxscene.Node)
-	visit = func(n *gxscene.Node) {
+	var visit func(*scene.Node)
+	visit = func(n *scene.Node) {
 		if n == nil || found {
 			return
 		}
-		if _, ok := gxscene.AnimationFromProps(n.Props); ok {
+		if _, ok := scene.AnimationFromProps(n.Props); ok {
 			found = true
 			return
 		}
@@ -553,14 +553,14 @@ func (w *Window) OnTextInput(e TextInputEvent) {
 // ---- 供 TouchSink / 装配层查询 ----
 
 // Hits 返回最近一帧命中框快照（逻辑坐标）。
-func (w *Window) Hits() []gxscene.HitBox {
+func (w *Window) Hits() []scene.HitBox {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return append([]gxscene.HitBox(nil), w.hits...)
+	return append([]scene.HitBox(nil), w.hits...)
 }
 
 // Root 返回当前场景树根节点。
-func (w *Window) Root() *gxscene.Node {
+func (w *Window) Root() *scene.Node {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.root
@@ -655,11 +655,11 @@ func (w *Window) EditorRowAt(px, py float32) (line int, relX float64, ok bool) {
 }
 
 // EditorRowAtHits 是 EditorRowAt 的快照版本（调用方已持有 hits）。
-func (w *Window) EditorRowAtHits(hits []gxscene.HitBox, px, py float32) (int, float64, bool) {
+func (w *Window) EditorRowAtHits(hits []scene.HitBox, px, py float32) (int, float64, bool) {
 	return editorRowAt(hits, px, py)
 }
 
-func editorRowAt(hits []gxscene.HitBox, px, py float32) (int, float64, bool) {
+func editorRowAt(hits []scene.HitBox, px, py float32) (int, float64, bool) {
 	for i := range hits {
 		h := hits[i]
 		if h.Node == nil || h.Node.Props == nil || h.H <= 0 {
@@ -691,8 +691,8 @@ func (w *Window) DragScrollAt(px, py, delta float32) bool {
 	if root == nil {
 		return false
 	}
-	var target *gxscene.Node
-	var box gxscene.HitBox
+	var target *scene.Node
+	var box scene.HitBox
 	for i := range hits {
 		h := hits[i]
 		if h.Node == nil || !h.Contains(px, py) {
@@ -743,10 +743,10 @@ func (w *Window) DragScrollAt(px, py, delta float32) bool {
 	return true
 }
 
-func (w *Window) contentSizeLocked(container *gxscene.Node, box gxscene.HitBox, hits []gxscene.HitBox) float32 {
-	sub := map[*gxscene.Node]bool{}
-	var walk func(*gxscene.Node)
-	walk = func(n *gxscene.Node) {
+func (w *Window) contentSizeLocked(container *scene.Node, box scene.HitBox, hits []scene.HitBox) float32 {
+	sub := map[*scene.Node]bool{}
+	var walk func(*scene.Node)
+	walk = func(n *scene.Node) {
 		sub[n] = true
 		for _, c := range n.Children {
 			walk(c)
@@ -765,13 +765,13 @@ func (w *Window) contentSizeLocked(container *gxscene.Node, box gxscene.HitBox, 
 
 // hitBoxOf 返回节点在本帧的命中盒。overflow 容器 div 自身也会登记 hitbox，
 // 其 H 是裁剪后的可视高度（受 max-height 约束），用作滚动窗口高度。
-func hitBoxOf(hits []gxscene.HitBox, n *gxscene.Node) (gxscene.HitBox, bool) {
+func hitBoxOf(hits []scene.HitBox, n *scene.Node) (scene.HitBox, bool) {
 	for _, h := range hits {
 		if h.Node == n {
 			return h, true
 		}
 	}
-	return gxscene.HitBox{}, false
+	return scene.HitBox{}, false
 }
 
 func propFloat(v any) float32 {
@@ -795,7 +795,7 @@ func (w *Window) TestElements() string {
 	var b strings.Builder
 	b.WriteString("{")
 	first := true
-	add := func(k string, h gxscene.HitBox) {
+	add := func(k string, h scene.HitBox) {
 		if !first {
 			b.WriteString(",")
 		}

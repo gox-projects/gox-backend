@@ -3,34 +3,34 @@ package skia
 import (
 	"testing"
 
-	gxapp "github.com/robertpanvip/gox-core/runtime/app"
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	app "github.com/robertpanvip/gox-core/runtime/app"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 )
 
-// TestEndToEndHostUnmodified：最关键的解耦验证——用 host 自己的 gxscene.Render
-// 构建真实场景树，经 gxapp.OpenWith 注入 skia backend，app.Render 自动触发后端 Draw。
+// TestEndToEndHostUnmodified：最关键的解耦验证——用 host 自己的 scene.Render
+// 构建真实场景树，经 app.OpenWith 注入 skia backend，app.Render 自动触发后端 Draw。
 // 全程不修改任何 host 代码，证明"协议是唯一耦合面"。
 func TestEndToEndHostUnmodified(t *testing.T) {
 	// 用 host 的 opcode 构造一棵真实场景树：<div bg="white"><h1 color="red">Hi</h1></div>
-	tpl := gxscene.Template{Ops: []gxscene.Op{
-		{Code: gxscene.OpElem, Arg: "div"},
-		{Code: gxscene.OpAttr, Key: "bg", Arg: "white"},
-		{Code: gxscene.OpElem, Arg: "h1"},
-		{Code: gxscene.OpAttr, Key: "color", Arg: "red"},
-		{Code: gxscene.OpChildText, Arg: "Hi Skia"},
-		{Code: gxscene.OpClose},
-		{Code: gxscene.OpClose},
+	tpl := scene.Template{Ops: []scene.Op{
+		{Code: scene.OpElem, Arg: "div"},
+		{Code: scene.OpAttr, Key: "bg", Arg: "white"},
+		{Code: scene.OpElem, Arg: "h1"},
+		{Code: scene.OpAttr, Key: "color", Arg: "red"},
+		{Code: scene.OpChildText, Arg: "Hi Skia"},
+		{Code: scene.OpClose},
+		{Code: scene.OpClose},
 	}}
 
 	w := NewWindow()
-	app, err := gxapp.OpenWith(gxapp.WindowConfig{Title: "e2e", Width: 300, Height: 120}, w)
+	app, err := app.OpenWith(app.WindowConfig{Title: "e2e", Width: 300, Height: 120}, w)
 	if err != nil {
 		t.Fatalf("OpenWith: %v", err)
 	}
 	defer app.Close()
 
 	// build 返回 host 编译出的实例；app.Render 内部会自动 a.Draw() → w.Draw(root)。
-	if err := app.Render(func() any { return gxscene.Render(tpl) }); err != nil {
+	if err := app.Render(func() any { return scene.Render(tpl) }); err != nil {
 		t.Fatalf("Render: %v", err)
 	}
 
@@ -48,19 +48,19 @@ func TestEndToEndHostUnmodified(t *testing.T) {
 	}
 }
 
-// TestManualDrawHostTree：直接把 host 实例的根交给后端绘制（不经 gxapp），
-// 验证后端只依赖 gxscene.Node 协议数据这一最小耦合面。
+// TestManualDrawHostTree：直接把 host 实例的根交给后端绘制（不经 app），
+// 验证后端只依赖 scene.Node 协议数据这一最小耦合面。
 func TestManualDrawHostTree(t *testing.T) {
-	tpl := gxscene.Template{Ops: []gxscene.Op{
-		{Code: gxscene.OpElem, Arg: "span"},
-		{Code: gxscene.OpChildText, Arg: "manual"},
-		{Code: gxscene.OpClose},
+	tpl := scene.Template{Ops: []scene.Op{
+		{Code: scene.OpElem, Arg: "span"},
+		{Code: scene.OpChildText, Arg: "manual"},
+		{Code: scene.OpClose},
 	}}
-	inst := gxscene.Render(tpl)
+	inst := scene.Render(tpl)
 	defer inst.Dispose()
 
 	w := NewWindow()
-	if err := w.Open(gxapp.WindowConfig{Width: 100, Height: 40}); err != nil {
+	if err := w.Open(app.WindowConfig{Width: 100, Height: 40}); err != nil {
 		t.Fatal(err)
 	}
 	defer w.Close()

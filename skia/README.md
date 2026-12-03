@@ -1,13 +1,13 @@
 # gox-skia-backend
 
-基于真实 [Skia](https://skia.org/)（`github.com/pekim/go-skia` CGO 绑定）的 gox 渲染后端，实现 `gxapp.Window`。
+基于真实 [Skia](https://skia.org/)（`github.com/pekim/go-skia` CGO 绑定）的 gox 渲染后端，实现 `app.Window`。
 
 > **当前角色**：GX 生产桌面与 probe/离屏回归已统一走 Rust/wgpu 单轨（无硬件 GPU 时 llvmpipe 软件模拟）。本后端代码**保留**，用于 `gox-probe snapshot/run` 的声明式场景探针与 `threeway-parity.sh` 的样式语义交叉校验，不再是第二套生产/回归后端。下文描述其自身能力，读时请以此为前提。
 
 **本目录是完全自包含的独立 Go module**，可整体切到其他仓库：
 
 - 依赖方向严格单向：`本后端 → gox host runtime`，host 不知道后端存在。
-- 接入点只有 `gxapp.Window` 一个接口，**host 代码零改动**。
+- 接入点只有 `app.Window` 一个接口，**host 代码零改动**。
 - 真 Skia CGO 绘制（画矩形/文字/背景），非模拟实现。
 
 ## 目录结构
@@ -16,7 +16,7 @@
 skia/
   go.mod         独立 module（github.com/gox-projects/gox-backend/skia）
   linkflags.go   修复上游 go-skia 的静态库链接顺序 bug（Linux）
-  window.go      gxapp.Window 实现 + DrawLog 观测面
+  window.go      app.Window 实现 + DrawLog 观测面
   paint.go       场景树遍历 → 布局 → Skia 绘制原语
   style.go       Node.Props 样式解析（本后端 additive 约定）
   run.go         接入胶水层 Run / OpenAndRender
@@ -45,7 +45,7 @@ cd ../.. && go test ./...
 GX 代码（外部符号小写，编译器还原大写）：
 
 ```gx
-import gxapp "github.com/robertpanvip/gox-sample/runtime/app"
+import app "github.com/robertpanvip/gox-sample/runtime/app"
 import skia "github.com/gox-projects/gox-backend/skia"
 
 skia.run({ title: "Demo", width: 800, height: 600 }, () =>
@@ -58,7 +58,7 @@ skia.run({ title: "Demo", width: 800, height: 600 }, () =>
 Go 侧等价：
 
 ```go
-w, err := skia.Run(gxapp.WindowConfig{Title: "Demo", Width: 800}, func() any {
+w, err := skia.Run(app.WindowConfig{Title: "Demo", Width: 800}, func() any {
     return buildScene()
 })
 _ = w.DrawLog() // 最近一帧的绘制指令（观测面）
@@ -81,7 +81,7 @@ _ = w.DrawLog() // 最近一帧的绘制指令（观测面）
 
 ## 预制控件库（`widgets` 子包）
 
-`skia/widgets` 提供一组跨后端通用的预制组件。组件是纯函数 `func(gxscene.Props) *gxscene.Instance`，产出「带样式属性的场景树」，后端零侵入；所有交互组件都是**受控**的：业务用 signal 持有状态，通过 `Bind*` 把 setter 包装成事件 handler 回传。
+`skia/widgets` 提供一组跨后端通用的预制组件。组件是纯函数 `func(scene.Props) *scene.Instance`，产出「带样式属性的场景树」，后端零侵入；所有交互组件都是**受控**的：业务用 signal 持有状态，通过 `Bind*` 把 setter 包装成事件 handler 回传。
 
 **视觉风格贴近 Apple HIG 深色模式**：中性灰系统色分层（窗口/分组/卡片/填充）、系统语义色（蓝/绿/红/橙/紫…）、连续大圆角、柔和多层阴影、`#rrggbbaa` 半透明材质近似毛玻璃、8pt 间距标度。常量集中在 `apple_theme.go`（`Apple*` / `Radius*` / `Shadow*` / `Space*`）；`Theme*` 保留旧名兼容业务，取值指向 Apple 系统色。详见 [gox-core docs/APPLE_DESIGN.md](../../gox-core/docs/APPLE_DESIGN.md)。
 
@@ -115,7 +115,7 @@ _ = w.DrawLog() // 最近一帧的绘制指令（观测面）
    ```
 3. `go mod tidy && go test ./...`。
 
-因接入只依赖 `gxapp.Window` 协议面，只要 host 的协议面保持兼容，切仓库后无需改任何绘制逻辑。
+因接入只依赖 `app.Window` 协议面，只要 host 的协议面保持兼容，切仓库后无需改任何绘制逻辑。
 
 ## 接入真实 GUI 窗口（当前为离屏后端）
 
@@ -131,7 +131,7 @@ _ = w.DrawLog() // 最近一帧的绘制指令（观测面）
 
 ## 增量帧（FramePresenter，`present.go`）
 
-`Window` 现在实现 `gxapp.FramePresenter`，消费 Host 的 `Frame.Changes` 增量流——补齐了三端里 skia 唯一没接增量的缺口（Web/Rust 早已接）。App 装配时自动走 `Present`，老 `Window.Draw` 路径完全不变（headless 测试、PaintTo/Cached 零影响）。
+`Window` 现在实现 `app.FramePresenter`，消费 Host 的 `Frame.Changes` 增量流——补齐了三端里 skia 唯一没接增量的缺口（Web/Rust 早已接）。App 装配时自动走 `Present`，老 `Window.Draw` 路径完全不变（headless 测试、PaintTo/Cached 零影响）。
 
 - **快速路径**：`len(Changes)==0 && 无动画 && 非 FullSync && 根/尺寸不变` 时，画面必然未变，直接复用上帧 log/hits 与画布，**跳过每帧 O(N) 的 `snapshotTree`**（O(N)→O(1)）。
 - **慢速路径**：有 Change / 动画 / FullSync 时仍走 `renderCached` 的全量快照 + 脏矩形局部重绘，保持正确性。

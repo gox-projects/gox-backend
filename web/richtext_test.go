@@ -1,11 +1,11 @@
-package gxweb
+package web
 
 import (
 	"strings"
 	"testing"
 
-	gxapp "github.com/robertpanvip/gox-core/runtime/app"
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	app "github.com/robertpanvip/gox-core/runtime/app"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 )
 
 // 富文本节点（NodeText + rich-text 属性）在 web 后端应建成真实 span 元素，
@@ -13,20 +13,20 @@ import (
 func TestRichTextBuildUsesInnerHTML(t *testing.T) {
 	d := newMemDriver()
 	w := NewWithDriver(d)
-	_ = w.Open(gxapp.DefaultConfig())
+	_ = w.Open(app.DefaultConfig())
 
-	rt := gxscene.RichText{
+	rt := scene.RichText{
 		{Text: "func", Color: "#c586c0"},
 		{Text: " main() ", Color: ""},
 		{Text: "<x>", Color: "#ce9178"}, // 验证 HTML 转义
 	}
-	root := gxscene.Render(gxscene.Template{Ops: []gxscene.Op{
-		{Code: gxscene.OpElem, Arg: "div"},
-		{Code: gxscene.OpElem, Arg: "span"},
-		{Code: gxscene.OpDynAttr, Key: gxscene.PropRichText, Slot: 0},
-		{Code: gxscene.OpChildText, Arg: rt.Plain()},
-		{Code: gxscene.OpClose},
-		{Code: gxscene.OpClose},
+	root := scene.Render(scene.Template{Ops: []scene.Op{
+		{Code: scene.OpElem, Arg: "div"},
+		{Code: scene.OpElem, Arg: "span"},
+		{Code: scene.OpDynAttr, Key: scene.PropRichText, Slot: 0},
+		{Code: scene.OpChildText, Arg: rt.Plain()},
+		{Code: scene.OpClose},
+		{Code: scene.OpClose},
 	}, N: 1}, func() any { return rt })
 	if err := w.Draw(root.Root()); err != nil {
 		t.Fatal(err)
@@ -60,23 +60,23 @@ func TestRichTextBuildUsesInnerHTML(t *testing.T) {
 func TestRichTextSelectionRangeToInnerHTML(t *testing.T) {
 	d := newMemDriver()
 	w := NewWithDriver(d)
-	_ = w.Open(gxapp.DefaultConfig())
+	_ = w.Open(app.DefaultConfig())
 
-	rt := gxscene.RichText{
+	rt := scene.RichText{
 		{Text: "ab", Color: "#c586c0"},
 		{Text: "cd", Color: "#d4d4d4"},
 		{Text: "ef", Color: "#ce9178"},
 	}
 	// 选中 rune [1,4)：跨 "ab" 的后半与 "cd" 全部与 "ef" 的开头。
-	root := gxscene.Render(gxscene.Template{Ops: []gxscene.Op{
-		{Code: gxscene.OpElem, Arg: "div"},
-		{Code: gxscene.OpElem, Arg: "span"},
-		{Code: gxscene.OpDynAttr, Key: gxscene.PropRichText, Slot: 0},
-		{Code: gxscene.OpAttr, Key: gxscene.PropSelectionRange, Arg: "1:4"},
-		{Code: gxscene.OpAttr, Key: gxscene.PropSelection, Arg: `{"bg":"#b4d5fe"}`},
-		{Code: gxscene.OpChildText, Arg: rt.Plain()},
-		{Code: gxscene.OpClose},
-		{Code: gxscene.OpClose},
+	root := scene.Render(scene.Template{Ops: []scene.Op{
+		{Code: scene.OpElem, Arg: "div"},
+		{Code: scene.OpElem, Arg: "span"},
+		{Code: scene.OpDynAttr, Key: scene.PropRichText, Slot: 0},
+		{Code: scene.OpAttr, Key: scene.PropSelectionRange, Arg: "1:4"},
+		{Code: scene.OpAttr, Key: scene.PropSelection, Arg: `{"bg":"#b4d5fe"}`},
+		{Code: scene.OpChildText, Arg: rt.Plain()},
+		{Code: scene.OpClose},
+		{Code: scene.OpClose},
 	}, N: 1}, func() any { return rt })
 	if err := w.Draw(root.Root()); err != nil {
 		t.Fatal(err)
@@ -109,29 +109,29 @@ func TestRichTextSelectionRangeToInnerHTML(t *testing.T) {
 func TestRichTextIncrementalUpdate(t *testing.T) {
 	d := newMemDriver()
 	w := NewWithDriver(d)
-	_ = w.Open(gxapp.DefaultConfig())
+	_ = w.Open(app.DefaultConfig())
 
-	rt1 := gxscene.RichText{{Text: "a", Color: "#ff0000"}}
-	root := gxscene.Render(gxscene.Template{Ops: []gxscene.Op{
-		{Code: gxscene.OpElem, Arg: "div"},
-		{Code: gxscene.OpElem, Arg: "span"},
-		{Code: gxscene.OpDynAttr, Key: gxscene.PropRichText, Slot: 0},
-		{Code: gxscene.OpClose},
-		{Code: gxscene.OpClose},
+	rt1 := scene.RichText{{Text: "a", Color: "#ff0000"}}
+	root := scene.Render(scene.Template{Ops: []scene.Op{
+		{Code: scene.OpElem, Arg: "div"},
+		{Code: scene.OpElem, Arg: "span"},
+		{Code: scene.OpDynAttr, Key: scene.PropRichText, Slot: 0},
+		{Code: scene.OpClose},
+		{Code: scene.OpClose},
 	}, N: 1}, func() any { return rt1 })
 	if err := w.Draw(root.Root()); err != nil {
 		t.Fatal(err)
 	}
 
 	spanNode := root.Root().Children[0].Children[0]
-	rt2 := gxscene.RichText{{Text: "b", Color: "#00ff00"}}
-	changes := []gxscene.Change{{
-		Kind:  gxscene.ChangeSetAttr,
+	rt2 := scene.RichText{{Text: "b", Color: "#00ff00"}}
+	changes := []scene.Change{{
+		Kind:  scene.ChangeSetAttr,
 		NodeID: spanNode.ID.String(),
-		Key:   gxscene.PropRichText,
+		Key:   scene.PropRichText,
 		Value: rt2,
 	}}
-	frame := &gxapp.Frame{Root: root.Root(), Changes: changes, Version: 2}
+	frame := &app.Frame{Root: root.Root(), Changes: changes, Version: 2}
 	if err := w.Present(frame); err != nil {
 		t.Fatal(err)
 	}

@@ -3,14 +3,14 @@ package rustbackend
 import (
 	"testing"
 
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 )
 
 // TestWindowFocus 验证 ref 句柄的 Focus 走与原生点击输入框完全相同的
 // focus 事件通道：事件 kind/node_id 正确，且能被已注册的 Dispatcher 消费。
 func TestWindowFocus(t *testing.T) {
 	w := NewWindow()
-	id := gxscene.NodeID(4242)
+	id := scene.NodeID(4242)
 
 	// Dispatcher 就是应用在 SetDispatcher 里注册的处理链；demo 对 focus
 	// 事件调用 widgets.Focus(findNode(app, ev.NodeID))。这里验证事件能
@@ -47,7 +47,7 @@ func TestWindowFocus(t *testing.T) {
 // 事件留在通道里（真实应用 Run 起来后会由后续注册的处理器消费），不 panic、不阻塞。
 func TestWindowFocusNoDispatcher(t *testing.T) {
 	w := NewWindow()
-	w.Focus(gxscene.NodeID(7))
+	w.Focus(scene.NodeID(7))
 	if len(w.events) != 1 {
 		t.Fatalf("期望通道里有一条 focus 事件，got %d", len(w.events))
 	}
@@ -57,5 +57,5 @@ func TestWindowFocusNoDispatcher(t *testing.T) {
 // ——nil 通道的发送分支不可达，select 走 default 丢弃，与 goEventBridge 策略一致。
 func TestWindowFocusZeroValue(t *testing.T) {
 	var w Window
-	w.Focus(gxscene.NodeID(9)) // 不 panic、不阻塞即通过
+	w.Focus(scene.NodeID(9)) // 不 panic、不阻塞即通过
 }

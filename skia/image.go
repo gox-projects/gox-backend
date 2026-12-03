@@ -15,7 +15,7 @@ import (
 
 	sk "github.com/gox-projects/gox-backend/third_party/skia/compat"
 	"github.com/robertpanvip/gox-core/runtime/imgutil"
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 )
 
 // imageCache 进程级缓存：src → *sk.Image。Skia Image 是 immutable 可共享的。
@@ -129,7 +129,7 @@ func radiusFromProp(s string) float32 {
 }
 
 // paintImage 画一张图到布局盒，支持 object-fit 与圆角裁剪。
-func paintImage(p *painter, n *gxscene.Node, box layoutBox, src string, s style) {
+func paintImage(p *painter, n *scene.Node, box layoutBox, src string, s style) {
 	img, ok := loadSkImage(src)
 	if !ok {
 		return

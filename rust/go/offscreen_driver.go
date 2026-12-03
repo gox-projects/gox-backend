@@ -4,7 +4,7 @@ package rustbackend
 //
 // 与同目录 probe_driver.go（结构观测、Screenshot=false）不同，本驱动专做
 // **真实 GPU 离屏渲染 + 像素回读**：
-//   - LoadApp 走 gxapp.OpenWith + app.Render(build) 完整生命周期（组件副作用、
+//   - LoadApp 走 app.OpenWith + app.Render(build) 完整生命周期（组件副作用、
 //     signal/effect、响应式接线全部发生），拿真实 app 的场景树；
 //   - Snapshot 把场景树按 GRX 二进制协议序列化 → Rust Renderer 构建真实 GpuFrame
 //     （布局/文本整形/纹理上传）→ gx_gpu::Offscreen 走真实 wgpu+WGSL 管线渲染到
@@ -24,13 +24,13 @@ import (
 	"path/filepath"
 	"time"
 
-	gxapp "github.com/robertpanvip/gox-core/runtime/app"
+	app "github.com/robertpanvip/gox-core/runtime/app"
 	"github.com/robertpanvip/gox-core/runtime/probe"
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 )
 
 // gpuNodeBox 是 Rust gx_offscreen_node_boxes 导出的单个节点布局盒。
-// id 即 gxscene.NodeID（GRX3 帧直传的 node_id）。
+// id 即 scene.NodeID（GRX3 帧直传的 node_id）。
 type gpuNodeBox struct {
 	ID uint64  `json:"id"`
 	X  float64 `json:"x"`
@@ -48,13 +48,13 @@ type gpuBoxesJSON struct {
 
 // GPUProbeDriver 实现 probe.AppDriver（GPU 离屏）。
 type GPUProbeDriver struct {
-	app       *gxapp.App
-	root      *gxscene.Node
+	app       *app.App
+	root      *scene.Node
 	blueprint *probe.AppBlueprint
 	cfg       probe.OffscreenConfig
 	frames    int
 	loaded    bool
-	boxes     map[gxscene.NodeID]probe.Rect // 上次 Snapshot 从 GPU 管线导出的全节点绝对坐标
+	boxes     map[scene.NodeID]probe.Rect // 上次 Snapshot 从 GPU 管线导出的全节点绝对坐标
 	textOps   int                           // 最近一帧文字绘制指令数（uid Trace 观测面）
 	hitCount  int                           // 最近一帧布局盒数（等价 Skia Hits 计数）
 	pipelines int                           // GPU 管线活动次数（prepare/draw），等价 Skia Frames()
@@ -86,8 +86,8 @@ func (p *GPUProbeDriver) Capabilities() probe.Capabilities {
 	}
 }
 
-// Load 兼容 probe.Driver：接受声明式场景树根（不经 gxapp 生命周期）。
-func (p *GPUProbeDriver) Load(root *gxscene.Node, width, height int) error {
+// Load 兼容 probe.Driver：接受声明式场景树根（不经 app 生命周期）。
+func (p *GPUProbeDriver) Load(root *scene.Node, width, height int) error {
 	if width <= 0 {
 		width = 800
 	}
@@ -106,7 +106,7 @@ func (p *GPUProbeDriver) Load(root *gxscene.Node, width, height int) error {
 	return nil
 }
 
-// LoadApp 走 gxapp 完整生命周期装载真实 app，取其场景树根。
+// LoadApp 走 app 完整生命周期装载真实 app，取其场景树根。
 func (p *GPUProbeDriver) LoadApp(blueprint *probe.AppBlueprint, cfg probe.OffscreenConfig) error {
 	if blueprint == nil || blueprint.Build == nil {
 		return fmt.Errorf("GPU offscreen: blueprint/Build 为空")
@@ -125,8 +125,8 @@ func (p *GPUProbeDriver) LoadApp(blueprint *probe.AppBlueprint, cfg probe.Offscr
 		return fmt.Errorf("GPU Offscreen 不可用：无 GPU adapter（不回退 CPU）")
 	}
 
-	wcfg := gxapp.WindowConfig{Title: blueprint.Title, Width: cfg.Width, Height: cfg.Height, Backend: "headless"}
-	app, err := gxapp.OpenWith(wcfg, &gxapp.HeadlessWindow{})
+	wcfg := app.WindowConfig{Title: blueprint.Title, Width: cfg.Width, Height: cfg.Height, Backend: "headless"}
+	app, err := app.OpenWith(wcfg, &app.HeadlessWindow{})
 	if err != nil {
 		return fmt.Errorf("GPU offscreen OpenWith: %w", err)
 	}
@@ -182,9 +182,9 @@ func (p *GPUProbeDriver) exportBoxes() {
 	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
 		return
 	}
-	m := make(map[gxscene.NodeID]probe.Rect, len(parsed.Boxes))
+	m := make(map[scene.NodeID]probe.Rect, len(parsed.Boxes))
 	for _, b := range parsed.Boxes {
-		m[gxscene.NodeID(b.ID)] = probe.Rect{X: b.X, Y: b.Y, W: b.W, H: b.H}
+		m[scene.NodeID(b.ID)] = probe.Rect{X: b.X, Y: b.Y, W: b.W, H: b.H}
 	}
 	p.boxes = m
 	p.textOps = parsed.TextOps
@@ -193,13 +193,13 @@ func (p *GPUProbeDriver) exportBoxes() {
 }
 
 func (p *GPUProbeDriver) boxProvider() probe.BoxProvider {
-	return func(id gxscene.NodeID) (probe.Rect, probe.Rect, bool, bool) {
+	return func(id scene.NodeID) (probe.Rect, probe.Rect, bool, bool) {
 		// 优先用 GPU 管线导出的绝对坐标（x/y/w/h 齐全，与 Skia Hits 同口径）。
 		if r, ok := p.boxes[id]; ok {
 			return r, probe.Rect{}, false, true
 		}
 		// 回退：仅实测尺寸（x/y 未知），保持旧行为不变差。
-		if m, ok := gxscene.MeasuredSize(id); ok {
+		if m, ok := scene.MeasuredSize(id); ok {
 			return probe.Rect{W: m.W, H: m.H}, probe.Rect{}, false, true
 		}
 		return probe.Rect{}, probe.Rect{}, false, false
@@ -316,9 +316,9 @@ func (p *GPUProbeDriver) Snapshot(opts probe.SnapshotOpts) (*probe.Snapshot, err
 // findNodeAtPointGPU 用 GPU 管线导出的绝对坐标（p.boxes）定位坐标处的最内层节点。
 // 与 Skia Hits 命中同口径：找所有包含 (x,y) 的盒中面积最小者，再按 NodeID 回查场景节点。
 // p.boxes 为空时回退到 MeasuredSize 遍历定位（旧行为）。
-func (p *GPUProbeDriver) findNodeAtPointGPU(x, y float64) *gxscene.Node {
+func (p *GPUProbeDriver) findNodeAtPointGPU(x, y float64) *scene.Node {
 	p.syncRoot()
-	var bestID gxscene.NodeID
+	var bestID scene.NodeID
 	var bestArea float64
 	for id, r := range p.boxes {
 		if r.W <= 0 || r.H <= 0 {
@@ -367,14 +367,14 @@ func (p *GPUProbeDriver) Apply(a probe.Action) error {
 		return fmt.Errorf("GPU offscreen 动作 %q 未定位节点", a.Kind)
 	}
 	native := nativeName(a.Kind)
-	se := gxscene.NewSyntheticEvent(native, node, nil)
+	se := scene.NewSyntheticEvent(native, node, nil)
 	se.X, se.Y = a.X, a.Y
-	se.SetData(gxscene.EventFieldValue, a.Value)
+	se.SetData(scene.EventFieldValue, a.Value)
 	if a.Kind == "drag" {
-		se.SetData(gxscene.EventFieldDeltaX, a.ToX-a.X)
-		se.SetData(gxscene.EventFieldDeltaY, a.ToY-a.Y)
+		se.SetData(scene.EventFieldDeltaX, a.ToX-a.X)
+		se.SetData(scene.EventFieldDeltaY, a.ToY-a.Y)
 	}
-	if !probe.DispatchDeepest(node, native, gxscene.EventContext{Synthetic: se}) {
+	if !probe.DispatchDeepest(node, native, scene.EventContext{Synthetic: se}) {
 		return fmt.Errorf("GPU offscreen 事件 %q 未被消费: %w", native, probe.ErrEventNotConsumed)
 	}
 	return nil
@@ -445,7 +445,7 @@ func (p *GPUProbeDriver) Resize(width, height int) error {
 		return fmt.Errorf("GPU offscreen 未 LoadApp，无法 Resize")
 	}
 	win := p.app.Window()
-	resizer, ok := win.(gxapp.WindowResizer)
+	resizer, ok := win.(app.WindowResizer)
 	if !ok {
 		return fmt.Errorf("GPU offscreen 窗口 %T 不支持 Resize（不静默改配置冒充）", win)
 	}
@@ -474,7 +474,7 @@ func (p *GPUProbeDriver) Resize(width, height int) error {
 //   - 连续 QuietRounds 轮"零变更 + 版本不涨"才判定稳定；超时带出末态。
 //
 // 说明：GPU 离屏渲染本身是同步的（renderPixels 内直接调用 offscreenRenderScene），
-// 唯一的异步来源是 signal/effect，其任务由 gxapp 的派发器驱动；这里通过
+// 唯一的异步来源是 signal/effect，其任务由 app 的派发器驱动；这里通过
 // Update/DrawNow 主动推进，等价于生产链路的帧边界，不另造渲染路径。
 func (p *GPUProbeDriver) WaitIdle() error {
 	if !p.loaded || p.app == nil {

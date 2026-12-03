@@ -12,7 +12,7 @@ import (
 	"sync"
 
 	sk "github.com/gox-projects/gox-backend/third_party/skia/compat"
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 	gxvideo "github.com/robertpanvip/gox-core/runtime/video"
 )
 
@@ -21,13 +21,13 @@ import (
 type videoManager struct {
 	mu      sync.Mutex
 	streams map[string]*videoDecoder
-	byNode  map[gxscene.NodeID]string
+	byNode  map[scene.NodeID]string
 	onEvent func(videoEvent)
 }
 
 var videos = &videoManager{
 	streams: make(map[string]*videoDecoder),
-	byNode:  make(map[gxscene.NodeID]string),
+	byNode:  make(map[scene.NodeID]string),
 }
 
 // SetVideoEventHandler 注册视频事件回调（state/meta/time → host），传 nil 清空。
@@ -42,16 +42,16 @@ func SetVideoEventHandler(fn func(nodeID, kind, text string)) {
 
 // syncFromTree 遍历场景树，为每个 video 节点确保有对应解码器；清理已消失节点。
 // 由 Window.Draw 在绘制前调用。
-func (m *videoManager) syncFromTree(root *gxscene.Node) {
+func (m *videoManager) syncFromTree(root *scene.Node) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	seen := make(map[gxscene.NodeID]bool)
-	var walk func(*gxscene.Node)
-	walk = func(n *gxscene.Node) {
+	seen := make(map[scene.NodeID]bool)
+	var walk func(*scene.Node)
+	walk = func(n *scene.Node) {
 		if n == nil {
 			return
 		}
-		if n.Kind == gxvideo.Kind && n.ID != gxscene.NoNode {
+		if n.Kind == gxvideo.Kind && n.ID != scene.NoNode {
 			seen[n.ID] = true
 			src := videoProp(n.Props, gxvideo.PropSrc)
 			pbid := videoProp(n.Props, gxvideo.PropPlaybackID)
@@ -102,7 +102,7 @@ func (m *videoManager) syncFromTree(root *gxscene.Node) {
 }
 
 // frameFor 返回节点当前帧。
-func (m *videoManager) frameFor(id gxscene.NodeID) (videoFrame, bool) {
+func (m *videoManager) frameFor(id scene.NodeID) (videoFrame, bool) {
 	m.mu.Lock()
 	key, ok := m.byNode[id]
 	var dec *videoDecoder
@@ -139,7 +139,7 @@ func videoBool(m map[string]any, k string) bool {
 }
 
 // paintVideo 画当前帧到节点盒子（object-fit + 圆角裁剪）；无帧时画 poster。
-func paintVideo(p *painter, n *gxscene.Node, box layoutBox, s style) {
+func paintVideo(p *painter, n *scene.Node, box layoutBox, s style) {
 	frame, ok := videos.frameFor(n.ID)
 	if ok {
 		img := skImageFromRGBA(frame.data, frame.w, frame.h)
@@ -166,7 +166,7 @@ func skImageFromRGBA(px []byte, w, h int) sk.Image {
 }
 
 // paintVideoImage 用 object-fit 与圆角裁剪画一帧（与 paintImage 同构）。
-func paintVideoImage(p *painter, n *gxscene.Node, box layoutBox, s style, img sk.Image, iw, ih int) {
+func paintVideoImage(p *painter, n *scene.Node, box layoutBox, s style, img sk.Image, iw, ih int) {
 	fit := fitFill
 	if v := videoProp(n.Props, gxvideo.PropObjectFit); v != "" {
 		fit = parseObjectFit(v)
@@ -203,7 +203,7 @@ func paintVideoImage(p *painter, n *gxscene.Node, box layoutBox, s style, img sk
 }
 
 // paintVideoPoster 画封面占位（复用 imgutil 解码）。
-func paintVideoPoster(p *painter, n *gxscene.Node, box layoutBox, s style) {
+func paintVideoPoster(p *painter, n *scene.Node, box layoutBox, s style) {
 	poster := videoProp(n.Props, gxvideo.PropPoster)
 	if poster == "" {
 		return

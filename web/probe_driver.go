@@ -1,6 +1,6 @@
 //go:build !js || !wasm
 
-package gxweb
+package web
 
 // probe_driver.go：Web 后端对 AI 探针协议（gox-core/runtime/probe）的实现。
 //
@@ -16,8 +16,8 @@ import (
 	"strings"
 	"time"
 
-	gxapp "github.com/robertpanvip/gox-core/runtime/app"
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	app "github.com/robertpanvip/gox-core/runtime/app"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 	"github.com/robertpanvip/gox-core/runtime/probe"
 )
 
@@ -25,14 +25,14 @@ import (
 type ProbeDriver struct {
 	w      *Window
 	d      *memDriver
-	root   *gxscene.Node
+	root   *scene.Node
 	width  int
 	height int
 	loaded bool
 
-	// 阶段 6（Web AppDriver）：经 gxapp.OpenWith + app.Render 装载的真实应用会话。
+	// 阶段 6（Web AppDriver）：经 app.OpenWith + app.Render 装载的真实应用会话。
 	// app==nil 表示走声明式 Load 路径；app!=nil 表示真实 app 路径（LoadApp）。
-	app       *gxapp.App
+	app       *app.App
 	blueprint *probe.AppBlueprint
 	cfg       probe.OffscreenConfig
 }
@@ -47,7 +47,7 @@ func (p *ProbeDriver) Capabilities() probe.Capabilities {
 		Click: true, Input: true, Scroll: true, Key: true, Focus: true,
 		Keyboard: true, Mouse: true,
 		Notes: "native memDriver：DOM 镜像树/样式/矩形/事件可用；像素截图需浏览器 CDP",
-		// 阶段 6：Web 实现 AppDriver，走真实 gxapp 生命周期加载 GX 应用。
+		// 阶段 6：Web 实现 AppDriver，走真实 app 生命周期加载 GX 应用。
 		// 但 Web 无光栅像素——用独立 dom-mirror 模式，不冒充 cpu-raster/GPU。
 		Headless: true, Offscreen: true, AppLoading: true, Readback: false,
 		RenderModes: []probe.RenderMode{probe.RenderModeDOMMirror},
@@ -60,7 +60,7 @@ func (p *ProbeDriver) Capabilities() probe.Capabilities {
 	}
 }
 
-func (p *ProbeDriver) Load(root *gxscene.Node, width, height int) error {
+func (p *ProbeDriver) Load(root *scene.Node, width, height int) error {
 	if width <= 0 {
 		width = 800
 	}
@@ -69,7 +69,7 @@ func (p *ProbeDriver) Load(root *gxscene.Node, width, height int) error {
 	}
 	d := newMemDriver()
 	w := NewWithDriver(d)
-	cfg := gxapp.DefaultConfig()
+	cfg := app.DefaultConfig()
 	cfg.Width, cfg.Height = width, height
 	if err := w.Open(cfg); err != nil {
 		return fmt.Errorf("web probe Open: %w", err)
@@ -86,7 +86,7 @@ func (p *ProbeDriver) Load(root *gxscene.Node, width, height int) error {
 
 // boxProvider 从 memDriver 的 ElemID→场景 ID 映射构造布局盒查询。
 func (p *ProbeDriver) boxProvider() probe.BoxProvider {
-	return func(id gxscene.NodeID) (probe.Rect, probe.Rect, bool, bool) {
+	return func(id scene.NodeID) (probe.Rect, probe.Rect, bool, bool) {
 		m := p.w.nodes[id]
 		if m == nil {
 			return probe.Rect{}, probe.Rect{}, false, false
@@ -142,7 +142,7 @@ func (p *ProbeDriver) enrichComputedStyle(tree []*probe.TreeNode) {
 		if err != nil {
 			continue
 		}
-		cs := p.w.ComputedStyle(gxscene.NodeID(id), "")
+		cs := p.w.ComputedStyle(scene.NodeID(id), "")
 		if len(cs) == 0 {
 			continue
 		}
@@ -165,7 +165,7 @@ func (p *ProbeDriver) Apply(a probe.Action) error {
 		}
 		return nil
 	}
-	// wait_idle：Web Present 同步完成，signal 写值已由 gxapp 同步重绘；无需额外等待。
+	// wait_idle：Web Present 同步完成，signal 写值已由 app 同步重绘；无需额外等待。
 	if a.Kind == "wait_idle" {
 		return nil
 	}
@@ -200,7 +200,7 @@ func (p *ProbeDriver) Apply(a probe.Action) error {
 	}
 	ev.NodeID = nodeID
 	if p.w.FireEvent(ev) {
-		// 事件回投后 handler 可能写 signal → host 重绘；Web 由 gxapp 驱动，
+		// 事件回投后 handler 可能写 signal → host 重绘；Web 由 app 驱动，
 		// 直接重新 Draw 以捕获最新镜像（memDriver 场景下等价）。
 		return p.w.Draw(p.root)
 	}
@@ -213,27 +213,27 @@ func (p *ProbeDriver) Apply(a probe.Action) error {
 	if m == nil || m.node == nil {
 		return fmt.Errorf("web 事件 %q 派发失败（节点无 handler）", a.Kind)
 	}
-	se := gxscene.NewSyntheticEvent(native, m.node, nil)
+	se := scene.NewSyntheticEvent(native, m.node, nil)
 	se.X, se.Y = ev.X, ev.Y
-	se.Key, se.Mods = ev.Key, gxscene.Modifier(ev.Mods)
+	se.Key, se.Mods = ev.Key, scene.Modifier(ev.Mods)
 	if ev.Value != "" {
-		se.SetData(gxscene.EventFieldValue, ev.Value)
+		se.SetData(scene.EventFieldValue, ev.Value)
 	}
 	if ev.DeltaX != 0 || ev.DeltaY != 0 {
-		se.SetData(gxscene.EventFieldDeltaX, ev.DeltaX)
-		se.SetData(gxscene.EventFieldDeltaY, ev.DeltaY)
+		se.SetData(scene.EventFieldDeltaX, ev.DeltaX)
+		se.SetData(scene.EventFieldDeltaY, ev.DeltaY)
 	}
-	if !probe.DispatchDeepest(m.node, native, gxscene.EventContext{Synthetic: se}) {
+	if !probe.DispatchDeepest(m.node, native, scene.EventContext{Synthetic: se}) {
 		return fmt.Errorf("web 事件 %q 派发失败（节点无 handler，下钻未命中）: %w", a.Kind, probe.ErrEventNotConsumed)
 	}
 	return p.w.Draw(p.root)
 }
 
-func (p *ProbeDriver) resolveNode(a probe.Action) gxscene.NodeID {
+func (p *ProbeDriver) resolveNode(a probe.Action) scene.NodeID {
 	if a.NodeID != "" {
 		// 数字 ID
 		if id, err := strconv.ParseUint(a.NodeID, 10, 64); err == nil {
-			return gxscene.NodeID(id)
+			return scene.NodeID(id)
 		}
 		// 阶段 3：支持属性选择器 key=value（class=/data-action=/data-index=
 		// /gx-name=/text= 等），与 Skia/Rust/GPUI 语义对齐。
@@ -265,7 +265,7 @@ func (p *ProbeDriver) resolveNode(a probe.Action) gxscene.NodeID {
 	}
 	// 按坐标命中 memDriver 元素
 	if a.X != 0 || a.Y != 0 {
-		var best gxscene.NodeID
+		var best scene.NodeID
 		var bestArea float32
 		for id, m := range p.w.nodes {
 			x, y, w, h, ok := p.d.Rect(m.elem)
@@ -284,10 +284,10 @@ func (p *ProbeDriver) resolveNode(a probe.Action) gxscene.NodeID {
 func parseMods(s string) uint8 {
 	var m uint8
 	if s == "ctrl" {
-		m |= uint8(gxscene.ModCtrl)
+		m |= uint8(scene.ModCtrl)
 	}
 	if s == "shift" {
-		m |= uint8(gxscene.ModShift)
+		m |= uint8(scene.ModShift)
 	}
 	return m
 }

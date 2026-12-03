@@ -1,6 +1,6 @@
 //go:build js && wasm
 
-package gxweb
+package web
 
 import (
 	"fmt"
@@ -10,7 +10,7 @@ import (
 	"syscall/js"
 
 	"github.com/robertpanvip/gox-core/runtime/canvas"
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	sce "github.com/robertpanvip/gox-core/runtime/scene"
 )
 
 // jsDriver 是 syscall/js 驱动：直接操作浏览器 DOM。它是 memDriver 的镜像实现，
@@ -40,7 +40,7 @@ type jsDriver struct {
 
 type jsElem struct {
 	id        ElemID
-	nodeID    gxscene.NodeID
+	nodeID    sce.NodeID
 	v         js.Value
 	kind      string
 	listeners map[string]js.Func
@@ -106,7 +106,7 @@ func (d *jsDriver) runRAF() {
 	}
 }
 
-// Post 实现 gxapp.UIExecutor：把任务投递到浏览器下一帧执行。
+// Post 实现 app.UIExecutor：把任务投递到浏览器下一帧执行。
 // UIExecutorDispatcher 已对同一帧内的多次 RequestFrame 去抖，因此一次点击/按键
 // 只会提交一帧 DOM 补丁，且事件回调本身不再被同步绘制阻塞。
 func (w *Window) Post(fn func()) error {
@@ -117,11 +117,11 @@ func (w *Window) Post(fn func()) error {
 	closed := w.closed
 	w.mu.Unlock()
 	if closed {
-		return fmt.Errorf("gxweb: 窗口已关闭，无法投递 RAF 任务")
+		return fmt.Errorf("web: 窗口已关闭，无法投递 RAF 任务")
 	}
 	d, ok := w.driver.(*jsDriver)
 	if !ok {
-		return fmt.Errorf("gxweb: RAF 投递需要 js 驱动")
+		return fmt.Errorf("web: RAF 投递需要 js 驱动")
 	}
 	d.postRAF(fn)
 	return nil
@@ -136,7 +136,7 @@ func (d *jsDriver) Mount(e ElemID) {
 	}
 }
 
-func (d *jsDriver) Create(kind string, id gxscene.NodeID) ElemID {
+func (d *jsDriver) Create(kind string, id sce.NodeID) ElemID {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.next++
@@ -156,7 +156,7 @@ func (d *jsDriver) Create(kind string, id gxscene.NodeID) ElemID {
 			v.Get("style").Call("setProperty", "cursor", "pointer")
 		}
 		// 打上稳定节点 ID，供 relatedTarget / 调试从 DOM 元素反查场景节点。
-		if id != gxscene.NoNode {
+		if id != sce.NoNode {
 			v.Call("setAttribute", "data-gx-id", id.String())
 		}
 	}
@@ -557,7 +557,7 @@ func (d *jsDriver) ComputedStyle(e ElemID, state string) map[string]string {
 	}
 	cs := d.win.Call("getComputedStyle", el.v)
 	out := map[string]string{}
-	for _, k := range gxscene.StylePropNames {
+	for _, k := range sce.StylePropNames {
 		prop := cssName(k)
 		v := cs.Call("getPropertyValue", prop).String()
 		if v != "" {
@@ -638,7 +638,7 @@ func (d *jsDriver) Close() {
 
 // ---- DOM 事件 → FiredEvent 映射 ----
 
-func mapFiredEvent(name string, id gxscene.NodeID, args []js.Value, doc js.Value) FiredEvent {
+func mapFiredEvent(name string, id sce.NodeID, args []js.Value, doc js.Value) FiredEvent {
 	ev := FiredEvent{Name: name, NodeID: id}
 	if len(args) > 0 && args[0].Truthy() {
 		e := args[0]
@@ -725,9 +725,9 @@ func mapFiredEvent(name string, id gxscene.NodeID, args []js.Value, doc js.Value
 			ev.PseudoElement = t.String()
 		}
 		// 合成输入：composition 事件用 data 承载正在组合的文本。
-		if gxscene.NormalizeEventName(name).Is(gxscene.EvCompositionStart) ||
-			gxscene.NormalizeEventName(name).Is(gxscene.EvCompositionUpdate) ||
-			gxscene.NormalizeEventName(name).Is(gxscene.EvCompositionEnd) {
+		if sce.NormalizeEventName(name).Is(sce.EvCompositionStart) ||
+			sce.NormalizeEventName(name).Is(sce.EvCompositionUpdate) ||
+			sce.NormalizeEventName(name).Is(sce.EvCompositionEnd) {
 			if t := e.Get("data"); t.Truthy() {
 				ev.CompositionData = t.String()
 			}
@@ -808,19 +808,19 @@ func nodeIDOfTarget(t js.Value) string {
 	return ""
 }
 
-// readTouches 把浏览器 TouchList 转成统一的 []gxscene.TouchPoint。
-func readTouches(list js.Value) []gxscene.TouchPoint {
+// readTouches 把浏览器 TouchList 转成统一的 []sce.TouchPoint。
+func readTouches(list js.Value) []sce.TouchPoint {
 	n := list.Get("length").Int()
 	if n <= 0 {
 		return nil
 	}
-	out := make([]gxscene.TouchPoint, 0, n)
+	out := make([]sce.TouchPoint, 0, n)
 	for i := 0; i < n; i++ {
 		t := list.Call("item", i)
 		if !t.Truthy() {
 			continue
 		}
-		p := gxscene.TouchPoint{}
+		p := sce.TouchPoint{}
 		if v := t.Get("identifier"); v.Truthy() {
 			p.ID = v.Float()
 		}

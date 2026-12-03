@@ -1,14 +1,14 @@
 package skia
 
 import (
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 	"testing"
 )
 
 // stickyTree：overflow 容器高 60，内含 4 个高 40 的子块；第 2 个 sticky top=10。
 // 未滚动时自然位置 y=40；scrollTop=30 自然 y=10；scrollTop=60 自然 y=-20，
 // 此时应被吸附到视口顶部 + top = 0 + 10 = 10。
-func stickyTree(scrollTop float32) *gxscene.Node {
+func stickyTree(scrollTop float32) *scene.Node {
 	vp := elemNode("div", map[string]any{
 		"width": 200, "height": 60, "overflow": "scroll", "scroll-top": scrollTop,
 	})
@@ -99,7 +99,7 @@ func TestStickyBottomSticks(t *testing.T) {
 // wrapper 内自然 y=20、高 20、top=10；后面垫一个高块保证容器可滚动。
 // CSS 语义：sticky 的吸附上界是父包含块(wrapper)的底边，而不是滚动视口底边，
 // 因此滚动到 wrapper 末尾时 sticky 必须随 wrapper 一起离开，不能永远钉在视口顶。
-func stickyParentTree(scrollTop float32) (*gxscene.Node, *gxscene.Node) {
+func stickyParentTree(scrollTop float32) (*scene.Node, *scene.Node) {
 	vp := elemNode("div", map[string]any{
 		"width": 200, "height": 60, "overflow": "scroll", "scroll-top": scrollTop,
 	})
@@ -134,5 +134,5 @@ func TestStickyConstrainedByParentBlock(t *testing.T) {
 	}
 }
 
-// 确保 gxscene 导入被使用（elemNode/textNode 已在其它测试用到，这里显式引用类型）
-var _ *gxscene.Node
+// 确保 scene 导入被使用（elemNode/textNode 已在其它测试用到，这里显式引用类型）
+var _ *scene.Node

@@ -3,20 +3,20 @@ package skia
 import (
 	"testing"
 
-	gxapp "github.com/robertpanvip/gox-core/runtime/app"
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	app "github.com/robertpanvip/gox-core/runtime/app"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 )
 
 // 构造一个用于 Present 的 Frame；Changes/Version/FullSync 由各用例指定。
-func presentFrame(root *gxscene.Node, ver uint64, changes ...gxscene.Change) *gxapp.Frame {
-	return &gxapp.Frame{Root: root, Version: ver, Changes: changes}
+func presentFrame(root *scene.Node, ver uint64, changes ...scene.Change) *app.Frame {
+	return &app.Frame{Root: root, Version: ver, Changes: changes}
 }
 
 // TestPresentNoChangeFastReuse：首帧 Present 全量绘制，第二帧无 Change 再 Present
 // 应走 O(1) 快速复用——paints 不增、reuses 增，且 log/hits 完整返回。
 func TestPresentNoChangeFastReuse(t *testing.T) {
 	w := NewWindow()
-	if err := w.Open(gxapp.WindowConfig{Width: 400, Height: 200}); err != nil {
+	if err := w.Open(app.WindowConfig{Width: 400, Height: 200}); err != nil {
 		t.Fatal(err)
 	}
 	defer w.Close()
@@ -49,7 +49,7 @@ func TestPresentNoChangeFastReuse(t *testing.T) {
 // TestPresentChangeForcesRedraw：带 ChangeSetText 的帧必须重绘，且反映新文本。
 func TestPresentChangeForcesRedraw(t *testing.T) {
 	w := NewWindow()
-	if err := w.Open(gxapp.WindowConfig{Width: 800, Height: 600}); err != nil {
+	if err := w.Open(app.WindowConfig{Width: 800, Height: 600}); err != nil {
 		t.Fatal(err)
 	}
 	defer w.Close()
@@ -58,10 +58,10 @@ func TestPresentChangeForcesRedraw(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var target *gxscene.Node
-	var walk func(*gxscene.Node)
-	walk = func(n *gxscene.Node) {
-		if n.Type == gxscene.NodeText && n.Text == "12345" {
+	var target *scene.Node
+	var walk func(*scene.Node)
+	walk = func(n *scene.Node) {
+		if n.Type == scene.NodeText && n.Text == "12345" {
 			target = n
 		}
 		for _, c := range n.Children {
@@ -73,7 +73,7 @@ func TestPresentChangeForcesRedraw(t *testing.T) {
 		t.Fatal("未找到目标文本节点")
 	}
 	target.Text = "1234567890"
-	ch := gxscene.Change{Kind: gxscene.ChangeSetText, NodeID: "x", Value: "1234567890"}
+	ch := scene.Change{Kind: scene.ChangeSetText, NodeID: "x", Value: "1234567890"}
 
 	if err := w.Present(presentFrame(root, 2, ch)); err != nil {
 		t.Fatal(err)
@@ -90,7 +90,7 @@ func TestPresentChangeForcesRedraw(t *testing.T) {
 // TestPresentFullSyncForcesRedraw：FullSync 即使无 Change 也必须全量重绘。
 func TestPresentFullSyncForcesRedraw(t *testing.T) {
 	w := NewWindow()
-	if err := w.Open(gxapp.WindowConfig{Width: 400, Height: 200}); err != nil {
+	if err := w.Open(app.WindowConfig{Width: 400, Height: 200}); err != nil {
 		t.Fatal(err)
 	}
 	defer w.Close()
@@ -113,16 +113,16 @@ func TestPresentFullSyncForcesRedraw(t *testing.T) {
 // TestPresentAnimationBlocksFastReuse：动画期间无 Change 也不能快速复用。
 func TestPresentAnimationBlocksFastReuse(t *testing.T) {
 	w := NewWindow()
-	if err := w.Open(gxapp.WindowConfig{Width: 400, Height: 200}); err != nil {
+	if err := w.Open(app.WindowConfig{Width: 400, Height: 200}); err != nil {
 		t.Fatal(err)
 	}
 	defer w.Close()
 	// 用 Render 构造带稳定 NodeID 的节点：Animator 只对 ID != NoNode 的节点登记动画。
-	n := gxscene.Render(gxscene.Template{Ops: []gxscene.Op{
-		{Code: gxscene.OpElem, Arg: "div"},
-		{Code: gxscene.OpAttr, Key: "transition", Arg: "width 1s linear"},
-		{Code: gxscene.OpAttr, Key: "width", Arg: "100"},
-		{Code: gxscene.OpClose},
+	n := scene.Render(scene.Template{Ops: []scene.Op{
+		{Code: scene.OpElem, Arg: "div"},
+		{Code: scene.OpAttr, Key: "transition", Arg: "width 1s linear"},
+		{Code: scene.OpAttr, Key: "width", Arg: "100"},
+		{Code: scene.OpClose},
 	}})
 	root := n.Root().Children[0]
 
@@ -131,7 +131,7 @@ func TestPresentAnimationBlocksFastReuse(t *testing.T) {
 	}
 	// 制造一个进行中的动画：改目标属性值并 Present（带 Change）触发动画登记。
 	root.Props["width"] = "200"
-	ch := gxscene.Change{Kind: gxscene.ChangeSetAttr, NodeID: "x", Key: "width", Value: "200"}
+	ch := scene.Change{Kind: scene.ChangeSetAttr, NodeID: "x", Key: "width", Value: "200"}
 	if err := w.Present(presentFrame(root, 2, ch)); err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +154,7 @@ func TestPresentAnimationBlocksFastReuse(t *testing.T) {
 // TestDrawPathUnchanged：老 Draw 路径不受 Present 改造影响，连续两帧仍复用。
 func TestDrawPathUnchanged(t *testing.T) {
 	w := NewWindow()
-	if err := w.Open(gxapp.WindowConfig{Width: 400, Height: 200}); err != nil {
+	if err := w.Open(app.WindowConfig{Width: 400, Height: 200}); err != nil {
 		t.Fatal(err)
 	}
 	defer w.Close()

@@ -8,18 +8,18 @@ import (
 	"path/filepath"
 	"testing"
 
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 	"github.com/robertpanvip/gox-core/runtime/probe"
 )
 
-func probeTestTree(log *[]string) *gxscene.Node {
+func probeTestTree(log *[]string) *scene.Node {
 	btn := elemNode("div", map[string]any{"gx-name": "buyBtn", "width": 120, "height": 44, "bg": "#f43f5e"})
 	btn.Handlers = map[string]any{
-		"onClick": func(ctx gxscene.EventContext) { *log = append(*log, "click") },
+		"onClick": func(ctx scene.EventContext) { *log = append(*log, "click") },
 	}
 	input := elemNode("input", map[string]any{"gx-name": "nameInput", "width": 160, "height": 32})
 	input.Handlers = map[string]any{
-		"onInput": func(ctx gxscene.EventContext) { *log = append(*log, "input:"+ctx.Synthetic.Value()) },
+		"onInput": func(ctx scene.EventContext) { *log = append(*log, "input:"+ctx.Synthetic.Value()) },
 	}
 	root := elemNode("div", map[string]any{"gx-name": "root", "width": 360, "height": 240, "bg": "#0f172a", "flex-direction": "column"},
 		elemNode("span", map[string]any{"font-size": 16, "color": "#e2e8f0"},
@@ -29,12 +29,12 @@ func probeTestTree(log *[]string) *gxscene.Node {
 		input,
 	)
 	// 分配 ID（模拟 host）
-	var id gxscene.NodeID = 1
+	var id scene.NodeID = 1
 	assignNodeIDs(root, &id)
 	return root
 }
 
-func assignNodeIDs(n *gxscene.Node, next *gxscene.NodeID) {
+func assignNodeIDs(n *scene.Node, next *scene.NodeID) {
 	if n.ID == 0 {
 		n.ID = *next
 		*next++
@@ -135,7 +135,7 @@ func TestProbeDriverP1InteractAndGolden(t *testing.T) {
 	root2 := probeTestTree(&log)
 	for _, n := range probe.FlattenTree(nil) { _ = n } // noop
 	root2.Props["bg"] = "#00ff00"
-	var id2 gxscene.NodeID = 1
+	var id2 scene.NodeID = 1
 	assignNodeIDs(root2, &id2)
 	if err := p.Load(root2, 360, 240); err != nil {
 		t.Fatal(err)
@@ -166,17 +166,17 @@ func strContains(s, sub string) bool {
 // TestProbeDriverClickChangesUI：点击 handler 直接改场景节点 props（模拟 signal），
 // 验证 P1 完整闭环：点击 → UI 变化 → Golden Diff 检出。
 func TestProbeDriverClickChangesUI(t *testing.T) {
-	var card *gxscene.Node
+	var card *scene.Node
 	log := []string{}
 	card = elemNode("div", map[string]any{"gx-name": "card", "width": 120, "height": 44, "bg": "#f43f5e"})
 	card.Handlers = map[string]any{
-		"onClick": func(ctx gxscene.EventContext) {
+		"onClick": func(ctx scene.EventContext) {
 			log = append(log, "click")
 			card.Props["bg"] = "#10b981" // 状态变化：红→绿
 		},
 	}
 	root := elemNode("div", map[string]any{"width": 360, "height": 240, "bg": "#ffffff"}, card)
-	var id gxscene.NodeID = 1
+	var id scene.NodeID = 1
 	assignNodeIDs(root, &id)
 
 	p := NewProbeDriver()

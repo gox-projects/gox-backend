@@ -2,8 +2,8 @@
 
 // Package androidbackend 是 gox-backend-rust 的 Android 能力接入层。
 //
-// 与桌面端 rustbackend.Backend 同构：实现 gxapp.Backend + 可选能力接口，装配层
-// 一行 gxapp.Use(androidbackend.NewBackend()) 即可注入。区别只在平台事件源——
+// 与桌面端 rustbackend.Backend 同构：实现 app.Backend + 可选能力接口，装配层
+// 一行 app.Use(androidbackend.NewBackend()) 即可注入。区别只在平台事件源——
 // Android 的生命周期/size/paint/touch 由 Kotlin 薄宿主（GameActivity + SurfaceView）
 // 经 JNI 转发，因此 Window 把这些事件以公开方法暴露，由装配层转发（见
 // Window.OnSurfaceReady / OnSurfaceLost / OnSize / OnPaint / OnTouch）。
@@ -21,27 +21,27 @@ package androidbackend
 import (
 	"errors"
 
-	gxapp "github.com/robertpanvip/gox-core/runtime/app"
+	app "github.com/robertpanvip/gox-core/runtime/app"
 )
 
 var errWindowNil = errors.New("androidbackend: NewWindow 返回 nil")
 
-// Backend 实现 gxapp.Backend 及可选能力接口。装配形态与桌面一致：
+// Backend 实现 app.Backend 及可选能力接口。装配形态与桌面一致：
 //
-//	handle := gxapp.Use(androidbackend.NewBackend())
+//	handle := app.Use(androidbackend.NewBackend())
 //	app, _ := handle.Render(func() any { return ui.Playground() }, cfg)
 //	win := handle.WindowOf(app).(*androidbackend.Window)
 type Backend struct{}
 
 var (
-	_ gxapp.Backend             = Backend{}
-	_ gxapp.BackendInitializer  = Backend{}
-	_ gxapp.BackendDescriptor   = Backend{}
-	_ gxapp.BackendCapabilities = Backend{}
+	_ app.Backend             = Backend{}
+	_ app.BackendInitializer  = Backend{}
+	_ app.BackendDescriptor   = Backend{}
+	_ app.BackendCapabilities = Backend{}
 )
 
 // NewBackend 返回 gx.use(Backend) 的注入点。
-func NewBackend() gxapp.Backend { return Backend{} }
+func NewBackend() app.Backend { return Backend{} }
 
 func (Backend) Name() string { return "android" }
 
@@ -55,8 +55,8 @@ func (Backend) InitBackend() error {
 
 func (Backend) ShutdownBackend() {}
 
-func (Backend) Describe() gxapp.BackendInfo {
-	return gxapp.BackendInfo{
+func (Backend) Describe() app.BackendInfo {
+	return app.BackendInfo{
 		Name:     "android",
 		Version:  Version(),
 		Protocol: "GRX3",
@@ -64,12 +64,12 @@ func (Backend) Describe() gxapp.BackendInfo {
 	}
 }
 
-func (Backend) Capabilities() gxapp.Capabilities {
-	return gxapp.Capabilities{Incremental: true}
+func (Backend) Capabilities() app.Capabilities {
+	return app.Capabilities{Incremental: true}
 }
 
 // NewWindow 为 Kotlin 宿主创建唯一窗口实例。
-func (Backend) NewWindow(cfg gxapp.WindowConfig) (gxapp.Window, error) {
+func (Backend) NewWindow(cfg app.WindowConfig) (app.Window, error) {
 	w := NewWindow()
 	if w == nil {
 		return nil, errWindowNil

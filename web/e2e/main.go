@@ -2,7 +2,7 @@
 
 // e2e/main.go：浏览器端 E2E 探针。
 //
-// 用真实的 gxweb（syscall/js 驱动）渲染一棵注册了全量新事件的场景树，
+// 用真实的 web（syscall/js 驱动）渲染一棵注册了全量新事件的场景树，
 // handler 把收到的 SyntheticEvent 字段序列化写入 window.__gxEvents。
 // playwright 在真实 Chromium 里派发 DOM 事件后读取该对象做断言——覆盖 native
 // 单测无法触及的 mapFiredEvent（js&&wasm 构建标签）字段提取逻辑。
@@ -12,9 +12,9 @@ import (
 	"encoding/json"
 	"syscall/js"
 
-	gxapp "github.com/robertpanvip/gox-core/runtime/app"
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
-	gxweb "github.com/gox-projects/gox-backend/web"
+	app "github.com/robertpanvip/gox-core/runtime/app"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
+	web "github.com/gox-projects/gox-backend/web"
 )
 
 // captured 是单个事件被 handler 捕获后写入 window 的结构。
@@ -33,8 +33,8 @@ func main() {
 	counts := map[string]int{}
 
 	// record 返回一个 handler：把合成事件的 Data 全量序列化写回 window。
-	record := func(name string) func(gxscene.EventContext) {
-		return func(ctx gxscene.EventContext) {
+	record := func(name string) func(scene.EventContext) {
+		return func(ctx scene.EventContext) {
 			counts[name]++
 			se := ctx.Synthetic
 			data := map[string]any{}
@@ -67,22 +67,22 @@ func main() {
 
 	// rebuildLocked 只遍历 root.Children 建元素，因此 root 必须是透明容器，
 	// 带 handler 的目标节点作为其子节点。否则目标节点不会被 build，监听也不会注册。
-	target := &gxscene.Node{
-		Type:     gxscene.NodeDiv,
+	target := &scene.Node{
+		Type:     scene.NodeDiv,
 		Kind:     "div",
 		ID:       2,
 		Props:    map[string]any{"width": 200, "height": 200},
 		Handlers: handlers,
 	}
-	root := &gxscene.Node{
-		Type:     gxscene.NodeDiv,
+	root := &scene.Node{
+		Type:     scene.NodeDiv,
 		Kind:     "#frag",
 		ID:       1,
-		Children: []*gxscene.Node{target},
+		Children: []*scene.Node{target},
 	}
 
-	w := gxweb.MustOpen("#root")
-	if err := w.Open(gxapp.DefaultConfig()); err != nil {
+	w := web.MustOpen("#root")
+	if err := w.Open(app.DefaultConfig()); err != nil {
 		js.Global().Set("__gxError", err.Error())
 		js.Global().Set("__gxReady", true)
 		return

@@ -1,11 +1,11 @@
 //go:build !js || !wasm
 
-package gxweb
+package web
 
 // offscreen_driver.go：Web 后端对 probe.AppDriver 的实现（架构整改阶段 6）。
 //
 // 设计要点（严格遵守诚实原则）：
-//  1. LoadApp 走 gxapp.OpenWith(cfg, webWindow) + app.Render(blueprint.Build)——
+//  1. LoadApp 走 app.OpenWith(cfg, webWindow) + app.Render(blueprint.Build)——
 //     组件生命周期、signal/effect、首帧绘制全程走正常链路，不绕过、不 mock；
 //     与 Skia/Rust/GPUI 的 AppDriver 语义一致，真实应用可跨后端跑同一脚本。
 //  2. Web 的"渲染"是 DOM 镜像（memDriver），不是光栅像素：用独立 RenderModeDOMMirror
@@ -21,7 +21,7 @@ package gxweb
 import (
 	"fmt"
 
-	gxapp "github.com/robertpanvip/gox-core/runtime/app"
+	app "github.com/robertpanvip/gox-core/runtime/app"
 	"github.com/robertpanvip/gox-core/runtime/probe"
 )
 
@@ -38,13 +38,13 @@ func (p *ProbeDriver) LoadApp(blueprint *probe.AppBlueprint, cfg probe.Offscreen
 		return fmt.Errorf("web offscreen: 应用 %q 不支持: %s", blueprint.Name, blueprint.UnsupportedReason)
 	}
 
-	// 用 memDriver 构造 Web Window，注入 gxapp 生命周期。
+	// 用 memDriver 构造 Web Window，注入 app 生命周期。
 	d := newMemDriver()
 	w := NewWithDriver(d)
-	wcfg := gxapp.WindowConfig{
+	wcfg := app.WindowConfig{
 		Title: blueprint.Title, Width: cfg.Width, Height: cfg.Height, Backend: "web",
 	}
-	app, err := gxapp.OpenWith(wcfg, w)
+	app, err := app.OpenWith(wcfg, w)
 	if err != nil {
 		return fmt.Errorf("web offscreen OpenWith: %w", err)
 	}

@@ -4,11 +4,11 @@ import (
 	"fmt"
 	"time"
 
-	gxapp "github.com/robertpanvip/gox-core/runtime/app"
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	app "github.com/robertpanvip/gox-core/runtime/app"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 )
 
-// 本文件让 skia.Window 实现 gxapp.FramePresenter，消费 Host 的增量变更流。
+// 本文件让 skia.Window 实现 app.FramePresenter，消费 Host 的增量变更流。
 //
 // 背景：skia 的帧缓存（framecache.go）原本挂在 Window.Draw 老路径上，每帧都要
 // snapshotTree(root) 全量遍历整棵树拍内容快照（O(N) + 字符串拼接）才能判断
@@ -28,10 +28,10 @@ import (
 // Animator.Active() 显式排除。FullSync 是丢帧恢复的兜底，必须全量。
 //
 // Draw 老路径完全不动：headless 测试、PaintTo/PaintToCached 调用方零影响。
-var _ gxapp.FramePresenter = (*Window)(nil)
+var _ app.FramePresenter = (*Window)(nil)
 
-// Present 实现 gxapp.FramePresenter：按 Frame 的变更信息提交一帧。
-func (w *Window) Present(frame *gxapp.Frame) error {
+// Present 实现 app.FramePresenter：按 Frame 的变更信息提交一帧。
+func (w *Window) Present(frame *app.Frame) error {
 	if frame == nil {
 		return w.Draw(nil)
 	}
@@ -74,9 +74,9 @@ func (w *Window) Present(frame *gxapp.Frame) error {
 	w.frames++
 
 	// 回流实测尺寸，锁外投递（PublishMeasured 会写 signal，锁内会重入）。
-	measured := append([]gxscene.Measured(nil), w.cache.lastMeasured...)
+	measured := append([]scene.Measured(nil), w.cache.lastMeasured...)
 	w.mu.Unlock()
 
-	gxscene.PublishMeasured(measured)
+	scene.PublishMeasured(measured)
 	return nil
 }

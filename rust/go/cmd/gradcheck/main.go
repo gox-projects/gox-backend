@@ -11,24 +11,24 @@ import (
 	"time"
 
 	rb "github.com/gox-projects/gox-backend/rust/go"
-	gxapp "github.com/robertpanvip/gox-core/runtime/app"
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	app "github.com/robertpanvip/gox-core/runtime/app"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 )
 
 // gradientText 造一个 gradient-text 标记 + 渐变 bg 的 span，文本为子节点。
 // 与编辑器 gx-code-line 的结构完全一致（见 examples/playground/ui/editor.gx）。
-func gradientText(text, grad string) *gxscene.Instance {
-	return gxscene.Render(gxscene.Template{
-		Ops: []gxscene.Op{
-			{Code: gxscene.OpElem, Arg: "span"},
-			{Code: gxscene.OpAttr, Key: "white-space", Arg: "pre"},
-			{Code: gxscene.OpAttr, Key: "font-size", Arg: "28"},
-			{Code: gxscene.OpAttr, Key: "height", Arg: "44"},
-			{Code: gxscene.OpAttr, Key: "color", Arg: "#ffffff"},
-			{Code: gxscene.OpAttr, Key: "gradient-text", Arg: "1"},
-			{Code: gxscene.OpAttr, Key: "bg", Arg: grad},
-			{Code: gxscene.OpDynChild, Slot: 0},
-			{Code: gxscene.OpClose},
+func gradientText(text, grad string) *scene.Instance {
+	return scene.Render(scene.Template{
+		Ops: []scene.Op{
+			{Code: scene.OpElem, Arg: "span"},
+			{Code: scene.OpAttr, Key: "white-space", Arg: "pre"},
+			{Code: scene.OpAttr, Key: "font-size", Arg: "28"},
+			{Code: scene.OpAttr, Key: "height", Arg: "44"},
+			{Code: scene.OpAttr, Key: "color", Arg: "#ffffff"},
+			{Code: scene.OpAttr, Key: "gradient-text", Arg: "1"},
+			{Code: scene.OpAttr, Key: "bg", Arg: grad},
+			{Code: scene.OpDynChild, Slot: 0},
+			{Code: scene.OpClose},
 		},
 		N: 1,
 	}, func() any { return text })
@@ -36,28 +36,28 @@ func gradientText(text, grad string) *gxscene.Instance {
 
 func main() {
 	// 接入层装配：gx.use(Backend) → Use(接口值) + 逐窗 Render。
-	handle := gxapp.Use(rb.NewBackend())
+	handle := app.Use(rb.NewBackend())
 	build := func() any {
-		return gxscene.Render(gxscene.Template{
-			Ops: []gxscene.Op{
-				{Code: gxscene.OpElem, Arg: "div"},
-				{Code: gxscene.OpAttr, Key: "width", Arg: "620"},
-				{Code: gxscene.OpAttr, Key: "height", Arg: "260"},
-				{Code: gxscene.OpAttr, Key: "bg", Arg: "#0b1020"},
-				{Code: gxscene.OpAttr, Key: "flex-direction", Arg: "column"},
-				{Code: gxscene.OpAttr, Key: "padding", Arg: "20"},
-				{Code: gxscene.OpAttr, Key: "gap", Arg: "14"},
+		return scene.Render(scene.Template{
+			Ops: []scene.Op{
+				{Code: scene.OpElem, Arg: "div"},
+				{Code: scene.OpAttr, Key: "width", Arg: "620"},
+				{Code: scene.OpAttr, Key: "height", Arg: "260"},
+				{Code: scene.OpAttr, Key: "bg", Arg: "#0b1020"},
+				{Code: scene.OpAttr, Key: "flex-direction", Arg: "column"},
+				{Code: scene.OpAttr, Key: "padding", Arg: "20"},
+				{Code: scene.OpAttr, Key: "gap", Arg: "14"},
 				// ① 分段渐变文字：每字符 2ch，红[0,2) 绿[2,4) 蓝[4,6)
-				{Code: gxscene.OpElem, Arg: "div"},
-				{Code: gxscene.OpDynChild, Slot: 0},
-				{Code: gxscene.OpClose},
+				{Code: scene.OpElem, Arg: "div"},
+				{Code: scene.OpDynChild, Slot: 0},
+				{Code: scene.OpClose},
 				// ② 平滑渐变背景块：90deg 红→蓝，宽 300 高 60
-				{Code: gxscene.OpElem, Arg: "div"},
-				{Code: gxscene.OpAttr, Key: "width", Arg: "300"},
-				{Code: gxscene.OpAttr, Key: "height", Arg: "60"},
-				{Code: gxscene.OpAttr, Key: "bg", Arg: "linear-gradient(90deg, #ff0000 0%, #0000ff 100%)"},
-				{Code: gxscene.OpClose},
-				{Code: gxscene.OpClose},
+				{Code: scene.OpElem, Arg: "div"},
+				{Code: scene.OpAttr, Key: "width", Arg: "300"},
+				{Code: scene.OpAttr, Key: "height", Arg: "60"},
+				{Code: scene.OpAttr, Key: "bg", Arg: "linear-gradient(90deg, #ff0000 0%, #0000ff 100%)"},
+				{Code: scene.OpClose},
+				{Code: scene.OpClose},
 			},
 			N: 1,
 		}, func() any {
@@ -66,7 +66,7 @@ func main() {
 		})
 	}
 
-	app, err := handle.Render(build, gxapp.WindowConfig{Title: "GradCheck", Width: 620, Height: 260})
+	app, err := handle.Render(build, app.WindowConfig{Title: "GradCheck", Width: 620, Height: 260})
 	if err != nil {
 		panic(err)
 	}

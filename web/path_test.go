@@ -1,4 +1,4 @@
-package gxweb
+package web
 
 import (
 	"reflect"

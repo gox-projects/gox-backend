@@ -4,18 +4,18 @@ import (
 	"errors"
 	"sync"
 
-	gxapp "github.com/robertpanvip/gox-core/runtime/app"
+	app "github.com/robertpanvip/gox-core/runtime/app"
 )
 
-// Backend 实现 gxapp.Backend 接口：接入层按接口形状注入，核心零依赖本包。
+// Backend 实现 app.Backend 接口：接入层按接口形状注入，核心零依赖本包。
 //
 // 装配形态（对应 GX 的 gx.use(Backend)）：
 //
-//	app := gxapp.Use(rustbackend.NewBackend())
+//	app := app.Use(rustbackend.NewBackend())
 //	app.Render(func() any { return ui.App() },
-//	    gxapp.WindowConfig{Title: "Main Window", Width: 1200, Height: 800})
+//	    app.WindowConfig{Title: "Main Window", Width: 1200, Height: 800})
 //	app.Render(func() any { return ui.Settings() },
-//	    gxapp.WindowConfig{Title: "Settings", Width: 600, Height: 400})
+//	    app.WindowConfig{Title: "Settings", Width: 600, Height: 400})
 //	app.Run() // 全部窗口退出才返回
 //
 // 每扇窗口调用一次 NewWindow，得到独立 Window 实例（独立事件泵 / 渲染上下文）。
@@ -26,13 +26,13 @@ var errBackendWindowNil = errors.New("rustbackend: 创建窗口失败")
 
 type Backend struct{}
 
-// 确保满足接入接口（gxapp.Backend）。
-var _ gxapp.Backend = Backend{}
+// 确保满足接入接口（app.Backend）。
+var _ app.Backend = Backend{}
 
 // Name 返回后端标识（故障归因 Fault.Backend / 调试输出用）。
 func (Backend) Name() string { return "rust" }
 
-// ---- 可选能力段（gxapp.BackendInitializer / BackendDescriptor /
+// ---- 可选能力段（app.BackendInitializer / BackendDescriptor /
 // BackendCapabilities，Host 装配时探测注入）----
 
 // initOnce：进程级 Init 幂等保护（InitBackend 首次生效，重复调用零开销）。
@@ -56,8 +56,8 @@ func (Backend) ShutdownBackend() {}
 
 // Describe 实现可选描述接口：版本串来自 C ABI gx_window_version，
 // 协议标识与渲染器为静态声明（与构建 feature 对应）。
-func (Backend) Describe() gxapp.BackendInfo {
-	return gxapp.BackendInfo{
+func (Backend) Describe() app.BackendInfo {
+	return app.BackendInfo{
 		Name:     "rust",
 		Version:  Version(),
 		Protocol: "GRX3",
@@ -71,8 +71,8 @@ func (Backend) Describe() gxapp.BackendInfo {
 // VSyncControl=true：gx_window_set_vsync 运行时切换 Fifo/Mailbox/Immediate
 // （P4.5 高刷专项；Fifo 默认对齐屏幕刷新率，Mailbox 视驱动支持）；
 // MousePassthrough=false：XShape 命中形状未接线。
-func (Backend) Capabilities() gxapp.Capabilities {
-	return gxapp.Capabilities{
+func (Backend) Capabilities() app.Capabilities {
+	return app.Capabilities{
 		Incremental:      true,
 		Transparent:      true,
 		MousePassthrough: true,
@@ -80,7 +80,7 @@ func (Backend) Capabilities() gxapp.Capabilities {
 }
 
 // NewWindow 为一扇窗口创建独立 Window 实例。窗口配置在 Open 阶段（Host 装配）传入。
-func (Backend) NewWindow(cfg gxapp.WindowConfig) (gxapp.Window, error) {
+func (Backend) NewWindow(cfg app.WindowConfig) (app.Window, error) {
 	w := NewWindow()
 	if w == nil {
 		return nil, errBackendWindowNil
@@ -89,4 +89,4 @@ func (Backend) NewWindow(cfg gxapp.WindowConfig) (gxapp.Window, error) {
 }
 
 // NewBackend 返回 rustbackend 的接入接口值（gx.use(Backend) 的注入点）。
-func NewBackend() gxapp.Backend { return Backend{} }
+func NewBackend() app.Backend { return Backend{} }

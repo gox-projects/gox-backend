@@ -4,56 +4,56 @@ import (
 	"fmt"
 	"testing"
 
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 )
 
 // makeBenchTree 构造 n 张卡片 + n 个文本的场景树，规模可控。
 // 结构：root(column) → [title text, row → n×(card div → 2 text), input div → text]
-func makeBenchTree(n int) *gxscene.Node {
-	ops := []gxscene.Op{
-		{Code: gxscene.OpElem, Arg: "div"},
-		{Code: gxscene.OpAttr, Key: "flex-direction", Arg: "column"},
-		{Code: gxscene.OpAttr, Key: "width", Arg: "760"},
-		{Code: gxscene.OpAttr, Key: "padding", Arg: "20"},
-		{Code: gxscene.OpAttr, Key: "align-items", Arg: "center"},
-		{Code: gxscene.OpElem, Arg: "div"},
-		{Code: gxscene.OpAttr, Key: "color", Arg: "#e2e8f0"},
-		{Code: gxscene.OpAttr, Key: "font-size", Arg: "26"},
-		{Code: gxscene.OpChildText, Arg: "Benchmark Dashboard"},
-		{Code: gxscene.OpClose},
-		{Code: gxscene.OpElem, Arg: "div"}, // row
-		{Code: gxscene.OpAttr, Key: "flex-direction", Arg: "row"},
-		{Code: gxscene.OpAttr, Key: "gap", Arg: "12"},
+func makeBenchTree(n int) *scene.Node {
+	ops := []scene.Op{
+		{Code: scene.OpElem, Arg: "div"},
+		{Code: scene.OpAttr, Key: "flex-direction", Arg: "column"},
+		{Code: scene.OpAttr, Key: "width", Arg: "760"},
+		{Code: scene.OpAttr, Key: "padding", Arg: "20"},
+		{Code: scene.OpAttr, Key: "align-items", Arg: "center"},
+		{Code: scene.OpElem, Arg: "div"},
+		{Code: scene.OpAttr, Key: "color", Arg: "#e2e8f0"},
+		{Code: scene.OpAttr, Key: "font-size", Arg: "26"},
+		{Code: scene.OpChildText, Arg: "Benchmark Dashboard"},
+		{Code: scene.OpClose},
+		{Code: scene.OpElem, Arg: "div"}, // row
+		{Code: scene.OpAttr, Key: "flex-direction", Arg: "row"},
+		{Code: scene.OpAttr, Key: "gap", Arg: "12"},
 	}
 	for i := 0; i < n; i++ {
 		ops = append(ops,
-			gxscene.Op{Code: gxscene.OpElem, Arg: "div"},
-			gxscene.Op{Code: gxscene.OpAttr, Key: "bg", Arg: "#141b33"},
-			gxscene.Op{Code: gxscene.OpAttr, Key: "width", Arg: "200"},
-			gxscene.Op{Code: gxscene.OpAttr, Key: "height", Arg: "96"},
-			gxscene.Op{Code: gxscene.OpAttr, Key: "padding", Arg: "14"},
-			gxscene.Op{Code: gxscene.OpAttr, Key: "border-radius", Arg: "12"},
-			gxscene.Op{Code: gxscene.OpElem, Arg: "div"},
-			gxscene.Op{Code: gxscene.OpAttr, Key: "color", Arg: "#94a3b8"},
-			gxscene.Op{Code: gxscene.OpAttr, Key: "font-size", Arg: "14"},
-			gxscene.Op{Code: gxscene.OpChildText, Arg: fmt.Sprintf("metric %d", i)},
-			gxscene.Op{Code: gxscene.OpClose},
-			gxscene.Op{Code: gxscene.OpElem, Arg: "div"},
-			gxscene.Op{Code: gxscene.OpAttr, Key: "color", Arg: "#2dd4bf"},
-			gxscene.Op{Code: gxscene.OpAttr, Key: "font-size", Arg: "28"},
-			gxscene.Op{Code: gxscene.OpChildText, Arg: fmt.Sprintf("%d", 1000+i)},
-			gxscene.Op{Code: gxscene.OpClose},
-			gxscene.Op{Code: gxscene.OpClose},
+			scene.Op{Code: scene.OpElem, Arg: "div"},
+			scene.Op{Code: scene.OpAttr, Key: "bg", Arg: "#141b33"},
+			scene.Op{Code: scene.OpAttr, Key: "width", Arg: "200"},
+			scene.Op{Code: scene.OpAttr, Key: "height", Arg: "96"},
+			scene.Op{Code: scene.OpAttr, Key: "padding", Arg: "14"},
+			scene.Op{Code: scene.OpAttr, Key: "border-radius", Arg: "12"},
+			scene.Op{Code: scene.OpElem, Arg: "div"},
+			scene.Op{Code: scene.OpAttr, Key: "color", Arg: "#94a3b8"},
+			scene.Op{Code: scene.OpAttr, Key: "font-size", Arg: "14"},
+			scene.Op{Code: scene.OpChildText, Arg: fmt.Sprintf("metric %d", i)},
+			scene.Op{Code: scene.OpClose},
+			scene.Op{Code: scene.OpElem, Arg: "div"},
+			scene.Op{Code: scene.OpAttr, Key: "color", Arg: "#2dd4bf"},
+			scene.Op{Code: scene.OpAttr, Key: "font-size", Arg: "28"},
+			scene.Op{Code: scene.OpChildText, Arg: fmt.Sprintf("%d", 1000+i)},
+			scene.Op{Code: scene.OpClose},
+			scene.Op{Code: scene.OpClose},
 		)
 	}
 	ops = append(ops,
-		gxscene.Op{Code: gxscene.OpClose}, // row
-		gxscene.Op{Code: gxscene.OpClose}, // root
+		scene.Op{Code: scene.OpClose}, // row
+		scene.Op{Code: scene.OpClose}, // root
 	)
-	return gxscene.Render(gxscene.Template{Ops: ops}).Root()
+	return scene.Render(scene.Template{Ops: ops}).Root()
 }
 
-func countBenchNodes(n *gxscene.Node) int {
+func countBenchNodes(n *scene.Node) int {
 	c := 1
 	for _, x := range n.Children {
 		c += countBenchNodes(x)

@@ -1,12 +1,12 @@
-package gxweb
+package web
 
 import (
 	"strconv"
 	"strings"
 	"testing"
 
-	gxapp "github.com/robertpanvip/gox-core/runtime/app"
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	app "github.com/robertpanvip/gox-core/runtime/app"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 )
 
 func TestSelectionVars(t *testing.T) {
@@ -430,10 +430,10 @@ func TestRNShadowCSS(t *testing.T) {
 func TestRNShadowSetAttr(t *testing.T) {
 	d := newMemDriver()
 	w := NewWithDriver(d)
-	if err := w.Open(gxapp.DefaultConfig()); err != nil {
+	if err := w.Open(app.DefaultConfig()); err != nil {
 		t.Fatal(err)
 	}
-	id := d.Create("div", gxscene.NodeID(1))
+	id := d.Create("div", scene.NodeID(1))
 	// 乱序到达：radius → color → opacity → offset-y → offset-x
 	d.SetAttr(id, "shadow-radius", "2")
 	d.SetAttr(id, "shadow-color", "gray")
@@ -467,10 +467,10 @@ func TestPaddingEdgeSidesStyleKeys(t *testing.T) {
 func TestRNPaddingShorthandSetAttr(t *testing.T) {
 	d := newMemDriver()
 	w := NewWithDriver(d)
-	if err := w.Open(gxapp.DefaultConfig()); err != nil {
+	if err := w.Open(app.DefaultConfig()); err != nil {
 		t.Fatal(err)
 	}
-	id := d.Create("div", gxscene.NodeID(1))
+	id := d.Create("div", scene.NodeID(1))
 	d.SetAttr(id, "padding-horizontal", "20")
 	d.SetAttr(id, "padding-vertical", "10")
 	st := d.elements[id].styles
@@ -492,10 +492,10 @@ func TestRNPaddingShorthandSetAttr(t *testing.T) {
 func TestRNShadowExplicitPriority(t *testing.T) {
 	d := newMemDriver()
 	w := NewWithDriver(d)
-	if err := w.Open(gxapp.DefaultConfig()); err != nil {
+	if err := w.Open(app.DefaultConfig()); err != nil {
 		t.Fatal(err)
 	}
-	id := d.Create("div", gxscene.NodeID(1))
+	id := d.Create("div", scene.NodeID(1))
 	d.SetAttr(id, "shadow-color", "gray")
 	d.SetAttr(id, "shadow-offset-x", "1.5")
 	d.SetAttr(id, "box-shadow", "0 2px 4px 0 rgba(0,0,0,0.3)")

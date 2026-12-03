@@ -18,54 +18,54 @@ import (
 	"time"
 
 	rb "github.com/gox-projects/gox-backend/rust/go"
-	gxapp "github.com/robertpanvip/gox-core/runtime/app"
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	app "github.com/robertpanvip/gox-core/runtime/app"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 )
 
 var procMainStart = time.Now()
 
-func buildScene() gxscene.Node {
-	ops := []gxscene.Op{
-		{Code: gxscene.OpElem, Arg: "div"},
-		{Code: gxscene.OpAttr, Key: "flex-direction", Arg: "column"},
-		{Code: gxscene.OpAttr, Key: "width", Arg: "760"},
-		{Code: gxscene.OpAttr, Key: "padding", Arg: "20"},
-		{Code: gxscene.OpAttr, Key: "align-items", Arg: "center"},
-		{Code: gxscene.OpElem, Arg: "div"},
-		{Code: gxscene.OpAttr, Key: "color", Arg: "#e2e8f0"},
-		{Code: gxscene.OpAttr, Key: "font-size", Arg: "26"},
-		{Code: gxscene.OpChildText, Arg: "Startup Benchmark"},
-		{Code: gxscene.OpClose},
-		{Code: gxscene.OpElem, Arg: "div"},
-		{Code: gxscene.OpAttr, Key: "flex-direction", Arg: "row"},
-		{Code: gxscene.OpAttr, Key: "gap", Arg: "14"},
+func buildScene() scene.Node {
+	ops := []scene.Op{
+		{Code: scene.OpElem, Arg: "div"},
+		{Code: scene.OpAttr, Key: "flex-direction", Arg: "column"},
+		{Code: scene.OpAttr, Key: "width", Arg: "760"},
+		{Code: scene.OpAttr, Key: "padding", Arg: "20"},
+		{Code: scene.OpAttr, Key: "align-items", Arg: "center"},
+		{Code: scene.OpElem, Arg: "div"},
+		{Code: scene.OpAttr, Key: "color", Arg: "#e2e8f0"},
+		{Code: scene.OpAttr, Key: "font-size", Arg: "26"},
+		{Code: scene.OpChildText, Arg: "Startup Benchmark"},
+		{Code: scene.OpClose},
+		{Code: scene.OpElem, Arg: "div"},
+		{Code: scene.OpAttr, Key: "flex-direction", Arg: "row"},
+		{Code: scene.OpAttr, Key: "gap", Arg: "14"},
 	}
 	for i := 0; i < 10; i++ {
 		ops = append(ops,
-			gxscene.Op{Code: gxscene.OpElem, Arg: "div"},
-			gxscene.Op{Code: gxscene.OpAttr, Key: "bg", Arg: "#141b33"},
-			gxscene.Op{Code: gxscene.OpAttr, Key: "width", Arg: "208"},
-			gxscene.Op{Code: gxscene.OpAttr, Key: "height", Arg: "96"},
-			gxscene.Op{Code: gxscene.OpAttr, Key: "border-radius", Arg: "12"},
-			gxscene.Op{Code: gxscene.OpElem, Arg: "div"},
-			gxscene.Op{Code: gxscene.OpAttr, Key: "color", Arg: "#2dd4bf"},
-			gxscene.Op{Code: gxscene.OpAttr, Key: "font-size", Arg: "28"},
-			gxscene.Op{Code: gxscene.OpChildText, Arg: fmt.Sprintf("metric %d", i)},
-			gxscene.Op{Code: gxscene.OpClose},
-			gxscene.Op{Code: gxscene.OpClose},
+			scene.Op{Code: scene.OpElem, Arg: "div"},
+			scene.Op{Code: scene.OpAttr, Key: "bg", Arg: "#141b33"},
+			scene.Op{Code: scene.OpAttr, Key: "width", Arg: "208"},
+			scene.Op{Code: scene.OpAttr, Key: "height", Arg: "96"},
+			scene.Op{Code: scene.OpAttr, Key: "border-radius", Arg: "12"},
+			scene.Op{Code: scene.OpElem, Arg: "div"},
+			scene.Op{Code: scene.OpAttr, Key: "color", Arg: "#2dd4bf"},
+			scene.Op{Code: scene.OpAttr, Key: "font-size", Arg: "28"},
+			scene.Op{Code: scene.OpChildText, Arg: fmt.Sprintf("metric %d", i)},
+			scene.Op{Code: scene.OpClose},
+			scene.Op{Code: scene.OpClose},
 		)
 	}
-	ops = append(ops, gxscene.Op{Code: gxscene.OpClose}, gxscene.Op{Code: gxscene.OpClose})
-	return *gxscene.Render(gxscene.Template{Ops: ops}).Root()
+	ops = append(ops, scene.Op{Code: scene.OpClose}, scene.Op{Code: scene.OpClose})
+	return *scene.Render(scene.Template{Ops: ops}).Root()
 }
 
 func main() {
 	ms := func(t time.Time) float64 { return float64(t.Sub(procMainStart).Microseconds()) / 1000.0 }
 
 	// 接入层装配：gx.use(Backend) → Use(接口值) + 逐窗 Render。
-	handle := gxapp.Use(rb.NewBackend())
+	handle := app.Use(rb.NewBackend())
 	app, err := handle.Render(func() any { return buildScene() },
-		gxapp.WindowConfig{Title: "startupbench", Width: 760, Height: 560})
+		app.WindowConfig{Title: "startupbench", Width: 760, Height: 560})
 	if err != nil {
 		fmt.Println("ERR open:", err)
 		os.Exit(1)

@@ -6,18 +6,18 @@ package skia
 import (
 	"testing"
 
-	gxapp "github.com/robertpanvip/gox-core/runtime/app"
+	app "github.com/robertpanvip/gox-core/runtime/app"
 	"github.com/robertpanvip/gox-core/runtime/canvas"
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 )
 
-func canvasTemplate(ops string) gxscene.Template {
-	return gxscene.Template{Ops: []gxscene.Op{
-		{Code: gxscene.OpElem, Arg: "canvas"},
-		{Code: gxscene.OpAttr, Key: "width", Arg: "200"},
-		{Code: gxscene.OpAttr, Key: "height", Arg: "150"},
-		{Code: gxscene.OpAttr, Key: canvas.PropKey, Arg: ops},
-		{Code: gxscene.OpClose},
+func canvasTemplate(ops string) scene.Template {
+	return scene.Template{Ops: []scene.Op{
+		{Code: scene.OpElem, Arg: "canvas"},
+		{Code: scene.OpAttr, Key: "width", Arg: "200"},
+		{Code: scene.OpAttr, Key: "height", Arg: "150"},
+		{Code: scene.OpAttr, Key: canvas.PropKey, Arg: ops},
+		{Code: scene.OpClose},
 	}}
 }
 
@@ -29,11 +29,11 @@ func TestCanvasDrawsOps(t *testing.T) {
 		{Kind: canvas.OpPath, D: "M0 0 L20 20 L40 0 Z", Fill: "green"},
 	})
 	w := NewWindow()
-	if err := w.Open(gxapp.WindowConfig{Width: 300, Height: 250}); err != nil {
+	if err := w.Open(app.WindowConfig{Width: 300, Height: 250}); err != nil {
 		t.Fatal(err)
 	}
 	defer w.Close()
-	if err := w.Draw(gxscene.Render(canvasTemplate(ops)).Root()); err != nil {
+	if err := w.Draw(scene.Render(canvasTemplate(ops)).Root()); err != nil {
 		t.Fatal(err)
 	}
 	log := w.DrawLog()
@@ -44,12 +44,12 @@ func TestCanvasDrawsOps(t *testing.T) {
 
 func TestCanvasEmptyOpsDegrades(t *testing.T) {
 	w := NewWindow()
-	if err := w.Open(gxapp.WindowConfig{Width: 100, Height: 100}); err != nil {
+	if err := w.Open(app.WindowConfig{Width: 100, Height: 100}); err != nil {
 		t.Fatal(err)
 	}
 	defer w.Close()
 	for _, ops := range []string{"", "not json", "[]"} {
-		if err := w.Draw(gxscene.Render(canvasTemplate(ops)).Root()); err != nil {
+		if err := w.Draw(scene.Render(canvasTemplate(ops)).Root()); err != nil {
 			t.Fatalf("ops=%q: %v", ops, err)
 		}
 		if w.DrawLog().Find("canvas", "canvas") != 0 {

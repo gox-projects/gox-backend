@@ -8,17 +8,17 @@ import (
 	"testing"
 	"time"
 
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 	"github.com/robertpanvip/gox-core/runtime/router"
-	gxapp "github.com/robertpanvip/gox-core/runtime/app"
+	app "github.com/robertpanvip/gox-core/runtime/app"
 )
 
 func routerView(label string) router.View {
-	return func(r *router.Router) *gxscene.Instance {
-		return gxscene.Render(gxscene.Template{Ops: []gxscene.Op{
-			{Code: gxscene.OpElem, Arg: "div"},
-			{Code: gxscene.OpChildText, Arg: label},
-			{Code: gxscene.OpClose},
+	return func(r *router.Router) *scene.Instance {
+		return scene.Render(scene.Template{Ops: []scene.Op{
+			{Code: scene.OpElem, Arg: "div"},
+			{Code: scene.OpChildText, Arg: label},
+			{Code: scene.OpClose},
 		}})
 	}
 }
@@ -29,7 +29,7 @@ func TestRouterSkiaRenderAndSwitch(t *testing.T) {
 	r.Register("/about", routerView("ABOUT"))
 
 	w := NewWindow()
-	if err := w.Open(gxapp.WindowConfig{Width: 200, Height: 100}); err != nil {
+	if err := w.Open(app.WindowConfig{Width: 200, Height: 100}); err != nil {
 		t.Fatal(err)
 	}
 	defer w.Close()

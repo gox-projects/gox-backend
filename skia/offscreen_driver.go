@@ -3,7 +3,7 @@ package skia
 // offscreen_driver.go：Skia 离屏后端对 probe.AppDriver 的实现。
 //
 // 设计要点（严格遵守 Offscreen 架构约束）：
-//  1. LoadApp 走 gxapp.OpenWith(cfg, window) + app.Render(blueprint.Build)——
+//  1. LoadApp 走 app.OpenWith(cfg, window) + app.Render(blueprint.Build)——
 //     组件生命周期、signal/effect、首帧绘制全部走正常链路，不绕过、不 mock；
 //  2. 复用 Window 的同一套 raster 绘制（Draw/renderCached），不为测试另写渲染；
 //  3. 固定时钟注入（SetClock）保证动画/transition 截图可重复；
@@ -17,14 +17,14 @@ import (
 	"fmt"
 	"time"
 
-	gxapp "github.com/robertpanvip/gox-core/runtime/app"
+	app "github.com/robertpanvip/gox-core/runtime/app"
 	"github.com/robertpanvip/gox-core/runtime/probe"
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 )
 
-// offscreenApp 持有通过 gxapp 生命周期装载的真实应用。
+// offscreenApp 持有通过 app 生命周期装载的真实应用。
 type offscreenApp struct {
-	app      *gxapp.App
+	app      *app.App
 	blueprint *probe.AppBlueprint
 	cfg      probe.OffscreenConfig
 }
@@ -52,7 +52,7 @@ func (p *ProbeDriver) LoadApp(blueprint *probe.AppBlueprint, cfg probe.Offscreen
 
 	// 关闭旧会话（先建新的再关旧的，避免失败时丢状态；与 Load 语义一致）。
 	nw := NewWindow()
-	wcfg := gxapp.WindowConfig{
+	wcfg := app.WindowConfig{
 		Title:  blueprint.Title,
 		Width:  cfg.Width,
 		Height: cfg.Height,
@@ -64,7 +64,7 @@ func (p *ProbeDriver) LoadApp(blueprint *probe.AppBlueprint, cfg probe.Offscreen
 		nw.SetClock(func() time.Time { return fixed })
 	}
 
-	app, err := gxapp.OpenWith(wcfg, nw)
+	app, err := app.OpenWith(wcfg, nw)
 	if err != nil {
 		return fmt.Errorf("skia offscreen OpenWith: %w", err)
 	}
@@ -228,7 +228,7 @@ func (p *ProbeDriver) WaitIdle() error {
 	return nil
 }
 
-// closeSession 关闭 gxapp 应用与 window（幂等）。
+// closeSession 关闭 app 应用与 window（幂等）。
 func (p *ProbeDriver) closeSession() {
 	if p.app != nil {
 		_ = p.app.Close()
@@ -246,5 +246,5 @@ func (p *ProbeDriver) closeSession() {
 // 编译期断言：ProbeDriver 满足 probe.AppDriver。
 var _ probe.AppDriver = (*ProbeDriver)(nil)
 
-// ensure gxscene import used (root type): 保留显式引用以防未来重构丢失。
-var _ *gxscene.Node
+// ensure scene import used (root type): 保留显式引用以防未来重构丢失。
+var _ *scene.Node

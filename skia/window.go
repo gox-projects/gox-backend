@@ -6,11 +6,11 @@ import (
 	"time"
 
 	sk "github.com/gox-projects/gox-backend/third_party/skia/compat"
-	gxapp "github.com/robertpanvip/gox-core/runtime/app"
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	app "github.com/robertpanvip/gox-core/runtime/app"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 )
 
-// Window 实现 gxapp.Window：一个基于纯 Go Skia 渲染后端
+// Window 实现 app.Window：一个基于纯 Go Skia 渲染后端
 // （github.com/richardwilkes/canvas，经 gox-skia/compat 适配）的离屏光栅后端。
 //
 // 它不依赖 GLFW / 窗口系统：每帧 Draw 把场景树遍历成一组绘制指令，逐条调用
@@ -23,7 +23,7 @@ import (
 // 并发：Skia canvas 非并发安全，Draw 用互斥锁串行化。
 type Window struct {
 	mu     sync.Mutex
-	cfg    gxapp.WindowConfig
+	cfg    app.WindowConfig
 	canvas sk.Canvas
 	width  int
 	height int
@@ -44,9 +44,9 @@ type Window struct {
 
 	// 焦点目标：Skia 是离屏光栅后端，没有平台控件，Focuser 记录最近一次
 	// 命令式聚焦的 NodeID，由 GUI 集成层经 FocusedID/FocusHandler 消费。
-	focusID      gxscene.NodeID
+	focusID      scene.NodeID
 	hasFocus     bool
-	focusHandler func(gxscene.NodeID)
+	focusHandler func(scene.NodeID)
 
 	// clockFn 供动画/transition 采样时钟。默认 nil = time.Now()。
 	// Offscreen 测试注入固定时钟，使截图可重复（确定性环境）。
@@ -54,16 +54,16 @@ type Window struct {
 }
 
 var (
-	_ gxapp.Window  = (*Window)(nil) // 满足 host 后端契约
-	_ gxapp.Focuser = (*Window)(nil) // 可选焦点能力：记录焦点目标供 GUI 集成层消费
+	_ app.Window  = (*Window)(nil) // 满足 host 后端契约
+	_ app.Focuser = (*Window)(nil) // 可选焦点能力：记录焦点目标供 GUI 集成层消费
 )
 
 // NewWindow 创建一个 Skia 后端实例。零配置，Open 时按 WindowConfig 分配画布。
-// 返回具体 *Window 而非 gxapp.Window，便于调用方访问 DrawLog 等后端特有 API。
+// 返回具体 *Window 而非 app.Window，便于调用方访问 DrawLog 等后端特有 API。
 func NewWindow() *Window { return &Window{} }
 
 // Open 按配置创建 Skia raster 画布。Backend 提示字段被忽略（本后端就是 skia）。
-func (w *Window) Open(cfg gxapp.WindowConfig) error {
+func (w *Window) Open(cfg app.WindowConfig) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.closed {
@@ -99,7 +99,7 @@ func (w *Window) Open(cfg gxapp.WindowConfig) error {
 
 // Draw 把当前场景树绘制一帧：布局 → 逐条调用真实 Skia 绘制 API。
 // 经帧缓存编排：内容无变化时整帧复用，有变化时只重绘脏矩形区域。
-func (w *Window) Draw(root *gxscene.Node) error {
+func (w *Window) Draw(root *scene.Node) error {
 	w.mu.Lock()
 	if w.canvas.IsNil() {
 		w.mu.Unlock()
@@ -130,10 +130,10 @@ func (w *Window) Draw(root *gxscene.Node) error {
 	w.frames++
 	// 快照回流数据，锁外投递：PublishMeasured 的回调会写 signal → 触发重绘，
 	// 若在锁内执行会重入 Draw 自锁（InlineDispatcher 同步执行）。
-	measured := append([]gxscene.Measured(nil), w.cache.lastMeasured...)
+	measured := append([]scene.Measured(nil), w.cache.lastMeasured...)
 	w.mu.Unlock()
 
-	gxscene.PublishMeasured(measured)
+	scene.PublishMeasured(measured)
 	return nil
 }
 
@@ -161,7 +161,7 @@ func (w *Window) Close() error {
 }
 
 // Config 返回实际生效的配置。
-func (w *Window) Config() gxapp.WindowConfig {
+func (w *Window) Config() app.WindowConfig {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.cfg
@@ -204,7 +204,7 @@ func (w *Window) Hits() []HitBox {
 
 // HitTest 返回覆盖屏幕点 (x, y) 的最上层节点（后绘制者优先）。
 // 命中矩形由最近一帧 Draw 记录；无命中返回 nil。
-func (w *Window) HitTest(x, y float32) *gxscene.Node {
+func (w *Window) HitTest(x, y float32) *scene.Node {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	for i := len(w.hits) - 1; i >= 0; i-- {
@@ -215,11 +215,11 @@ func (w *Window) HitTest(x, y float32) *gxscene.Node {
 	return nil
 }
 
-// Focus 实现 gxapp.Focuser：记录 ref 句柄请求聚焦的节点，并通知集成层。
+// Focus 实现 app.Focuser：记录 ref 句柄请求聚焦的节点，并通知集成层。
 // Skia 本身是离屏光栅后端、没有平台控件，本方法不持有第二套组件焦点状态；
 // 真实窗口集成层通过 FocusHandler 或 FocusedID 拿到焦点意图，按所用窗口
 // 系统把键盘焦点落到原生输入框。回调在锁外执行，避免重入 Draw 自锁。
-func (w *Window) Focus(id gxscene.NodeID) {
+func (w *Window) Focus(id scene.NodeID) {
 	w.mu.Lock()
 	w.focusID, w.hasFocus = id, true
 	h := w.focusHandler
@@ -230,7 +230,7 @@ func (w *Window) Focus(id gxscene.NodeID) {
 }
 
 // FocusedID 返回最近一次 Focus 的目标节点；ok=false 表示尚未聚焦。
-func (w *Window) FocusedID() (gxscene.NodeID, bool) {
+func (w *Window) FocusedID() (scene.NodeID, bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.focusID, w.hasFocus
@@ -238,7 +238,7 @@ func (w *Window) FocusedID() (gxscene.NodeID, bool) {
 
 // SetFocusHandler 注册焦点意图回调，供 GUI 集成层把焦点转发给原生控件。
 // 传 nil 清空。未注册时 Focus 仍会记录目标，可由 FocusedID 查询。
-func (w *Window) SetFocusHandler(fn func(gxscene.NodeID)) {
+func (w *Window) SetFocusHandler(fn func(scene.NodeID)) {
 	w.mu.Lock()
 	w.focusHandler = fn
 	w.mu.Unlock()
@@ -250,7 +250,7 @@ func (w *Window) SetFocusHandler(fn func(gxscene.NodeID)) {
 //
 // 单位：width/height 是"逻辑点"（pt）尺寸，与组件里的字号/间距同一坐标系。
 // 高 DPI 渲染请用 PaintToScaled——本函数等价于 PaintToScaled(..., 1)。
-func PaintTo(canvas sk.Canvas, width, height float32, root *gxscene.Node, fonts map[int]sk.Font) (DrawLog, []HitBox) {
+func PaintTo(canvas sk.Canvas, width, height float32, root *scene.Node, fonts map[int]sk.Font) (DrawLog, []HitBox) {
 	var log DrawLog
 	var hits []HitBox
 	if canvas.IsNil() || root == nil {
@@ -262,7 +262,7 @@ func PaintTo(canvas sk.Canvas, width, height float32, root *gxscene.Node, fonts 
 	p.paintFrame(root, width, height)
 	restore()
 	// 回流实测尺寸（无窗口锁，可同步投递）。
-	gxscene.PublishMeasured(measuredFromLayout(p.layout))
+	scene.PublishMeasured(measuredFromLayout(p.layout))
 	return log, hits
 }
 
@@ -280,7 +280,7 @@ func PaintTo(canvas sk.Canvas, width, height float32, root *gxscene.Node, fonts 
 // 的窗口坐标（也是逻辑点）即可直接命中，无需再除 dpr。
 //
 // dpr<=0 时按 1 处理（退化为 PaintTo）。save/restore 成对，不污染调用方 canvas 状态。
-func PaintToScaled(canvas sk.Canvas, physW, physH, dpr float32, root *gxscene.Node, fonts map[int]sk.Font) (DrawLog, []HitBox) {
+func PaintToScaled(canvas sk.Canvas, physW, physH, dpr float32, root *scene.Node, fonts map[int]sk.Font) (DrawLog, []HitBox) {
 	if dpr <= 0 {
 		dpr = 1
 	}
@@ -299,14 +299,14 @@ func PaintToScaled(canvas sk.Canvas, physW, physH, dpr float32, root *gxscene.No
 	p.paintFrame(root, logicalW, logicalH)
 	canvas.Restore()
 	restore()
-	gxscene.PublishMeasured(measuredFromLayout(p.layout))
+	scene.PublishMeasured(measuredFromLayout(p.layout))
 	return log, hits
 }
 
 // PaintToCached 是带帧缓存的绘制入口，供真实 GUI 窗口（glWindow 等）使用。
 // cache 由调用方跨帧持有（通常嵌在窗口结构里）；窗口尺寸变化或重建画布时传新 &FrameCache{}。
 // 内容无变化时画布完全不动并返回上帧 log/hits；有变化时只重绘脏矩形区域。
-func PaintToCached(cache *FrameCache, canvas sk.Canvas, width, height float32, root *gxscene.Node, fonts map[int]sk.Font) (DrawLog, []HitBox) {
+func PaintToCached(cache *FrameCache, canvas sk.Canvas, width, height float32, root *scene.Node, fonts map[int]sk.Font) (DrawLog, []HitBox) {
 	if canvas.IsNil() || root == nil {
 		return nil, nil
 	}
@@ -319,7 +319,7 @@ func PaintToCached(cache *FrameCache, canvas sk.Canvas, width, height float32, r
 	log, hits := renderCached(cache, canvas, root, width, height, fonts)
 	restore()
 	// 回流实测尺寸（无窗口锁，可同步投递）。
-	gxscene.PublishMeasured(cache.lastMeasured)
+	scene.PublishMeasured(cache.lastMeasured)
 	return log, hits
 }
 
@@ -343,7 +343,7 @@ func PaintToCached(cache *FrameCache, canvas sk.Canvas, width, height float32, r
 //
 // cache 由调用方跨帧持有；画布尺寸/DPR 变化时必须传新 &FrameCache{}（旧缓存的
 // 布局与脏区基于旧尺寸，继续复用会留下残影）。dpr<=0 时按 1 处理。
-func PaintToCachedScaled(cache *FrameCache, canvas sk.Canvas, physW, physH, dpr float32, root *gxscene.Node, fonts map[int]sk.Font) (DrawLog, []HitBox) {
+func PaintToCachedScaled(cache *FrameCache, canvas sk.Canvas, physW, physH, dpr float32, root *scene.Node, fonts map[int]sk.Font) (DrawLog, []HitBox) {
 	if dpr <= 0 {
 		dpr = 1
 	}
@@ -364,7 +364,7 @@ func PaintToCachedScaled(cache *FrameCache, canvas sk.Canvas, physW, physH, dpr 
 	canvas.Restore()
 	restore()
 	// 回流实测尺寸（逻辑坐标，与 PaintToScaled 一致）。
-	gxscene.PublishMeasured(cache.lastMeasured)
+	scene.PublishMeasured(cache.lastMeasured)
 	return log, hits
 }
 

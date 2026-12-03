@@ -3,8 +3,8 @@ package skia
 import (
 	"testing"
 
-	gxapp "github.com/robertpanvip/gox-core/runtime/app"
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	app "github.com/robertpanvip/gox-core/runtime/app"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 	"github.com/robertpanvip/gox-core/widgets"
 )
 
@@ -13,16 +13,16 @@ func fixedMeasure(text string, fontSize int, bold bool, family string) float32 {
 	return float32(len([]rune(text))) * 10
 }
 
-func txtNode(text string, props map[string]any) *gxscene.Node {
+func txtNode(text string, props map[string]any) *scene.Node {
 	p := map[string]any{"font-size": 16}
 	for k, v := range props {
 		p[k] = v
 	}
-	return &gxscene.Node{Type: gxscene.NodeText, Kind: "#text", Text: text, Props: p}
+	return &scene.Node{Type: scene.NodeText, Kind: "#text", Text: text, Props: p}
 }
 
-func boxNode(kind string, props map[string]any, children ...*gxscene.Node) *gxscene.Node {
-	return &gxscene.Node{Type: gxscene.NodeDiv, Kind: kind, Props: props, Children: children}
+func boxNode(kind string, props map[string]any, children ...*scene.Node) *scene.Node {
+	return &scene.Node{Type: scene.NodeDiv, Kind: kind, Props: props, Children: children}
 }
 
 func near(got, want, tol float32) bool {
@@ -228,18 +228,18 @@ func TestFlexWrap(t *testing.T) {
 // 回归用例：场景树里文本节点 Props 为空，若不继承样式，文字会用默认黑色小字
 // （曾在深色看板截图里表现为"文字看不见"）。
 func TestTextStyleInheritance(t *testing.T) {
-	tpl := gxscene.Template{Ops: []gxscene.Op{
-		{Code: gxscene.OpElem, Arg: "div"},
-		{Code: gxscene.OpAttr, Arg: "#ff0000", Key: "color"},
-		{Code: gxscene.OpAttr, Arg: "30", Key: "font-size"},
-		{Code: gxscene.OpAttr, Arg: "bold", Key: "weight"},
-		{Code: gxscene.OpChildText, Arg: "HELLO"},
-		{Code: gxscene.OpClose},
+	tpl := scene.Template{Ops: []scene.Op{
+		{Code: scene.OpElem, Arg: "div"},
+		{Code: scene.OpAttr, Arg: "#ff0000", Key: "color"},
+		{Code: scene.OpAttr, Arg: "30", Key: "font-size"},
+		{Code: scene.OpAttr, Arg: "bold", Key: "weight"},
+		{Code: scene.OpChildText, Arg: "HELLO"},
+		{Code: scene.OpClose},
 	}, N: 0}
-	root := gxscene.Render(tpl, nil).Root()
+	root := scene.Render(tpl, nil).Root()
 
 	w := NewWindow()
-	if err := w.Open(gxapp.WindowConfig{Width: 200, Height: 100}); err != nil {
+	if err := w.Open(app.WindowConfig{Width: 200, Height: 100}); err != nil {
 		t.Fatal(err)
 	}
 	if err := w.Draw(root); err != nil {
@@ -262,8 +262,8 @@ func TestTextStyleInheritance(t *testing.T) {
 }
 
 // fragNode 构造透明包装节点（模拟组件槽 OpComp / Branch / For 的 #frag）。
-func fragNode(children ...*gxscene.Node) *gxscene.Node {
-	return &gxscene.Node{Type: gxscene.NodeFragment, Kind: "#frag", Props: map[string]any{}, Children: children}
+func fragNode(children ...*scene.Node) *scene.Node {
+	return &scene.Node{Type: scene.NodeFragment, Kind: "#frag", Props: map[string]any{}, Children: children}
 }
 
 // TestFragmentTransparentInRow：组件包装节点（NodeFragment）用 display:contents
@@ -294,15 +294,15 @@ func TestFragmentTransparentInRow(t *testing.T) {
 // 吃光，内容区为 0）。Apple macOS regular control 高度为 28pt，因此断言外框
 // 落在 26~32 的 HIG 区间，且文字子节点仍有可见高度。
 func TestInputNaturalHeight(t *testing.T) {
-	inp := widgets.Input(gxscene.Props{
+	inp := widgets.Input(scene.Props{
 		"value": func() any { return "Hello" },
 		"width": "240",
 	})
 	root := inp.Root()
 	// 找到 input 容器节点
-	var inputNode *gxscene.Node
-	var walk func(*gxscene.Node)
-	walk = func(n *gxscene.Node) {
+	var inputNode *scene.Node
+	var walk func(*scene.Node)
+	walk = func(n *scene.Node) {
 		if n == nil {
 			return
 		}
@@ -446,7 +446,7 @@ func TestPercentWidth_TicTacToe(t *testing.T) {
 	}
 }
 
-func widthsOf(cache layoutCache, nodes []*gxscene.Node) []float32 {
+func widthsOf(cache layoutCache, nodes []*scene.Node) []float32 {
 	out := make([]float32, len(nodes))
 	for i, n := range nodes { out[i] = cache[n].W }
 	return out

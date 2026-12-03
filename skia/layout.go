@@ -6,7 +6,7 @@ import (
 	"unicode/utf8"
 
 	yoga "github.com/ahati/yoga-go-binding"
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	sce "github.com/robertpanvip/gox-core/runtime/scene"
 	sk "github.com/gox-projects/gox-backend/third_party/skia/compat"
 )
 
@@ -30,18 +30,18 @@ type layoutBox struct {
 }
 
 // layoutCache 把一次布局的结果按节点缓存，供 painter 绘制时 O(1) 查询。
-type layoutCache map[*gxscene.Node]layoutBox
+type layoutCache map[*sce.Node]layoutBox
 
 // measuredFromLayout 把一次布局结果导出为回流尺寸（后端 → Host → 组件）。
 // 用节点稳定 ID 作键，W/H 取 Yoga 算出的最终布局宽高。节点未分配 ID（NoNode）
 // 的跳过——它们通常是模板骨架，且无法被组件按 ID 订阅。
-func measuredFromLayout(cache layoutCache) []gxscene.Measured {
-	out := make([]gxscene.Measured, 0, len(cache))
+func measuredFromLayout(cache layoutCache) []sce.Measured {
+	out := make([]sce.Measured, 0, len(cache))
 	for n, box := range cache {
-		if n == nil || n.ID == gxscene.NoNode {
+		if n == nil || n.ID == sce.NoNode {
 			continue
 		}
-		out = append(out, gxscene.Measured{ID: n.ID, W: float64(box.W), H: float64(box.H)})
+		out = append(out, sce.Measured{ID: n.ID, W: float64(box.W), H: float64(box.H)})
 	}
 	return out
 }
@@ -196,16 +196,16 @@ func yogaAlignContent(a alignContent) yoga.Align {
 	}
 }
 
-// nodePair 把一个 gxscene 节点与其映射出的 Yoga 节点配对，供布局后回填矩形。
+// nodePair 把一个 scene 节点与其映射出的 Yoga 节点配对，供布局后回填矩形。
 type nodePair struct {
-	scene *gxscene.Node
+	scene *sce.Node
 	yoga  *yoga.Node
 }
 
-// buildYogaTree 递归把场景树映射成 Yoga 节点树，并返回所有 (gxscene, yoga) 配对。
+// buildYogaTree 递归把场景树映射成 Yoga 节点树，并返回所有 (scene, yoga) 配对。
 // inherited 是祖先链继承来的文本样式；文本 measure 必须用与绘制相同的字号/字重，
 // 否则布局算出的尺寸与实际绘制不一致，文字会溢出或错位。
-func buildYogaTree(n *gxscene.Node, measure fontMeasurer, inherited textStyle) (*yoga.Node, []nodePair) {
+func buildYogaTree(n *sce.Node, measure fontMeasurer, inherited textStyle) (*yoga.Node, []nodePair) {
 	if n == nil {
 		return nil, nil
 	}
@@ -215,7 +215,7 @@ func buildYogaTree(n *gxscene.Node, measure fontMeasurer, inherited textStyle) (
 	eff := inheritedStyle(n, inherited)
 
 	switch n.Type {
-	case gxscene.NodeText:
+	case sce.NodeText:
 		// white-space:normal/nowrap 与绘制端同口径折叠空白，保证测量与落笔一致。
 		text := n.Text
 		if whiteSpaceCollapses(eff.whiteSpace) {
@@ -232,7 +232,7 @@ func buildYogaTree(n *gxscene.Node, measure fontMeasurer, inherited textStyle) (
 			setYogaInset(yn, ts.inset)
 		}
 		return yn, pairs
-	case gxscene.NodeFragment:
+	case sce.NodeFragment:
 		// 透明包装（#root/#frag/组件槽）：用 CSS display:contents 语义——自身不产生
 		// 布局盒子，children 直接参与父容器的 flex 排版。否则多层组件包装会各自
 		// 形成 column 盒子，破坏 row 容器的横排（预制控件库里组件套组件尤其明显）。
@@ -349,9 +349,9 @@ func buildYogaTree(n *gxscene.Node, measure fontMeasurer, inherited textStyle) (
 	}
 }
 
-// computeLayout 对整棵场景树跑一次 Yoga 布局，返回按 gxscene 节点索引的矩形缓存。
+// computeLayout 对整棵场景树跑一次 Yoga 布局，返回按 scene 节点索引的矩形缓存。
 // availW/availH 是画布可用空间（左上角原点坐标系）。
-func computeLayout(root *gxscene.Node, availW, availH float32, measure fontMeasurer) layoutCache {
+func computeLayout(root *sce.Node, availW, availH float32, measure fontMeasurer) layoutCache {
 	cache := make(layoutCache)
 	if root == nil {
 		return cache
@@ -374,8 +374,8 @@ func computeLayout(root *gxscene.Node, availW, availH float32, measure fontMeasu
 	// cb 是 sticky 的"父包含块"矩形（CSS Positioned Layout）：直接父元素的内容
 	// 盒，随滚动一起移动；对 overflow 容器取其滚动内容底，这样粘性元素滚到父块
 	// 末尾时会随父块离开，而不是无限钉在视口。HasClip=false（根）表示无约束。
-	var walk func(scene *gxscene.Node, yn *yoga.Node, ox, oy float32, clip layoutBox, cb layoutBox)
-	walk = func(scene *gxscene.Node, yn *yoga.Node, ox, oy float32, clip layoutBox, cb layoutBox) {
+	var walk func(scene *sce.Node, yn *yoga.Node, ox, oy float32, clip layoutBox, cb layoutBox)
+	walk = func(scene *sce.Node, yn *yoga.Node, ox, oy float32, clip layoutBox, cb layoutBox) {
 		if scene == nil || yn == nil {
 			return
 		}
@@ -463,7 +463,7 @@ func computeLayout(root *gxscene.Node, availW, availH float32, measure fontMeasu
 		// 子树原点基于（可能被 sticky 修正过的）box 坐标。
 		childOx, childOy := box.X, box.Y
 		childClip := box.clipRect()
-		if scene.Type == gxscene.NodeDiv {
+		if scene.Type == sce.NodeDiv {
 			if s.overflow != overflowVisible {
 				// 容器自身被祖先裁剪（上面已继承）；它同时成为子树的新裁剪边界。
 				box.HasClip = true
@@ -480,7 +480,7 @@ func computeLayout(root *gxscene.Node, availW, availH float32, measure fontMeasu
 		// overflow 容器改用滚动内容高度（随 scrollTop 移动），使 sticky 滚到
 		// 父块末尾时随父块离开视口，而不是无限吸附。
 		childCB := layoutBox{X: box.X, Y: box.Y, W: box.W, H: box.H, HasClip: true}
-		if scene.Type == gxscene.NodeDiv && s.overflow != overflowVisible {
+		if scene.Type == sce.NodeDiv && s.overflow != overflowVisible {
 			var contentBottom float32
 			for i := range scene.Children {
 				ch := yn.ChildAt(i)
@@ -498,7 +498,7 @@ func computeLayout(root *gxscene.Node, availW, availH float32, measure fontMeasu
 		}
 
 		// 文本节点在 buildYogaTree 里没有建 yoga 子节点，跳过其 children。
-		if scene.Type == gxscene.NodeText {
+		if scene.Type == sce.NodeText {
 			return
 		}
 		for i, c := range scene.Children {
@@ -517,10 +517,10 @@ func computeLayout(root *gxscene.Node, availW, availH float32, measure fontMeasu
 }
 
 // layoutOverlays 对每棵浮层子树做二次定位，结果写回 cache。
-func layoutOverlays(root *gxscene.Node, cache layoutCache, measure fontMeasurer, availW, availH float32) {
-	anchors := make(map[string]*gxscene.Node)
+func layoutOverlays(root *sce.Node, cache layoutCache, measure fontMeasurer, availW, availH float32) {
+	anchors := make(map[string]*sce.Node)
 	collectAnchors(root, anchors)
-	var overlays []*gxscene.Node
+	var overlays []*sce.Node
 	collectOverlays(root, &overlays)
 
 	for _, ov := range overlays {
@@ -569,7 +569,7 @@ func layoutOverlays(root *gxscene.Node, cache layoutCache, measure fontMeasurer,
 }
 
 // shiftSubtree 把节点及其所有后代在 cache 中的坐标平移 (dx,dy)。
-func shiftSubtree(n *gxscene.Node, cache layoutCache, dx, dy float32) {
+func shiftSubtree(n *sce.Node, cache layoutCache, dx, dy float32) {
 	if n == nil {
 		return
 	}

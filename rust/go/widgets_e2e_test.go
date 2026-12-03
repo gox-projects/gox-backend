@@ -9,12 +9,12 @@ import (
 	"testing"
 
 	"github.com/robertpanvip/gox-core/runtime/canvas"
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 	widgets "github.com/robertpanvip/gox-core/widgets"
 )
 
 // 统计场景树里 Kind 出现的次数。
-func countNodeKind(n *gxscene.Node, kind string) int {
+func countNodeKind(n *scene.Node, kind string) int {
 	if n == nil {
 		return 0
 	}
@@ -29,7 +29,7 @@ func countNodeKind(n *gxscene.Node, kind string) int {
 }
 
 // countAllNodes 统计场景树所有节点数。
-func countAllNodes(n *gxscene.Node) int {
+func countAllNodes(n *scene.Node) int {
 	if n == nil {
 		return 0
 	}
@@ -42,16 +42,16 @@ func countAllNodes(n *gxscene.Node) int {
 
 func TestWidgetsSceneAcrossRustMirror(t *testing.T) {
 	// 用公共组件库构建一棵混合场景：容器 + 卡片 + 交互组件 + img + canvas。
-	root := widgets.Col(gxscene.Props{
+	root := widgets.Col(scene.Props{
 		"width": "400", "gap": "8",
 		"children": func() any {
 			return []any{
-				widgets.Card(gxscene.Props{"title": "统计", "tone": "cyan", "children": func() any {
-					return widgets.Text(gxscene.Props{"value": "hello"})
+				widgets.Card(scene.Props{"title": "统计", "tone": "cyan", "children": func() any {
+					return widgets.Text(scene.Props{"value": "hello"})
 				}}),
-				widgets.Button(gxscene.Props{"label": "提交", "variant": "primary"}),
-				widgets.Img(gxscene.Props{"src": "data:image/png;base64,AAAA", "width": "100", "height": "60", "object-fit": "cover"}),
-				widgets.Canvas(gxscene.Props{
+				widgets.Button(scene.Props{"label": "提交", "variant": "primary"}),
+				widgets.Img(scene.Props{"src": "data:image/png;base64,AAAA", "width": "100", "height": "60", "object-fit": "cover"}),
+				widgets.Canvas(scene.Props{
 					"width": "200", "height": "80",
 					"ops": []canvas.Op{
 						{Kind: canvas.OpRect, X: 0, Y: 0, W: 200, H: 80, Fill: "#0b1020"},
@@ -92,9 +92,9 @@ func TestWidgetsSceneAcrossRustMirror(t *testing.T) {
 
 func TestImgCanvasPropsOverProtocol(t *testing.T) {
 	// 单独验证 img/canvas 的 Props 经二进制序列化后 key/value 完整保留。
-	root := &gxscene.Node{Type: gxscene.NodeDiv, ID: 1, Kind: "div", Children: []*gxscene.Node{
-		{Type: gxscene.NodeDiv, ID: 2, Kind: "img", Props: map[string]any{"src": "data:image/png;base64,AAA", "object-fit": "cover"}},
-		{Type: gxscene.NodeDiv, ID: 3, Kind: "canvas", Props: map[string]any{canvas.PropKey: canvas.Encode([]canvas.Op{{Kind: canvas.OpRect, W: 10, H: 10, Fill: "#f00"}})}},
+	root := &scene.Node{Type: scene.NodeDiv, ID: 1, Kind: "div", Children: []*scene.Node{
+		{Type: scene.NodeDiv, ID: 2, Kind: "img", Props: map[string]any{"src": "data:image/png;base64,AAA", "object-fit": "cover"}},
+		{Type: scene.NodeDiv, ID: 3, Kind: "canvas", Props: map[string]any{canvas.PropKey: canvas.Encode([]canvas.Op{{Kind: canvas.OpRect, W: 10, H: 10, Fill: "#f00"}})}},
 	}}
 	b := mustFrame(t, root)
 	// 帧字节里应能找到属性名与 src 值（字符串池原文）。

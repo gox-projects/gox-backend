@@ -4,7 +4,7 @@ import (
 	"testing"
 
 	sk "github.com/gox-projects/gox-backend/third_party/skia/compat"
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 )
 
 // newTestCanvas 创建一块离屏 raster canvas，供 PaintTo / PaintToScaled 测试使用。
@@ -74,7 +74,7 @@ func TestPaintToScaledNilRoot(t *testing.T) {
 // TestHitBoxContainsLogicalPoint 验证命中框用逻辑坐标时点击判定正确
 // （DPR 只影响绘制，命中仍用窗口逻辑坐标）。
 func TestHitBoxContainsLogicalPoint(t *testing.T) {
-	n := &gxscene.Node{Type: gxscene.NodeDiv, Kind: "div"}
+	n := &scene.Node{Type: scene.NodeDiv, Kind: "div"}
 	b := HitBox{Node: n, X: 10, Y: 20, W: 100, H: 40}
 	if !b.Contains(15, 25) {
 		t.Error("逻辑点 (15,25) 应命中")

@@ -20,8 +20,8 @@ import (
 	"os"
 	"testing"
 
-	gxapp "github.com/robertpanvip/gox-core/runtime/app"
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	app "github.com/robertpanvip/gox-core/runtime/app"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 )
 
 type twNode struct {
@@ -84,13 +84,13 @@ func twLoadCases(t *testing.T) twSuite {
 }
 
 // twBuildNode 把 JSON 节点转成场景树。props 原样字符串透传（与 GRX 协议一致）。
-func twBuildNode(n twNode) *gxscene.Node {
-	node := &gxscene.Node{}
+func twBuildNode(n twNode) *scene.Node {
+	node := &scene.Node{}
 	if n.Kind == "text" {
-		node.Type = gxscene.NodeText
+		node.Type = scene.NodeText
 		node.Text = n.Text
 	} else {
-		node.Type = gxscene.NodeDiv
+		node.Type = scene.NodeDiv
 		node.Kind = "div"
 	}
 	if len(n.Props) > 0 || n.Name != "" {
@@ -344,7 +344,7 @@ func TestThreeWayMatrix(t *testing.T) {
 	for _, c := range suite.Cases {
 		root := twBuildNode(c.Scene)
 		w := NewWindow()
-		if err := w.Open(gxapp.WindowConfig{Width: vw, Height: vh}); err != nil {
+		if err := w.Open(app.WindowConfig{Width: vw, Height: vh}); err != nil {
 			t.Fatalf("case %s: 打开窗口: %v", c.Name, err)
 		}
 		if err := w.Draw(root); err != nil {

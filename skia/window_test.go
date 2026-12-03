@@ -3,20 +3,20 @@ package skia
 import (
 	"testing"
 
-	gxapp "github.com/robertpanvip/gox-core/runtime/app"
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	app "github.com/robertpanvip/gox-core/runtime/app"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 )
 
 // textNode / elemNode 构造测试用场景树节点（不依赖编译器，直接构造协议数据）。
-func textNode(text string, props map[string]any) *gxscene.Node {
-	return &gxscene.Node{Type: gxscene.NodeText, Kind: "#text", Text: text, Props: props}
+func textNode(text string, props map[string]any) *scene.Node {
+	return &scene.Node{Type: scene.NodeText, Kind: "#text", Text: text, Props: props}
 }
 
-func elemNode(kind string, props map[string]any, children ...*gxscene.Node) *gxscene.Node {
-	return &gxscene.Node{Type: gxscene.NodeDiv, Kind: kind, Props: props, Children: children}
+func elemNode(kind string, props map[string]any, children ...*scene.Node) *scene.Node {
+	return &scene.Node{Type: scene.NodeDiv, Kind: kind, Props: props, Children: children}
 }
 
-func sampleTree() *gxscene.Node {
+func sampleTree() *scene.Node {
 	return elemNode("div", map[string]any{"bg": "white", "width": 400},
 		elemNode("h1", map[string]any{"color": "#e63946", "font-size": 28},
 			textNode("Hello Skia", map[string]any{"color": "red", "font-size": 28}),
@@ -29,7 +29,7 @@ func sampleTree() *gxscene.Node {
 
 // TestWindowImplementsContract：编译期断言已在 window.go；这里运行期验证接口可用。
 func TestWindowImplementsContract(t *testing.T) {
-	var w gxapp.Window = NewWindow()
+	var w app.Window = NewWindow()
 	if w == nil {
 		t.Fatal("NewWindow 应返回非 nil")
 	}
@@ -39,7 +39,7 @@ func TestWindowImplementsContract(t *testing.T) {
 // 且 DrawLog 证明每个节点都被分派绘制。这是"真 Skia 绑定可用"的回归测试。
 func TestSkiaRendersSceneTree(t *testing.T) {
 	w := NewWindow()
-	cfg := gxapp.WindowConfig{Title: "test", Width: 400, Height: 200, Backend: "skia"}
+	cfg := app.WindowConfig{Title: "test", Width: 400, Height: 200, Backend: "skia"}
 	if err := w.Open(cfg); err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -66,7 +66,7 @@ func TestSkiaRendersSceneTree(t *testing.T) {
 // TestRepeatedDrawIncrementsFrames：验证重绘路径（响应式更新的底层驱动）。
 func TestRepeatedDrawIncrementsFrames(t *testing.T) {
 	w := NewWindow()
-	if err := w.Open(gxapp.WindowConfig{Width: 100, Height: 100}); err != nil {
+	if err := w.Open(app.WindowConfig{Width: 100, Height: 100}); err != nil {
 		t.Fatal(err)
 	}
 	defer w.Close()

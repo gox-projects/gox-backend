@@ -1,4 +1,4 @@
-package gxweb
+package web
 import "testing"
 func TestStickyPassthrough(t *testing.T) {
     if !isStyleKey("position") { t.Fatal("position 不在样式白名单") }

@@ -1,6 +1,6 @@
 //go:build !js || !wasm
 
-package gxweb
+package web
 
 // cdp_driver.go：Web 后端浏览器 CDP 探针驱动（架构整改阶段 9）。
 //
@@ -8,7 +8,7 @@ package gxweb
 //   - 用真实 Chromium + CDP Page.captureScreenshot 抓**浏览器合成的真实像素**
 //     （PNG + sha256），可做视觉断言/Golden Diff——不是 DOM 镜像计数、不伪造 PNG；
 //   - Apply 走 CDP Input 域（page.mouse / page.keyboard），经过浏览器原生命中
-//     测试 → 真实 DOM 事件 → wasm gxweb 回投场景树，声明 InputPath=native-translation；
+//     测试 → 真实 DOM 事件 → wasm web 回投场景树，声明 InputPath=native-translation；
 //   - 二者共用同一份 GX 蓝图：Go 侧 memDriver 提供结构化树，浏览器 wasm 页面
 //    提供真实像素与原生事件链路。
 //
@@ -72,7 +72,7 @@ func (p *CDPProbeDriver) Capabilities() probe.Capabilities {
 	c.PixelReadback = true
 	c.InputPath = "native-translation" // CDP Input 域经过浏览器原生命中测试
 	c.Focus = true
-	c.Notes = "真实 Chromium CDP：Page.captureScreenshot 像素回读 + Input 域原生事件链路（坐标→浏览器命中→DOM→wasm gxweb→场景树）"
+	c.Notes = "真实 Chromium CDP：Page.captureScreenshot 像素回读 + Input 域原生事件链路（坐标→浏览器命中→DOM→wasm web→场景树）"
 
 	kept := make([]string, 0, len(c.Unsupported))
 	for _, u := range c.Unsupported {

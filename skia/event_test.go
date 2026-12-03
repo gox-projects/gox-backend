@@ -6,35 +6,35 @@ import (
 	"strings"
 	"testing"
 
-	gxapp "github.com/robertpanvip/gox-core/runtime/app"
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	app "github.com/robertpanvip/gox-core/runtime/app"
+	sce "github.com/robertpanvip/gox-core/runtime/scene"
 )
 
 // eventNode 构造一个带若干事件 handler 的 div，handler 把收到的合成事件记入 log。
-func eventNode(log *[]string, last *gxscene.SyntheticEvent) *gxscene.Node {
+func eventNode(log *[]string, last *sce.SyntheticEvent) *sce.Node {
 	n := elemNode("div", map[string]any{"width": 100, "height": 40})
 	n.Handlers = map[string]any{
-		"onClick": func(ctx gxscene.EventContext) {
+		"onClick": func(ctx sce.EventContext) {
 			*log = append(*log, "click")
 			*last = *ctx.Synthetic
 		},
-		"onInput": func(ctx gxscene.EventContext) {
+		"onInput": func(ctx sce.EventContext) {
 			*log = append(*log, "input:"+ctx.Synthetic.Value())
 		},
-		"onChange": func(ctx gxscene.EventContext) {
+		"onChange": func(ctx sce.EventContext) {
 			*log = append(*log, "change:"+ctx.Synthetic.Value())
 		},
-		"onScroll": func(ctx gxscene.EventContext) {
+		"onScroll": func(ctx sce.EventContext) {
 			top, left := ctx.Synthetic.ScrollOffset()
 			*log = append(*log, "scroll")
 			*last = *ctx.Synthetic
 			_ = top
 			_ = left
 		},
-		"onSubmit": func(ctx gxscene.EventContext) {
+		"onSubmit": func(ctx sce.EventContext) {
 			*log = append(*log, "submit")
 		},
-		"onResize": func(ctx gxscene.EventContext) {
+		"onResize": func(ctx sce.EventContext) {
 			w, h := ctx.Synthetic.ViewSize()
 			*log = append(*log, "resize")
 			*last = *ctx.Synthetic
@@ -47,10 +47,10 @@ func eventNode(log *[]string, last *gxscene.SyntheticEvent) *gxscene.Node {
 
 func TestClickDispatch(t *testing.T) {
 	var log []string
-	var last gxscene.SyntheticEvent
+	var last sce.SyntheticEvent
 	node := eventNode(&log, &last)
 	w := NewWindow()
-	if err := w.Open(gxapp.WindowConfig{Width: 200, Height: 100}); err != nil {
+	if err := w.Open(app.WindowConfig{Width: 200, Height: 100}); err != nil {
 		t.Fatal(err)
 	}
 	defer w.Close()
@@ -67,7 +67,7 @@ func TestClickDispatch(t *testing.T) {
 	if last.X != 10 || last.Y != 10 {
 		t.Errorf("合成事件坐标错误: (%v,%v)", last.X, last.Y)
 	}
-	if last.Type != gxscene.EvClick || last.NativeName != "onClick" {
+	if last.Type != sce.EvClick || last.NativeName != "onClick" {
 		t.Errorf("事件类型错误: type=%v native=%v", last.Type, last.NativeName)
 	}
 	if w.Click(150, 90) {
@@ -77,10 +77,10 @@ func TestClickDispatch(t *testing.T) {
 
 func TestInputChangeDispatch(t *testing.T) {
 	var log []string
-	var last gxscene.SyntheticEvent
+	var last sce.SyntheticEvent
 	node := eventNode(&log, &last)
 	w := NewWindow()
-	_ = w.Open(gxapp.WindowConfig{Width: 200, Height: 100})
+	_ = w.Open(app.WindowConfig{Width: 200, Height: 100})
 	defer w.Close()
 	if !w.Input(node, "onInput", "hello") {
 		t.Fatal("onInput 应派发")
@@ -95,10 +95,10 @@ func TestInputChangeDispatch(t *testing.T) {
 
 func TestScrollSubmitDispatch(t *testing.T) {
 	var log []string
-	var last gxscene.SyntheticEvent
+	var last sce.SyntheticEvent
 	node := eventNode(&log, &last)
 	w := NewWindow()
-	_ = w.Open(gxapp.WindowConfig{Width: 200, Height: 100})
+	_ = w.Open(app.WindowConfig{Width: 200, Height: 100})
 	defer w.Close()
 	if !w.Scroll(node, 42, 7) {
 		t.Fatal("onScroll 应派发")
@@ -117,13 +117,13 @@ func TestScrollSubmitDispatch(t *testing.T) {
 
 func TestResizeDispatchToAll(t *testing.T) {
 	var log1, log2 []string
-	var last1, last2 gxscene.SyntheticEvent
+	var last1, last2 sce.SyntheticEvent
 	a := eventNode(&log1, &last1)
 	b := eventNode(&log2, &last2)
 	root := elemNode("div", map[string]any{"width": 200, "height": 100})
-	root.Children = []*gxscene.Node{a, b}
+	root.Children = []*sce.Node{a, b}
 	w := NewWindow()
-	_ = w.Open(gxapp.WindowConfig{Width: 200, Height: 100})
+	_ = w.Open(app.WindowConfig{Width: 200, Height: 100})
 	defer w.Close()
 	if got := w.Resize(root, 800, 600); got != 2 {
 		t.Fatalf("Resize 应派发到 2 个节点, got %d", got)
@@ -140,18 +140,18 @@ func TestBubbleStopPropagation(t *testing.T) {
 	var order []string
 	child := elemNode("div", map[string]any{"width": 50, "height": 50})
 	child.Handlers = map[string]any{
-		"onClick": func(ctx gxscene.EventContext) {
+		"onClick": func(ctx sce.EventContext) {
 			order = append(order, "child")
 			ctx.Synthetic.StopPropagation()
 		},
 	}
 	parent := elemNode("div", map[string]any{"width": 100, "height": 100})
 	parent.Handlers = map[string]any{
-		"onClick": func(ctx gxscene.EventContext) { order = append(order, "parent") },
+		"onClick": func(ctx sce.EventContext) { order = append(order, "parent") },
 	}
-	parent.Children = []*gxscene.Node{child}
+	parent.Children = []*sce.Node{child}
 	w := NewWindow()
-	_ = w.Open(gxapp.WindowConfig{Width: 200, Height: 100})
+	_ = w.Open(app.WindowConfig{Width: 200, Height: 100})
 	defer w.Close()
 	w.FireEvent(child, "onClick", 5, 5, nil, nil)
 	if len(order) != 1 || order[0] != "child" {
@@ -160,13 +160,13 @@ func TestBubbleStopPropagation(t *testing.T) {
 }
 
 func TestWheelDispatch(t *testing.T) {
-	var last gxscene.SyntheticEvent
+	var last sce.SyntheticEvent
 	node := elemNode("div", map[string]any{"width": 100, "height": 40})
 	node.Handlers = map[string]any{
-		"onWheel": func(ctx gxscene.EventContext) { last = *ctx.Synthetic },
+		"onWheel": func(ctx sce.EventContext) { last = *ctx.Synthetic },
 	}
 	w := NewWindow()
-	_ = w.Open(gxapp.WindowConfig{Width: 200, Height: 100})
+	_ = w.Open(app.WindowConfig{Width: 200, Height: 100})
 	defer w.Close()
 	_ = w.Draw(node)
 	if !w.Wheel(10, 10, 15, -30, 1) {
@@ -179,13 +179,13 @@ func TestWheelDispatch(t *testing.T) {
 }
 
 func TestPointerDispatch(t *testing.T) {
-	var last gxscene.SyntheticEvent
+	var last sce.SyntheticEvent
 	node := elemNode("div", map[string]any{"width": 100, "height": 40})
 	node.Handlers = map[string]any{
-		"onPointerDown": func(ctx gxscene.EventContext) { last = *ctx.Synthetic },
+		"onPointerDown": func(ctx sce.EventContext) { last = *ctx.Synthetic },
 	}
 	w := NewWindow()
-	_ = w.Open(gxapp.WindowConfig{Width: 200, Height: 100})
+	_ = w.Open(app.WindowConfig{Width: 200, Height: 100})
 	defer w.Close()
 	_ = w.Draw(node)
 	if !w.Pointer("onPointerDown", 10, 10, 3, "pen", 0.7, true, 1) {
@@ -198,16 +198,16 @@ func TestPointerDispatch(t *testing.T) {
 }
 
 func TestTouchDispatch(t *testing.T) {
-	var last gxscene.SyntheticEvent
+	var last sce.SyntheticEvent
 	node := elemNode("div", map[string]any{"width": 100, "height": 40})
 	node.Handlers = map[string]any{
-		"onTouchStart": func(ctx gxscene.EventContext) { last = *ctx.Synthetic },
+		"onTouchStart": func(ctx sce.EventContext) { last = *ctx.Synthetic },
 	}
 	w := NewWindow()
-	_ = w.Open(gxapp.WindowConfig{Width: 200, Height: 100})
+	_ = w.Open(app.WindowConfig{Width: 200, Height: 100})
 	defer w.Close()
 	_ = w.Draw(node)
-	touches := []gxscene.TouchPoint{{ID: 1, X: 10, Y: 20, Force: 0.8}}
+	touches := []sce.TouchPoint{{ID: 1, X: 10, Y: 20, Force: 0.8}}
 	if !w.Touch("onTouchStart", 10, 10, touches, touches) {
 		t.Fatal("onTouchStart 应派发")
 	}
@@ -221,11 +221,11 @@ func TestDblClickAndContextMenu(t *testing.T) {
 	var detail, buttons int
 	node := elemNode("div", map[string]any{"width": 100, "height": 40})
 	node.Handlers = map[string]any{
-		"onDblClick":    func(ctx gxscene.EventContext) { detail, _ = ctx.Synthetic.MouseInfo() },
-		"onContextMenu": func(ctx gxscene.EventContext) { _, buttons = ctx.Synthetic.MouseInfo() },
+		"onDblClick":    func(ctx sce.EventContext) { detail, _ = ctx.Synthetic.MouseInfo() },
+		"onContextMenu": func(ctx sce.EventContext) { _, buttons = ctx.Synthetic.MouseInfo() },
 	}
 	w := NewWindow()
-	_ = w.Open(gxapp.WindowConfig{Width: 200, Height: 100})
+	_ = w.Open(app.WindowConfig{Width: 200, Height: 100})
 	defer w.Close()
 	_ = w.Draw(node)
 	if !w.DblClick(10, 10) || detail != 2 {
@@ -237,14 +237,14 @@ func TestDblClickAndContextMenu(t *testing.T) {
 }
 
 func TestBeforeInputAndFocusEvent(t *testing.T) {
-	var last gxscene.SyntheticEvent
+	var last sce.SyntheticEvent
 	node := elemNode("div", map[string]any{"width": 100, "height": 40})
 	node.Handlers = map[string]any{
-		"onBeforeInput": func(ctx gxscene.EventContext) { last = *ctx.Synthetic },
-		"onFocusIn":     func(ctx gxscene.EventContext) { last = *ctx.Synthetic },
+		"onBeforeInput": func(ctx sce.EventContext) { last = *ctx.Synthetic },
+		"onFocusIn":     func(ctx sce.EventContext) { last = *ctx.Synthetic },
 	}
 	w := NewWindow()
-	_ = w.Open(gxapp.WindowConfig{Width: 200, Height: 100})
+	_ = w.Open(app.WindowConfig{Width: 200, Height: 100})
 	defer w.Close()
 	if !w.BeforeInput(node, "insertText", "x", "abc") {
 		t.Fatal("onBeforeInput 应派发")
@@ -261,9 +261,9 @@ func TestBeforeInputAndFocusEvent(t *testing.T) {
 }
 
 // fullEventNode 构造一个注册了全部新增事件族 handler 的节点，捕获最后一次合成事件。
-func fullEventNode(last *gxscene.SyntheticEvent, log *[]string) *gxscene.Node {
+func fullEventNode(last *sce.SyntheticEvent, log *[]string) *sce.Node {
 	n := elemNode("div", map[string]any{"width": 100, "height": 40})
-	record := func(ctx gxscene.EventContext) {
+	record := func(ctx sce.EventContext) {
 		*last = *ctx.Synthetic
 		*log = append(*log, string(ctx.Synthetic.Type))
 	}
@@ -277,11 +277,11 @@ func fullEventNode(last *gxscene.SyntheticEvent, log *[]string) *gxscene.Node {
 }
 
 func TestFullEventDispatch(t *testing.T) {
-	var last gxscene.SyntheticEvent
+	var last sce.SyntheticEvent
 	var log []string
 	node := fullEventNode(&last, &log)
 	w := NewWindow()
-	_ = w.Open(gxapp.WindowConfig{Width: 200, Height: 100})
+	_ = w.Open(app.WindowConfig{Width: 200, Height: 100})
 	defer w.Close()
 	if err := w.Draw(node); err != nil {
 		t.Fatal(err)
@@ -335,7 +335,7 @@ func TestFullEventDispatch(t *testing.T) {
 		t.Errorf("VisibilityState=%q Persisted=%v", last.VisibilityState(), last.IsPersisted())
 	}
 	// 全局事件：整棵树派发
-	count := w.GlobalEvent(node, "onLoad", map[string]any{gxscene.EventFieldVisibilityState: "visible"})
+	count := w.GlobalEvent(node, "onLoad", map[string]any{sce.EventFieldVisibilityState: "visible"})
 	if count != 1 {
 		t.Errorf("onLoad 全局派发节点数=%d want 1", count)
 	}
@@ -343,9 +343,9 @@ func TestFullEventDispatch(t *testing.T) {
 
 func TestFullEventLowercaseDomNames(t *testing.T) {
 	// StandardEvents 的事件经 DOMEventName 都应是全小写，浏览器才能监听。
-	for _, ev := range gxscene.StandardEvents {
+	for _, ev := range sce.StandardEvents {
 		want := strings.ToLower(string(ev))
-		if got := gxscene.Event(ev).DOMEventName(); got != want {
+		if got := sce.Event(ev).DOMEventName(); got != want {
 			t.Errorf("%q.DOMEventName=%q want %q", ev, got, want)
 		}
 	}

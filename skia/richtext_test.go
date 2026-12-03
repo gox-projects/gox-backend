@@ -6,27 +6,27 @@ package skia
 import (
 	"testing"
 
-	gxapp "github.com/robertpanvip/gox-core/runtime/app"
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	app "github.com/robertpanvip/gox-core/runtime/app"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 )
 
 func TestRichTextOnDivSkipsPlainTextChild(t *testing.T) {
-	rt := gxscene.RichText{
+	rt := scene.RichText{
 		{Text: "func", Color: "#c586c0"},
 		{Text: " ", Color: "#d4d4d4"},
 		{Text: "main", Color: "#dcdcaa"},
 	}
-	inst := gxscene.Render(gxscene.Template{Ops: []gxscene.Op{
-		{Code: gxscene.OpElem, Arg: "span"},
-		{Code: gxscene.OpDynAttr, Key: gxscene.PropRichText, Slot: 0},
-		{Code: gxscene.OpAttr, Key: "font-size", Arg: "13"},
-		{Code: gxscene.OpChildText, Arg: rt.Plain()}, // 纯文本子节点：应被跳过
-		{Code: gxscene.OpClose},
+	inst := scene.Render(scene.Template{Ops: []scene.Op{
+		{Code: scene.OpElem, Arg: "span"},
+		{Code: scene.OpDynAttr, Key: scene.PropRichText, Slot: 0},
+		{Code: scene.OpAttr, Key: "font-size", Arg: "13"},
+		{Code: scene.OpChildText, Arg: rt.Plain()}, // 纯文本子节点：应被跳过
+		{Code: scene.OpClose},
 	}, N: 1}, func() any { return rt })
 	defer inst.Dispose()
 
 	w := NewWindow()
-	if err := w.Open(gxapp.WindowConfig{Width: 200, Height: 40}); err != nil {
+	if err := w.Open(app.WindowConfig{Width: 200, Height: 40}); err != nil {
 		t.Fatal(err)
 	}
 	defer w.Close()
@@ -45,24 +45,24 @@ func TestRichTextOnDivSkipsPlainTextChild(t *testing.T) {
 func TestRichTextSelectionDrawsBackground(t *testing.T) {
 	// 三端统一 selection：富文本里带 Selected 的段应产出 selection 绘制记录，
 	// 前景改用 &::selection 子表的 color；未选中段不产出记录。
-	rt := gxscene.RichText{
+	rt := scene.RichText{
 		{Text: "ab", Color: "#c586c0"},
 		{Text: "cd", Color: "#d4d4d4", Selected: true},
 		{Text: "ef", Color: "#ce9178"},
 	}
 	sel := `{"bg":"#b4d5fe","color":"#ffffff"}`
-	inst := gxscene.Render(gxscene.Template{Ops: []gxscene.Op{
-		{Code: gxscene.OpElem, Arg: "span"},
-		{Code: gxscene.OpDynAttr, Key: gxscene.PropRichText, Slot: 0},
-		{Code: gxscene.OpAttr, Key: gxscene.PropSelection, Arg: sel},
-		{Code: gxscene.OpAttr, Key: "font-size", Arg: "13"},
-		{Code: gxscene.OpChildText, Arg: rt.Plain()},
-		{Code: gxscene.OpClose},
+	inst := scene.Render(scene.Template{Ops: []scene.Op{
+		{Code: scene.OpElem, Arg: "span"},
+		{Code: scene.OpDynAttr, Key: scene.PropRichText, Slot: 0},
+		{Code: scene.OpAttr, Key: scene.PropSelection, Arg: sel},
+		{Code: scene.OpAttr, Key: "font-size", Arg: "13"},
+		{Code: scene.OpChildText, Arg: rt.Plain()},
+		{Code: scene.OpClose},
 	}, N: 1}, func() any { return rt })
 	defer inst.Dispose()
 
 	w := NewWindow()
-	if err := w.Open(gxapp.WindowConfig{Width: 200, Height: 40}); err != nil {
+	if err := w.Open(app.WindowConfig{Width: 200, Height: 40}); err != nil {
 		t.Fatal(err)
 	}
 	defer w.Close()
@@ -81,17 +81,17 @@ func TestRichTextSelectionDrawsBackground(t *testing.T) {
 
 func TestRichTextEmptyDoesNotSkipChild(t *testing.T) {
 	// 富文本为空时不应跳过文本子节点，否则普通文本行会消失。
-	inst := gxscene.Render(gxscene.Template{Ops: []gxscene.Op{
-		{Code: gxscene.OpElem, Arg: "span"},
-		{Code: gxscene.OpDynAttr, Key: gxscene.PropRichText, Slot: 0},
-		{Code: gxscene.OpAttr, Key: "font-size", Arg: "13"},
-		{Code: gxscene.OpChildText, Arg: "plain"},
-		{Code: gxscene.OpClose},
-	}, N: 1}, func() any { return gxscene.RichText{} })
+	inst := scene.Render(scene.Template{Ops: []scene.Op{
+		{Code: scene.OpElem, Arg: "span"},
+		{Code: scene.OpDynAttr, Key: scene.PropRichText, Slot: 0},
+		{Code: scene.OpAttr, Key: "font-size", Arg: "13"},
+		{Code: scene.OpChildText, Arg: "plain"},
+		{Code: scene.OpClose},
+	}, N: 1}, func() any { return scene.RichText{} })
 	defer inst.Dispose()
 
 	w := NewWindow()
-	if err := w.Open(gxapp.WindowConfig{Width: 200, Height: 40}); err != nil {
+	if err := w.Open(app.WindowConfig{Width: 200, Height: 40}); err != nil {
 		t.Fatal(err)
 	}
 	defer w.Close()

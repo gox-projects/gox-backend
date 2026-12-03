@@ -5,31 +5,31 @@ package rustbackend
 import (
 	"testing"
 
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 	"github.com/robertpanvip/gox-core/runtime/probe"
 )
 
-func rustProbeTree(log *[]string) *gxscene.Node {
-	root := &gxscene.Node{Type: gxscene.NodeDiv, Kind: "div", Props: map[string]any{
+func rustProbeTree(log *[]string) *scene.Node {
+	root := &scene.Node{Type: scene.NodeDiv, Kind: "div", Props: map[string]any{
 		"gx-name": "root", "width": 360, "height": 240, "bg": "#0f172a",
 	}}
-	card := &gxscene.Node{Type: gxscene.NodeDiv, Kind: "div", Props: map[string]any{
+	card := &scene.Node{Type: scene.NodeDiv, Kind: "div", Props: map[string]any{
 		"gx-name": "card", "width": 180, "height": 90, "bg": "#f43f5e", "border-radius": 14,
 		"text-align": "center",
 	}}
 	card.Handlers = map[string]any{
-		"onClick": func(ctx gxscene.EventContext) { *log = append(*log, "click") },
+		"onClick": func(ctx scene.EventContext) { *log = append(*log, "click") },
 	}
-	root.Children = []*gxscene.Node{
+	root.Children = []*scene.Node{
 		card,
-		{Type: gxscene.NodeText, Text: "Checkout", Props: map[string]any{"font-size": 16}},
+		{Type: scene.NodeText, Text: "Checkout", Props: map[string]any{"font-size": 16}},
 	}
-	var id gxscene.NodeID = 1
+	var id scene.NodeID = 1
 	assignIDsRust(root, &id)
 	return root
 }
 
-func assignIDsRust(n *gxscene.Node, next *gxscene.NodeID) {
+func assignIDsRust(n *scene.Node, next *scene.NodeID) {
 	if n.ID == 0 {
 		n.ID = *next
 		*next++

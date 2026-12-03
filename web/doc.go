@@ -1,19 +1,19 @@
-// Package gxweb 是 gox 的浏览器（WebAssembly）后端。
+// Package web 是 gox 的浏览器（WebAssembly）后端。
 //
-// 它和 skia、rust/go 一样是一个**独立 Go module**，实现 gxapp 的
-// Backend Contract：gxapp.Window + gxapp.FramePresenter，以及可选的 Focuser /
+// 它和 skia、rust/go 一样是一个**独立 Go module**，实现 app 的
+// Backend Contract：app.Window + app.FramePresenter，以及可选的 Focuser /
 // Measurer / ComputedStyler。核心 runtime 不 import 它；装配层（main）通过
-// OpenWith / gxapp.Register 注入。
+// OpenWith / app.Register 注入。
 //
 // # 渲染模型
 //
-// Web 后端没有自己的光栅引擎——浏览器 DOM 就是渲染面。Present 收到 gxapp 帧后：
+// Web 后端没有自己的光栅引擎——浏览器 DOM 就是渲染面。Present 收到 app 帧后：
 //
 //   - 全量帧（FullSync）或首帧：遍历 frame.Root 重建一棵 DOM 镜像；
 //   - 增量帧：按 frame.Changes 逐条打补丁（setAttr / setText / 结构移动）。
 //
-// 场景节点与 DOM 元素的映射由 NodeID 维护（gxscene 分配的稳定整数身份），
-// 事件回投也靠它：浏览器 onclick → 找到 NodeID → gxscene.Node.DispatchBubble。
+// 场景节点与 DOM 元素的映射由 NodeID 维护（scene 分配的稳定整数身份），
+// 事件回投也靠它：浏览器 onclick → 找到 NodeID → scene.Node.DispatchBubble。
 //
 // # 平台分层（build tag）
 //
@@ -27,11 +27,11 @@
 // # 用法（浏览器）
 //
 //	// main.go 用 //go:build js && wasm
-//	app, _ := gxapp.OpenWith(gxapp.WindowConfig{Title:"Demo"}, gxweb.MustOpen("#root"))
+//	app, _ := app.OpenWith(app.WindowConfig{Title:"Demo"}, web.MustOpen("#root"))
 //	app.Render(view)
 //	app.Run() // Web 后端立即返回；事件循环由浏览器驱动
 //
 // 编译：
 //
 //	GOOS=js GOARCH=wasm go build -o app.wasm .
-package gxweb
+package web

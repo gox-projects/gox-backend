@@ -7,17 +7,17 @@ import (
 	"bytes"
 	"testing"
 
-	gxapp "github.com/robertpanvip/gox-core/runtime/app"
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	app "github.com/robertpanvip/gox-core/runtime/app"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 	"github.com/robertpanvip/gox-core/runtime/router"
 )
 
 func rustRouterView(label string) router.View {
-	return func(r *router.Router) *gxscene.Instance {
-		return gxscene.Render(gxscene.Template{Ops: []gxscene.Op{
-			{Code: gxscene.OpElem, Arg: "div"},
-			{Code: gxscene.OpChildText, Arg: label},
-			{Code: gxscene.OpClose},
+	return func(r *router.Router) *scene.Instance {
+		return scene.Render(scene.Template{Ops: []scene.Op{
+			{Code: scene.OpElem, Arg: "div"},
+			{Code: scene.OpChildText, Arg: label},
+			{Code: scene.OpClose},
 		}})
 	}
 }
@@ -33,7 +33,7 @@ func TestRouterRustPresentAndSwitch(t *testing.T) {
 	w := newProbeWindow(p)
 
 	// 首帧全量：包装节点应把 opacity/transition 带进场景树。
-	if err := w.Present(&gxapp.Frame{Root: inst.Root(), Version: 1, FullSync: true}); err != nil {
+	if err := w.Present(&app.Frame{Root: inst.Root(), Version: 1, FullSync: true}); err != nil {
 		t.Fatal(err)
 	}
 	if p.calls != 1 || magicOf(p.frames) != binMagic {
@@ -52,7 +52,7 @@ func TestRouterRustPresentAndSwitch(t *testing.T) {
 	if len(changes) == 0 {
 		t.Fatal("切页应产生变更指令")
 	}
-	if err := w.Present(&gxapp.Frame{Root: inst.Root(), Version: 2, Changes: changes}); err != nil {
+	if err := w.Present(&app.Frame{Root: inst.Root(), Version: 2, Changes: changes}); err != nil {
 		t.Fatal(err)
 	}
 	if p.calls != 2 {

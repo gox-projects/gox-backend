@@ -1,6 +1,6 @@
 //go:build e2e
 
-package gxweb
+package web
 
 // cdp_e2e_test.go：浏览器 CDP 截图 + 原生输入链路 E2E。
 //
@@ -11,7 +11,7 @@ package gxweb
 // 验证：
 //   - 截图来自真实 Chromium Page.captureScreenshot（PNG 非空、sha256 匹配）；
 //   - click 走 CDP Input 域（page.mouse.click），经浏览器原生命中 → DOM click
-//     → wasm gxweb → 场景树 handler，window.__gxEvents.onClick 被写入；
+//     → wasm web → 场景树 handler，window.__gxEvents.onClick 被写入；
 //   - 能力声明 InputPath=native-translation，且不与 synthetic-tree 混淆。
 
 import (
@@ -23,7 +23,7 @@ import (
 	"testing"
 
 	"github.com/robertpanvip/gox-core/runtime/probe"
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	sce "github.com/robertpanvip/gox-core/runtime/scene"
 )
 
 func TestCDPProbeCapabilities(t *testing.T) {
@@ -52,11 +52,11 @@ func TestCDPRealScreenshotAndNativeInput(t *testing.T) {
 
 	// Go 侧 memDriver 用一个最小实例装载（只提供结构化树观测面）；
 	// 浏览器 wasm 页面自带 200x200 目标节点与 onClick handler（e2e/main.go）。
-	scene := gxscene.Render(gxscene.Template{Ops: []gxscene.Op{
-		{Code: gxscene.OpElem, Arg: "div"},
-		{Code: gxscene.OpAttr, Key: "width", Arg: "200"},
-		{Code: gxscene.OpAttr, Key: "height", Arg: "200"},
-		{Code: gxscene.OpClose},
+	scene := sce.Render(sce.Template{Ops: []sce.Op{
+		{Code: sce.OpElem, Arg: "div"},
+		{Code: sce.OpAttr, Key: "width", Arg: "200"},
+		{Code: sce.OpAttr, Key: "height", Arg: "200"},
+		{Code: sce.OpClose},
 	}})
 	bp := &probe.AppBlueprint{Name: "cdp-e2e", Title: "GoX CDP E2E", Kind: "gx", Build: func() any { return scene }}
 	cfg := probe.OffscreenConfig{Mode: probe.RenderModeDOMMirror, Width: 800, Height: 600}

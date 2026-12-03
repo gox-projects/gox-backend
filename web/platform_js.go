@@ -1,6 +1,6 @@
 //go:build js && wasm
 
-package gxweb
+package web
 
 import "syscall/js"
 

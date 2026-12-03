@@ -1,7 +1,7 @@
 package skia
 
 import (
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 )
 
 // applyGroupOpacity 实现 CSS opacity 的组语义：祖先的 opacity 作用于整棵子树。
@@ -19,18 +19,18 @@ import (
 //
 // 注意：调用方须保证在 Animator/animation 覆盖之后调用（读到动画后的 opacity），
 // 且在帧缓存签名计算之后调用（临时值不进入缓存签名）。
-func applyGroupOpacity(root *gxscene.Node) func() {
+func applyGroupOpacity(root *scene.Node) func() {
 	if root == nil {
 		return func() {}
 	}
 	type saved struct {
-		n   *gxscene.Node
+		n   *scene.Node
 		old any
 		had bool
 	}
 	var savedVals []saved
-	var walk func(n *gxscene.Node, parentAlpha float64)
-	walk = func(n *gxscene.Node, parentAlpha float64) {
+	var walk func(n *scene.Node, parentAlpha float64)
+	walk = func(n *scene.Node, parentAlpha float64) {
 		if n == nil {
 			return
 		}

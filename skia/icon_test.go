@@ -8,15 +8,15 @@ import (
 	"fmt"
 	"testing"
 
-	gxapp "github.com/robertpanvip/gox-core/runtime/app"
+	app "github.com/robertpanvip/gox-core/runtime/app"
 	"github.com/robertpanvip/gox-core/runtime/canvas"
 	gxicon "github.com/robertpanvip/gox-core/runtime/icon"
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 	"github.com/robertpanvip/gox-core/widgets"
 )
 
 func TestIconVectorDraw(t *testing.T) {
-	inst := widgets.Icon(gxscene.Props{"name": "house", "size": 24, "color": "#0a84ff"})
+	inst := widgets.Icon(scene.Props{"name": "house", "size": 24, "color": "#0a84ff"})
 	n := findKindSkia(inst.Root(), "canvas")
 	if n == nil {
 		t.Fatal("Icon 应产出 canvas 节点")
@@ -28,7 +28,7 @@ func TestIconVectorDraw(t *testing.T) {
 	}
 
 	w := NewWindow()
-	if err := w.Open(gxapp.WindowConfig{Width: 100, Height: 100}); err != nil {
+	if err := w.Open(app.WindowConfig{Width: 100, Height: 100}); err != nil {
 		t.Fatal(err)
 	}
 	defer w.Close()
@@ -76,7 +76,7 @@ func TestIconVectorScalesWithSize(t *testing.T) {
 }
 
 // findKindSkia 在场景树里按 Kind 找节点（skia 测试包内 helper）。
-func findKindSkia(n *gxscene.Node, kind string) *gxscene.Node {
+func findKindSkia(n *scene.Node, kind string) *scene.Node {
 	if n == nil {
 		return nil
 	}

@@ -1,39 +1,39 @@
 //go:build !js || !wasm
 
-package gxweb
+package web
 
 // probe_driver_test.go：验证 Web（native memDriver）探针跑通 P0 树/布局 + P1 事件/断言。
 
 import (
 	"testing"
 
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 	"github.com/robertpanvip/gox-core/runtime/probe"
 )
 
-func webProbeTree(log *[]string) *gxscene.Node {
-	root := &gxscene.Node{Type: gxscene.NodeDiv, Kind: "div", Props: map[string]any{
+func webProbeTree(log *[]string) *scene.Node {
+	root := &scene.Node{Type: scene.NodeDiv, Kind: "div", Props: map[string]any{
 		"gx-name": "root", "width": 360, "height": 240, "bg": "#0f172a",
 	}}
-	card := &gxscene.Node{Type: gxscene.NodeDiv, Kind: "div", Props: map[string]any{
+	card := &scene.Node{Type: scene.NodeDiv, Kind: "div", Props: map[string]any{
 		"gx-name": "card", "width": 180, "height": 90, "bg": "#f43f5e", "border-radius": 14,
 	}}
 	card.Handlers = map[string]any{
-		"onClick": func(ctx gxscene.EventContext) { *log = append(*log, "click") },
+		"onClick": func(ctx scene.EventContext) { *log = append(*log, "click") },
 	}
-	input := &gxscene.Node{Type: gxscene.NodeDiv, Kind: "input", Props: map[string]any{
+	input := &scene.Node{Type: scene.NodeDiv, Kind: "input", Props: map[string]any{
 		"gx-name": "nameInput", "width": 160, "height": 32,
 	}}
 	input.Handlers = map[string]any{
-		"onInput": func(ctx gxscene.EventContext) { *log = append(*log, "input:"+ctx.Synthetic.Value()) },
+		"onInput": func(ctx scene.EventContext) { *log = append(*log, "input:"+ctx.Synthetic.Value()) },
 	}
-	root.Children = []*gxscene.Node{card, input}
-	var id gxscene.NodeID = 1
+	root.Children = []*scene.Node{card, input}
+	var id scene.NodeID = 1
 	assignIDsWeb(root, &id)
 	return root
 }
 
-func assignIDsWeb(n *gxscene.Node, next *gxscene.NodeID) {
+func assignIDsWeb(n *scene.Node, next *scene.NodeID) {
 	if n.ID == 0 {
 		n.ID = *next
 		*next++

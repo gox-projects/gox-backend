@@ -1,4 +1,4 @@
-package gxweb
+package web
 
 import (
 	"fmt"
@@ -7,11 +7,11 @@ import (
 	"sync"
 	"unicode/utf8"
 
-	gxapp "github.com/robertpanvip/gox-core/runtime/app"
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	app "github.com/robertpanvip/gox-core/runtime/app"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 )
 
-// Window 是 Web 后端窗口，实现 gxapp.Window + gxapp.FramePresenter，以及可选的
+// Window 是 Web 后端窗口，实现 app.Window + app.FramePresenter，以及可选的
 // Focuser / Measurer / ComputedStyler。所有方法并发安全。
 //
 // 它持有一棵「镜像」：NodeID → ElemID，以及每条 DOM 元素上写入过的属性/handler，
@@ -19,19 +19,19 @@ import (
 type Window struct {
 	mu      sync.Mutex
 	driver  Driver
-	cfg     gxapp.WindowConfig
+	cfg     app.WindowConfig
 	opened  bool
 	closed  bool
 	frames  uint64
 	version uint64
 
 	// 镜像：场景 NodeID → DOM 元素；DOM 元素 → 场景节点信息。
-	nodes map[gxscene.NodeID]*mirrorNode
+	nodes map[scene.NodeID]*mirrorNode
 	elems map[ElemID]*mirrorNode
 	root  ElemID
 
 	// sceneRoot 保存最近一帧的场景树根，供全局事件（onResize/onScroll）遍历派发。
-	sceneRoot *gxscene.Node
+	sceneRoot *scene.Node
 
 	// 帧诊断（E2E 用）：最近一次 Present 的增量长度 / 全量标志 / 应用条数。
 	lastChangesLen int
@@ -67,27 +67,27 @@ func (w *Window) ProbeFrame() map[string]any {
 
 // mirrorNode 记录一个场景节点在 DOM 侧的镜像状态。
 type mirrorNode struct {
-	id             gxscene.NodeID
+	id             scene.NodeID
 	elem           ElemID
 	kind           string
 	text           string
-	node           *gxscene.Node               // 最新场景节点指针（结构变化后刷新，供事件回投）
+	node           *scene.Node               // 最新场景节点指针（结构变化后刷新，供事件回投）
 	firstElem      ElemID                      // 透明节点(#frag)第一个真实 DOM 子元素；作为 before 锚点时用
 	attrs          map[string]string           // 最近一次下传的普通属性/样式（含空串=已移除）
 	richHTML       string                      // 最近一次下传的富文本 HTML（rich-text 属性）
-	selection      gxscene.SelectionStyle      // 最近一次下传的 &::selection 子表（富文本选区配色）
-	selectionRange gxscene.SelectionRange      // 最近一次下传的 selection-range（rune 区间）
+	selection      scene.SelectionStyle      // 最近一次下传的 &::selection 子表（富文本选区配色）
+	selectionRange scene.SelectionRange      // 最近一次下传的 selection-range（rune 区间）
 	handlers       map[string]func(FiredEvent) // 已注册的事件监听（key=规范化事件名）
 }
 
 // richHTML 序列化富文本：按 selection-range 给落在 [start,end) rune 区间的分段
 // 打上 Selected，再用 &::selection 配色序列化。这样键盘程序化选区与鼠标拖选
 // （原生 ::selection）在 Web 端都呈现统一的主题选区色。
-func richHTML(rt gxscene.RichText, sel gxscene.SelectionStyle, selRange gxscene.SelectionRange) string {
+func richHTML(rt scene.RichText, sel scene.SelectionStyle, selRange scene.SelectionRange) string {
 	if !selRange.Valid() {
 		return rt.HTMLWithSelection(sel)
 	}
-	marked := make(gxscene.RichText, 0, len(rt))
+	marked := make(scene.RichText, 0, len(rt))
 	pos := 0
 	for _, span := range rt {
 		n := utf8.RuneCountInString(span.Text)
@@ -101,7 +101,7 @@ func richHTML(rt gxscene.RichText, sel gxscene.SelectionStyle, selRange gxscene.
 	return marked.HTMLWithSelection(sel)
 }
 
-func newMirrorNode(id gxscene.NodeID, elem ElemID, kind string) *mirrorNode {
+func newMirrorNode(id scene.NodeID, elem ElemID, kind string) *mirrorNode {
 	return &mirrorNode{
 		id: id, elem: elem, kind: kind,
 		attrs: map[string]string{}, handlers: map[string]func(FiredEvent){},
@@ -110,12 +110,12 @@ func newMirrorNode(id gxscene.NodeID, elem ElemID, kind string) *mirrorNode {
 
 // Open 构造 Web 后端窗口。selector 指定挂载点（如 "#root"），空串用 document.body。
 //
-//	win, _ := gxweb.Open("#root")
-//	app, _ := gxapp.OpenWith(gxapp.WindowConfig{Backend: "web"}, win)
+//	win, _ := web.Open("#root")
+//	app, _ := app.OpenWith(app.WindowConfig{Backend: "web"}, win)
 func Open(selector string) (*Window, error) {
 	w := &Window{
 		driver: newPlatformDriver(selector),
-		nodes:  map[gxscene.NodeID]*mirrorNode{},
+		nodes:  map[scene.NodeID]*mirrorNode{},
 		elems:  map[ElemID]*mirrorNode{},
 	}
 	return w, nil
@@ -135,22 +135,22 @@ func MustOpen(selector string) *Window {
 func NewWithDriver(d Driver) *Window {
 	return &Window{
 		driver: d,
-		nodes:  map[gxscene.NodeID]*mirrorNode{},
+		nodes:  map[scene.NodeID]*mirrorNode{},
 		elems:  map[ElemID]*mirrorNode{},
 	}
 }
 
-// Register 把 "web" 后端注册到 gxapp 注册表，装配层随后可用
-// gxapp.OpenBackend(gxapp.WindowConfig{Backend:"web"})。selector 同 Open。
+// Register 把 "web" 后端注册到 app 注册表，装配层随后可用
+// app.OpenBackend(app.WindowConfig{Backend:"web"})。selector 同 Open。
 func Register(selector string) {
-	gxapp.MustRegister("web", func(cfg gxapp.WindowConfig) (gxapp.Window, error) {
+	app.MustRegister("web", func(cfg app.WindowConfig) (app.Window, error) {
 		return Open(selector)
 	})
 }
 
-// ---- gxapp.Window ----
+// ---- app.Window ----
 
-func (w *Window) Open(cfg gxapp.WindowConfig) error {
+func (w *Window) Open(cfg app.WindowConfig) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.closed {
@@ -161,7 +161,7 @@ func (w *Window) Open(cfg gxapp.WindowConfig) error {
 	w.opened = true
 	// 根元素：透明容器，挂到宿主 selector 节点下；场景树的顶层节点插进来。
 	if w.root == 0 {
-		w.root = w.driver.Create("#root", gxscene.NoNode)
+		w.root = w.driver.Create("#root", scene.NoNode)
 		w.driver.Mount(w.root)
 	}
 	// 全局事件：window resize、document scroll 以及文档生命周期事件统一回投到
@@ -190,7 +190,7 @@ func (w *Window) Open(cfg gxapp.WindowConfig) error {
 
 // Draw 老式全量绘制路径：按 Root 重建整棵 DOM 镜像。FramePresenter 后端优先走
 // Present，Draw 仅在不实现 Present 的场景被调用；这里仍实现以保证接口完整。
-func (w *Window) Draw(root *gxscene.Node) error {
+func (w *Window) Draw(root *scene.Node) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if !w.opened {
@@ -210,16 +210,16 @@ func (w *Window) Draw(root *gxscene.Node) error {
 // FireEvent 回投到场景树。HostedWindow 路径下不再被调用。
 func (w *Window) Run() error { return nil }
 
-// Poll 实现 gxapp.HostedWindow：浏览器是唯一事件源（DOM 事件经 FireEvent 回投、
+// Poll 实现 app.HostedWindow：浏览器是唯一事件源（DOM 事件经 FireEvent 回投、
 // 帧重绘经 UIExecutor/浏览器 rAF 驱动），Host 主循环侧无可轮询事件，no-op。
 func (w *Window) Poll() error { return nil }
 
-// ShouldClose 实现 gxapp.HostedWindow：Web 窗口不请求关闭（一 tab 一文档，
+// ShouldClose 实现 app.HostedWindow：Web 窗口不请求关闭（一 tab 一文档，
 // 生命周期归浏览器），恒为 false。
 func (w *Window) ShouldClose() bool { return false }
 
 // 编译期断言：Web 窗口参与 Host 轮询主循环。
-var _ gxapp.HostedWindow = (*Window)(nil)
+var _ app.HostedWindow = (*Window)(nil)
 
 func (w *Window) Close() error {
 	w.mu.Lock()
@@ -228,13 +228,13 @@ func (w *Window) Close() error {
 		return nil
 	}
 	w.closed = true
-	w.nodes = map[gxscene.NodeID]*mirrorNode{}
+	w.nodes = map[scene.NodeID]*mirrorNode{}
 	w.elems = map[ElemID]*mirrorNode{}
 	w.root = 0
 	return nil
 }
 
-func (w *Window) Config() gxapp.WindowConfig {
+func (w *Window) Config() app.WindowConfig {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.cfg
@@ -254,11 +254,11 @@ func (w *Window) Version() uint64 {
 	return w.version
 }
 
-// ---- gxapp.FramePresenter ----
+// ---- app.FramePresenter ----
 
 // Present 实现增量/全量统一提交。FullSync=true 或首帧时按 Root 全量重建；
 // 否则按 Changes 逐条打补丁。返回前 DOM 已同步完成（同步消费契约）。
-func (w *Window) Present(frame *gxapp.Frame) error {
+func (w *Window) Present(frame *app.Frame) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if !w.opened {
@@ -268,7 +268,7 @@ func (w *Window) Present(frame *gxapp.Frame) error {
 		return errClosed
 	}
 	if frame == nil {
-		return fmt.Errorf("gxweb: frame 为 nil")
+		return fmt.Errorf("web: frame 为 nil")
 	}
 	w.sceneRoot = frame.Root
 	if frame.FullSync || len(w.nodes) == 0 {
@@ -290,9 +290,9 @@ func (w *Window) Present(frame *gxapp.Frame) error {
 			counts[c.Kind.String()]++
 			if i < 40 {
 				w.lastChangeSample = append(w.lastChangeSample,
-					fmt.Sprintf("%s id=%s key=%s hit=%v", c.Kind, c.NodeID, c.Key, w.nodes[gxscene.ParseNodeID(c.NodeID)] != nil))
+					fmt.Sprintf("%s id=%s key=%s hit=%v", c.Kind, c.NodeID, c.Key, w.nodes[scene.ParseNodeID(c.NodeID)] != nil))
 			}
-			if w.nodes[gxscene.ParseNodeID(c.NodeID)] == nil {
+			if w.nodes[scene.ParseNodeID(c.NodeID)] == nil {
 				w.lastSkipped++
 			}
 		}
@@ -307,9 +307,9 @@ func (w *Window) Present(frame *gxapp.Frame) error {
 	return nil
 }
 
-// ---- 可选能力（gxapp.Focuser / Measurer / ComputedStyler） ----
+// ---- 可选能力（app.Focuser / Measurer / ComputedStyler） ----
 
-func (w *Window) Focus(id gxscene.NodeID) {
+func (w *Window) Focus(id scene.NodeID) {
 	w.mu.Lock()
 	e := w.nodes[id]
 	w.mu.Unlock()
@@ -318,7 +318,7 @@ func (w *Window) Focus(id gxscene.NodeID) {
 	}
 }
 
-func (w *Window) Measure(id gxscene.NodeID) (float32, float32, bool) {
+func (w *Window) Measure(id scene.NodeID) (float32, float32, bool) {
 	w.mu.Lock()
 	e := w.nodes[id]
 	w.mu.Unlock()
@@ -331,7 +331,7 @@ func (w *Window) Measure(id gxscene.NodeID) (float32, float32, bool) {
 	return width, height, ok
 }
 
-func (w *Window) ComputedStyle(id gxscene.NodeID, state string) map[string]string {
+func (w *Window) ComputedStyle(id scene.NodeID, state string) map[string]string {
 	w.mu.Lock()
 	e := w.nodes[id]
 	w.mu.Unlock()
@@ -342,7 +342,7 @@ func (w *Window) ComputedStyle(id gxscene.NodeID, state string) map[string]strin
 }
 
 // NodeIDForElem 反查 DOM 元素对应的场景节点（集成层处理原生事件时用）。
-func (w *Window) NodeIDForElem(e ElemID) (gxscene.NodeID, bool) {
+func (w *Window) NodeIDForElem(e ElemID) (scene.NodeID, bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	m := w.elems[e]
@@ -355,7 +355,7 @@ func (w *Window) NodeIDForElem(e ElemID) (gxscene.NodeID, bool) {
 // ---- 事件回投 ----
 
 // FireEvent 把浏览器事件回投到场景树。ev.NodeID 由驱动创建元素时绑定，
-// 后端据此定位 gxscene.Node 并构造 SyntheticEvent 冒泡派发。
+// 后端据此定位 scene.Node 并构造 SyntheticEvent 冒泡派发。
 func (w *Window) FireEvent(ev FiredEvent) bool {
 	w.mu.Lock()
 	m := w.nodes[ev.NodeID]
@@ -364,61 +364,61 @@ func (w *Window) FireEvent(ev FiredEvent) bool {
 		return false
 	}
 	native := ev.Name
-	se := gxscene.NewSyntheticEvent(native, nil, ev.Raw)
+	se := scene.NewSyntheticEvent(native, nil, ev.Raw)
 	se.X, se.Y = ev.X, ev.Y
 	se.Button = ev.Button
 	se.Key = ev.Key
-	se.Mods = gxscene.Modifier(ev.Mods)
+	se.Mods = scene.Modifier(ev.Mods)
 	if ev.Value != "" {
-		se.SetData(gxscene.EventFieldValue, ev.Value)
+		se.SetData(scene.EventFieldValue, ev.Value)
 	}
 	if ev.ScrollTop != 0 || ev.ScrollLeft != 0 {
-		se.SetData(gxscene.EventFieldScrollTop, ev.ScrollTop)
-		se.SetData(gxscene.EventFieldScrollLeft, ev.ScrollLeft)
+		se.SetData(scene.EventFieldScrollTop, ev.ScrollTop)
+		se.SetData(scene.EventFieldScrollLeft, ev.ScrollLeft)
 	}
 	if ev.Width != 0 || ev.Height != 0 {
-		se.SetData(gxscene.EventFieldWidth, ev.Width)
-		se.SetData(gxscene.EventFieldHeight, ev.Height)
+		se.SetData(scene.EventFieldWidth, ev.Width)
+		se.SetData(scene.EventFieldHeight, ev.Height)
 	}
 	// 核心交互事件扩展字段：按事件族写入，数值统一 float64、bool 原样、触点 []TouchPoint。
 	if ev.DeltaX != 0 || ev.DeltaY != 0 || ev.DeltaMode != 0 {
-		se.SetData(gxscene.EventFieldDeltaX, ev.DeltaX)
-		se.SetData(gxscene.EventFieldDeltaY, ev.DeltaY)
-		se.SetData(gxscene.EventFieldDeltaMode, float64(ev.DeltaMode))
+		se.SetData(scene.EventFieldDeltaX, ev.DeltaX)
+		se.SetData(scene.EventFieldDeltaY, ev.DeltaY)
+		se.SetData(scene.EventFieldDeltaMode, float64(ev.DeltaMode))
 	}
 	if ev.Code != "" {
-		se.SetData(gxscene.EventFieldCode, ev.Code)
+		se.SetData(scene.EventFieldCode, ev.Code)
 	}
 	if ev.Repeat {
-		se.SetData(gxscene.EventFieldRepeat, true)
+		se.SetData(scene.EventFieldRepeat, true)
 	}
 	if ev.Detail != 0 || ev.Buttons != 0 {
-		se.SetData(gxscene.EventFieldDetail, float64(ev.Detail))
-		se.SetData(gxscene.EventFieldButtons, float64(ev.Buttons))
+		se.SetData(scene.EventFieldDetail, float64(ev.Detail))
+		se.SetData(scene.EventFieldButtons, float64(ev.Buttons))
 	}
 	if ev.RelatedTarget != "" {
-		se.SetData(gxscene.EventFieldRelatedTarget, ev.RelatedTarget)
+		se.SetData(scene.EventFieldRelatedTarget, ev.RelatedTarget)
 	}
 	if ev.PointerID != 0 || ev.PointerType != "" || ev.Pressure != 0 || ev.IsPrimary {
-		se.SetData(gxscene.EventFieldPointerID, float64(ev.PointerID))
-		se.SetData(gxscene.EventFieldPointerType, ev.PointerType)
-		se.SetData(gxscene.EventFieldPressure, ev.Pressure)
-		se.SetData(gxscene.EventFieldIsPrimary, ev.IsPrimary)
+		se.SetData(scene.EventFieldPointerID, float64(ev.PointerID))
+		se.SetData(scene.EventFieldPointerType, ev.PointerType)
+		se.SetData(scene.EventFieldPressure, ev.Pressure)
+		se.SetData(scene.EventFieldIsPrimary, ev.IsPrimary)
 	}
 	if ev.Touches != nil || ev.ChangedTouches != nil {
-		se.SetData(gxscene.EventFieldTouches, ev.Touches)
-		se.SetData(gxscene.EventFieldChangedTouches, ev.ChangedTouches)
+		se.SetData(scene.EventFieldTouches, ev.Touches)
+		se.SetData(scene.EventFieldChangedTouches, ev.ChangedTouches)
 	}
 	if ev.InputType != "" || ev.Data != "" {
-		se.SetData(gxscene.EventFieldInputType, ev.InputType)
-		se.SetData(gxscene.EventFieldInputData, ev.Data)
+		se.SetData(scene.EventFieldInputType, ev.InputType)
+		se.SetData(scene.EventFieldInputData, ev.Data)
 	}
 	// checked 为 bool，false 也是合法值——用 Name 判定是否是 change 事件后无条件写入。
-	if gxscene.NormalizeEventName(native).Is(gxscene.EvChange) {
-		se.SetData(gxscene.EventFieldChecked, ev.Checked)
+	if scene.NormalizeEventName(native).Is(scene.EvChange) {
+		se.SetData(scene.EventFieldChecked, ev.Checked)
 	}
 	writeFullEventFields(se, ev)
-	ctx := gxscene.EventContext{Raw: ev.Raw, Synthetic: se}
+	ctx := scene.EventContext{Raw: ev.Raw, Synthetic: se}
 	// 命中节点由镜像反查：Node 本身不在镜像里存指针，而是从当前场景树拿。
 	// 这里用一个轻量索引：mirrorNode 持有最新 *Node。
 	if m.node == nil {
@@ -442,26 +442,26 @@ func (w *Window) FireGlobalEvent(native string, f FiredEvent) int {
 }
 
 // dispatchGlobal 递归遍历，对注册 native handler 的节点派发（含 X/Y/scroll/size 字段）。
-func dispatchGlobal(n *gxscene.Node, native string, f FiredEvent, count *int) {
+func dispatchGlobal(n *scene.Node, native string, f FiredEvent, count *int) {
 	if n == nil {
 		return
 	}
 	if n.Handler(native) != nil {
-		se := gxscene.NewSyntheticEvent(native, n, f.Raw)
+		se := scene.NewSyntheticEvent(native, n, f.Raw)
 		se.X, se.Y = f.X, f.Y
 		if f.Value != "" {
-			se.SetData(gxscene.EventFieldValue, f.Value)
+			se.SetData(scene.EventFieldValue, f.Value)
 		}
 		if f.ScrollTop != 0 || f.ScrollLeft != 0 {
-			se.SetData(gxscene.EventFieldScrollTop, f.ScrollTop)
-			se.SetData(gxscene.EventFieldScrollLeft, f.ScrollLeft)
+			se.SetData(scene.EventFieldScrollTop, f.ScrollTop)
+			se.SetData(scene.EventFieldScrollLeft, f.ScrollLeft)
 		}
 		if f.Width != 0 || f.Height != 0 {
-			se.SetData(gxscene.EventFieldWidth, f.Width)
-			se.SetData(gxscene.EventFieldHeight, f.Height)
+			se.SetData(scene.EventFieldWidth, f.Width)
+			se.SetData(scene.EventFieldHeight, f.Height)
 		}
 		writeFullEventFields(se, f)
-		n.DispatchBubble(native, gxscene.EventContext{Raw: f.Raw, Synthetic: se})
+		n.DispatchBubble(native, scene.EventContext{Raw: f.Raw, Synthetic: se})
 		*count += 1
 	}
 	for _, c := range n.Children {
@@ -472,51 +472,51 @@ func dispatchGlobal(n *gxscene.Node, native string, f FiredEvent, count *int) {
 // writeFullEventFields 把 FiredEvent 的全量事件扩展字段写入合成事件的 Data，
 // 与具体派发路径无关（FireEvent / dispatchGlobal 共用）。只写有值的字段，避免
 // 零值污染 Data；bool 字段（Persisted/Muted）在 true 时才写，口径与后端一致。
-func writeFullEventFields(se *gxscene.SyntheticEvent, f FiredEvent) {
+func writeFullEventFields(se *scene.SyntheticEvent, f FiredEvent) {
 	if f.DataTransfer != "" {
-		se.SetData(gxscene.EventFieldDataTransfer, f.DataTransfer)
+		se.SetData(scene.EventFieldDataTransfer, f.DataTransfer)
 	}
 	if f.AnimationName != "" {
-		se.SetData(gxscene.EventFieldAnimationName, f.AnimationName)
+		se.SetData(scene.EventFieldAnimationName, f.AnimationName)
 	}
 	if f.PropertyName != "" {
-		se.SetData(gxscene.EventFieldPropertyName, f.PropertyName)
+		se.SetData(scene.EventFieldPropertyName, f.PropertyName)
 	}
 	if f.ElapsedTime != 0 {
-		se.SetData(gxscene.EventFieldElapsedTime, f.ElapsedTime)
+		se.SetData(scene.EventFieldElapsedTime, f.ElapsedTime)
 	}
 	if f.PseudoElement != "" {
-		se.SetData(gxscene.EventFieldPseudoElement, f.PseudoElement)
+		se.SetData(scene.EventFieldPseudoElement, f.PseudoElement)
 	}
 	if f.VisibilityState != "" {
-		se.SetData(gxscene.EventFieldVisibilityState, f.VisibilityState)
+		se.SetData(scene.EventFieldVisibilityState, f.VisibilityState)
 	}
 	if f.Persisted {
-		se.SetData(gxscene.EventFieldPersisted, true)
+		se.SetData(scene.EventFieldPersisted, true)
 	}
 	if f.CurrentTime != 0 {
-		se.SetData(gxscene.EventFieldCurrentTime, f.CurrentTime)
+		se.SetData(scene.EventFieldCurrentTime, f.CurrentTime)
 	}
 	if f.Duration != 0 {
-		se.SetData(gxscene.EventFieldDuration, f.Duration)
+		se.SetData(scene.EventFieldDuration, f.Duration)
 	}
 	if f.Volume != 0 {
-		se.SetData(gxscene.EventFieldVolume, f.Volume)
+		se.SetData(scene.EventFieldVolume, f.Volume)
 	}
 	if f.Muted {
-		se.SetData(gxscene.EventFieldMuted, true)
+		se.SetData(scene.EventFieldMuted, true)
 	}
 	if f.ClipboardData != "" {
-		se.SetData(gxscene.EventFieldClipboardData, f.ClipboardData)
+		se.SetData(scene.EventFieldClipboardData, f.ClipboardData)
 	}
 	if f.CompositionData != "" {
-		se.SetData(gxscene.EventFieldCompositionData, f.CompositionData)
+		se.SetData(scene.EventFieldCompositionData, f.CompositionData)
 	}
 }
 
 // ---- 内部：镜像重建与增量补丁 ----
 
-func (w *Window) rebuildLocked(root *gxscene.Node) {
+func (w *Window) rebuildLocked(root *scene.Node) {
 	// 清空旧镜像并销毁元素（保留 root 容器）。
 	for id, m := range w.elems {
 		if m.elem != w.root {
@@ -524,7 +524,7 @@ func (w *Window) rebuildLocked(root *gxscene.Node) {
 		}
 		delete(w.elems, id)
 	}
-	w.nodes = map[gxscene.NodeID]*mirrorNode{}
+	w.nodes = map[scene.NodeID]*mirrorNode{}
 	if root == nil {
 		return
 	}
@@ -536,14 +536,14 @@ func (w *Window) rebuildLocked(root *gxscene.Node) {
 // buildLocked 递归把节点建成 DOM 并登记镜像。返回该节点对应的元素。
 // before 非 0 时，本层产生的真实元素插到该锚点之前（用于增量插入子树）；
 // 连续插到同一锚点前会保持子树顺序（后插的排在先插的后面）。递归子节点时传 0。
-func (w *Window) buildLocked(n *gxscene.Node, parent ElemID, before ElemID) ElemID {
+func (w *Window) buildLocked(n *scene.Node, parent ElemID, before ElemID) ElemID {
 	if n == nil {
 		return 0
 	}
 	// 富文本节点虽是 NodeText（供 skia 测量/无障碍用纯文本），但 web 端必须
 	// 建成真实 span 元素才能用 innerHTML 一次写入多段着色，故绕过文本节点分支。
-	_, isRich := gxscene.RichTextFromProps(n.Props)
-	if (n.Kind == "#text" || n.Type == gxscene.NodeText) && !isRich {
+	_, isRich := scene.RichTextFromProps(n.Props)
+	if (n.Kind == "#text" || n.Type == scene.NodeText) && !isRich {
 		e := w.driver.Create("#text", n.ID)
 		m := newMirrorNode(n.ID, e, "#text")
 		m.node = n
@@ -553,7 +553,7 @@ func (w *Window) buildLocked(n *gxscene.Node, parent ElemID, before ElemID) Elem
 		w.driver.InsertBefore(parent, e, before)
 		return e
 	}
-	if n.Kind == "#frag" || n.Kind == "#root" || n.Type == gxscene.NodeFragment {
+	if n.Kind == "#frag" || n.Kind == "#root" || n.Type == scene.NodeFragment {
 		// 透明节点：子节点直接挂到 parent，不产生 DOM 元素。
 		// 但仍登记一个指向 parent 的"透明镜像"（只进 nodes、不进 elems）：For/Branch
 		// 的增删指令以该透明节点的 NodeID 为父（ChangeInsertBefore.NodeID），定位时
@@ -586,9 +586,9 @@ func (w *Window) buildLocked(n *gxscene.Node, parent ElemID, before ElemID) Elem
 	// rich-text 是结构化分段值，走 innerHTML 一次写入（不进标量属性循环）。
 	// 富文本节点的选区配色来自节点 &::selection 子表，选中区间由 selection-range
 	// 标量给出（rune 索引），后端据此给分段打 Selected 再叠加配色。
-	if rt, ok := gxscene.RichTextFromProps(n.Props); ok {
-		sel := gxscene.SelectionFromProps(n.Props)
-		selRange := gxscene.SelectionRangeFromProps(n.Props)
+	if rt, ok := scene.RichTextFromProps(n.Props); ok {
+		sel := scene.SelectionFromProps(n.Props)
+		selRange := scene.SelectionRangeFromProps(n.Props)
 		m.selection = sel
 		m.selectionRange = selRange
 		h := richHTML(rt, sel, selRange)
@@ -596,7 +596,7 @@ func (w *Window) buildLocked(n *gxscene.Node, parent ElemID, before ElemID) Elem
 		m.richHTML = h
 	}
 	for k, v := range n.Props {
-		if k == gxscene.PropRichText {
+		if k == scene.PropRichText {
 			continue
 		}
 		// 富文本节点的文字颜色已由 innerHTML 分段承载；跳过 gradient-text 与渐变 bg，
@@ -612,7 +612,7 @@ func (w *Window) buildLocked(n *gxscene.Node, parent ElemID, before ElemID) Elem
 		m.attrs[k] = s
 	}
 	for name := range n.Handlers {
-		ev := string(gxscene.NormalizeEventName(name))
+		ev := string(scene.NormalizeEventName(name))
 		w.attachHandlerLocked(m, ev, name)
 	}
 	if ops, ok := n.Props["canvas-ops"].(string); ok {
@@ -644,7 +644,7 @@ func (w *Window) registerLocked(m *mirrorNode) {
 func (w *Window) attachHandlerLocked(m *mirrorNode, ev, native string) {
 	// ev 为驼峰规范化名（如 mouseEnter），浏览器 addEventListener 只认全小写
 	// DOM 名（mouseenter）——必须转 DOMEventName，否则新事件根本不会触发。
-	domName := gxscene.Event(ev).DOMEventName()
+	domName := scene.Event(ev).DOMEventName()
 	if _, ok := m.handlers[domName]; ok {
 		return
 	}
@@ -660,7 +660,7 @@ func (w *Window) attachHandlerLocked(m *mirrorNode, ev, native string) {
 
 // destroyTreeLocked 递归销毁一棵子树在 DOM 侧的镜像与元素。透明 #frag 无独立元素，
 // 仅递归其子节点；真实节点销毁 DOM 元素并从 nodes/elems 索引移除。
-func (w *Window) destroyTreeLocked(n *gxscene.Node) {
+func (w *Window) destroyTreeLocked(n *scene.Node) {
 	if n == nil {
 		return
 	}
@@ -677,7 +677,7 @@ func (w *Window) destroyTreeLocked(n *gxscene.Node) {
 
 // beforeElemLocked 把锚点 NodeID 解析为 DOM 元素。透明 #frag 节点本身无 DOM 元素，
 // 作为 before 锚点时要落到它的第一个真实子元素（"插到该项之前"= 插到该项首个 DOM 元素前）。
-func (w *Window) beforeElemLocked(id gxscene.NodeID) ElemID {
+func (w *Window) beforeElemLocked(id scene.NodeID) ElemID {
 	if id == 0 {
 		return 0
 	}
@@ -693,19 +693,19 @@ func (w *Window) beforeElemLocked(id gxscene.NodeID) ElemID {
 
 // applyChangesLocked 按 Change 序列打增量补丁。结构指令按 ChildID 定位元素，
 // 属性/文本/事件按 NodeID 定位。遇到无法定位的 ID 安全跳过（等下帧 FullSync）。
-func (w *Window) applyChangesLocked(changes []gxscene.Change, root *gxscene.Node) {
+func (w *Window) applyChangesLocked(changes []scene.Change, root *scene.Node) {
 	for _, c := range changes {
-		id := gxscene.ParseNodeID(c.NodeID)
+		id := scene.ParseNodeID(c.NodeID)
 		m := w.nodes[id]
 		switch c.Kind {
-		case gxscene.ChangeSetAttr:
+		case scene.ChangeSetAttr:
 			if m == nil {
 				continue
 			}
-			if c.Key == gxscene.PropRichText {
+			if c.Key == scene.PropRichText {
 				// 富文本：一次 innerHTML 写入所有着色分段（含选区配色叠加）。
 				var h string
-				if rt, ok := c.Value.(gxscene.RichText); ok {
+				if rt, ok := c.Value.(scene.RichText); ok {
 					h = richHTML(rt, m.selection, m.selectionRange)
 				}
 				if h != m.richHTML {
@@ -716,14 +716,14 @@ func (w *Window) applyChangesLocked(changes []gxscene.Change, root *gxscene.Node
 			}
 			// selection 子表 / selection-range 变化：更新镜像并重新序列化富文本，
 			// 使键盘选区移动与主题切换都即时反映到选区色块。
-			if (c.Key == gxscene.PropSelection || c.Key == gxscene.PropSelectionRange) && m.richHTML != "" {
-				if c.Key == gxscene.PropSelection {
-					m.selection = gxscene.SelectionFromProps(map[string]any{c.Key: c.Value})
+			if (c.Key == scene.PropSelection || c.Key == scene.PropSelectionRange) && m.richHTML != "" {
+				if c.Key == scene.PropSelection {
+					m.selection = scene.SelectionFromProps(map[string]any{c.Key: c.Value})
 				} else {
-					m.selectionRange = gxscene.SelectionRangeFromProps(map[string]any{c.Key: c.Value})
+					m.selectionRange = scene.SelectionRangeFromProps(map[string]any{c.Key: c.Value})
 				}
 				if m.node != nil {
-					if rt, ok := gxscene.RichTextFromProps(m.node.Props); ok {
+					if rt, ok := scene.RichTextFromProps(m.node.Props); ok {
 						h := richHTML(rt, m.selection, m.selectionRange)
 						if h != m.richHTML {
 							w.driver.SetRichText(m.elem, h)
@@ -747,7 +747,7 @@ func (w *Window) applyChangesLocked(changes []gxscene.Change, root *gxscene.Node
 			if c.Key == "canvas-ops" {
 				w.driver.CanvasOps(m.elem, s)
 			}
-		case gxscene.ChangeSetText:
+		case scene.ChangeSetText:
 			if m == nil {
 				continue
 			}
@@ -759,19 +759,19 @@ func (w *Window) applyChangesLocked(changes []gxscene.Change, root *gxscene.Node
 			s := scalarString(c.Value)
 			w.driver.SetText(m.elem, s)
 			m.text = s
-		case gxscene.ChangeSetHandler:
+		case scene.ChangeSetHandler:
 			if m == nil {
 				continue
 			}
-			ev := string(gxscene.NormalizeEventName(c.Key))
+			ev := string(scene.NormalizeEventName(c.Key))
 			w.attachHandlerLocked(m, ev, c.Key)
-		case gxscene.ChangeRemoveChild:
-			cid := gxscene.ParseNodeID(c.ChildID)
+		case scene.ChangeRemoveChild:
+			cid := scene.ParseNodeID(c.ChildID)
 			if child := w.nodes[cid]; child != nil {
 				if child.kind == "#frag" {
 					// 透明节点无独立 DOM 元素（elem 指向父容器，绝不能 Destroy）。
 					// 递归销毁其子树里的真实元素并清理镜像。
-					if sub, ok := c.Value.(*gxscene.Node); ok && sub != nil {
+					if sub, ok := c.Value.(*scene.Node); ok && sub != nil {
 						w.destroyTreeLocked(sub)
 					}
 				} else {
@@ -780,7 +780,7 @@ func (w *Window) applyChangesLocked(changes []gxscene.Change, root *gxscene.Node
 				}
 				delete(w.nodes, cid)
 			}
-		case gxscene.ChangeReplaceChildren:
+		case scene.ChangeReplaceChildren:
 			// 兜底：整体重建该节点的子树。该指令语义是「Children 被整体重建，
 			// 按 NodeID 重读」——最稳妥的做法是从 Root 重建整棵树；增量属性路径
 			// 已覆盖叶子热更新，结构变更频率低，全量重建的代价可接受。
@@ -789,24 +789,24 @@ func (w *Window) applyChangesLocked(changes []gxscene.Change, root *gxscene.Node
 			}
 			w.rebuildLocked(root)
 			return
-		case gxscene.ChangeInsertBefore:
-			cid := gxscene.ParseNodeID(c.ChildID)
-			before := gxscene.ParseNodeID(c.BeforeID)
+		case scene.ChangeInsertBefore:
+			cid := scene.ParseNodeID(c.ChildID)
+			before := scene.ParseNodeID(c.BeforeID)
 			beforeElem := w.beforeElemLocked(before)
 			parentElem := w.root
 			if m != nil {
 				parentElem = m.elem
 			}
-			if sub, ok := c.Value.(*gxscene.Node); ok && sub != nil {
+			if sub, ok := c.Value.(*scene.Node); ok && sub != nil {
 				// 子树顶层真实元素必须插到锚点之前，不能 append 到末尾——
 				// 否则 For 从右往左发的插入会倒序（新行变 8,7,6）。
 				w.buildLocked(sub, parentElem, beforeElem)
 			} else if child := w.nodes[cid]; child != nil {
 				w.driver.InsertBefore(parentElem, child.elem, beforeElem)
 			}
-		case gxscene.ChangeMoveChild:
-			cid := gxscene.ParseNodeID(c.ChildID)
-			before := gxscene.ParseNodeID(c.BeforeID)
+		case scene.ChangeMoveChild:
+			cid := scene.ParseNodeID(c.ChildID)
+			before := scene.ParseNodeID(c.BeforeID)
 			child := w.nodes[cid]
 			if child == nil || m == nil {
 				continue
@@ -819,9 +819,9 @@ func (w *Window) applyChangesLocked(changes []gxscene.Change, root *gxscene.Node
 	w.refreshNodePtrs(root)
 }
 
-func (w *Window) refreshNodePtrs(root *gxscene.Node) {
-	var walk func(*gxscene.Node)
-	walk = func(n *gxscene.Node) {
+func (w *Window) refreshNodePtrs(root *scene.Node) {
+	var walk func(*scene.Node)
+	walk = func(n *scene.Node) {
 		if n == nil {
 			return
 		}

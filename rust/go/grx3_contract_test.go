@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	sce "github.com/robertpanvip/gox-core/runtime/scene"
 )
 
 // 本文件固化 GRX3 协议字节层的细粒度契约，与 grx3_test.go（镜像往返语义）
@@ -47,10 +47,10 @@ func TestParseChangeIDBoundaries(t *testing.T) {
 // ---------- serializeDeltaV3 字节布局 ----------
 
 func TestGRX3DeltaByteLayout(t *testing.T) {
-	root := &gxscene.Node{Type: gxscene.NodeDiv, ID: 1, Kind: "div"}
-	changes := []gxscene.Change{
-		{Kind: gxscene.ChangeSetText, NodeID: "2", Value: "hello"},
-		{Kind: gxscene.ChangeSetText, NodeID: "3", Value: "world"},
+	root := &sce.Node{Type: sce.NodeDiv, ID: 1, Kind: "div"}
+	changes := []sce.Change{
+		{Kind: sce.ChangeSetText, NodeID: "2", Value: "hello"},
+		{Kind: sce.ChangeSetText, NodeID: "3", Value: "world"},
 	}
 	b, ok := serializeDeltaV3(changes, root, 800, 600)
 	if !ok {
@@ -88,7 +88,7 @@ func TestGRX3DeltaByteLayout(t *testing.T) {
 }
 
 func TestGRX3DeltaEmptyChanges(t *testing.T) {
-	root := &gxscene.Node{Type: gxscene.NodeDiv, ID: 1, Kind: "div"}
+	root := &sce.Node{Type: sce.NodeDiv, ID: 1, Kind: "div"}
 	b, ok := serializeDeltaV3(nil, root, 800, 600)
 	if !ok {
 		t.Fatal("空 changes 应返回 ok=true（表示无需回退）")
@@ -99,18 +99,18 @@ func TestGRX3DeltaEmptyChanges(t *testing.T) {
 }
 
 func TestGRX3DeltaAllActionKinds(t *testing.T) {
-	root := &gxscene.Node{Type: gxscene.NodeDiv, ID: 1, Kind: "div", Children: []*gxscene.Node{
-		{Type: gxscene.NodeText, ID: 2, Text: "a"},
-		{Type: gxscene.NodeText, ID: 3, Text: "b"},
+	root := &sce.Node{Type: sce.NodeDiv, ID: 1, Kind: "div", Children: []*sce.Node{
+		{Type: sce.NodeText, ID: 2, Text: "a"},
+		{Type: sce.NodeText, ID: 3, Text: "b"},
 	}}
-	added := &gxscene.Node{Type: gxscene.NodeText, ID: 4, Text: "c"}
-	changes := []gxscene.Change{
-		{Kind: gxscene.ChangeSetAttr, NodeID: "2", Key: "color", Value: "red"},
-		{Kind: gxscene.ChangeSetText, NodeID: "2", Value: "A2"},
-		{Kind: gxscene.ChangeSetHandler, NodeID: "2", Key: "click"},
-		{Kind: gxscene.ChangeRemoveChild, NodeID: "1", ChildID: "3"},
-		{Kind: gxscene.ChangeMoveChild, NodeID: "1", ChildID: "2", BeforeID: ""},
-		{Kind: gxscene.ChangeInsertBefore, NodeID: "1", ChildID: "4", BeforeID: "", Value: added},
+	added := &sce.Node{Type: sce.NodeText, ID: 4, Text: "c"}
+	changes := []sce.Change{
+		{Kind: sce.ChangeSetAttr, NodeID: "2", Key: "color", Value: "red"},
+		{Kind: sce.ChangeSetText, NodeID: "2", Value: "A2"},
+		{Kind: sce.ChangeSetHandler, NodeID: "2", Key: "click"},
+		{Kind: sce.ChangeRemoveChild, NodeID: "1", ChildID: "3"},
+		{Kind: sce.ChangeMoveChild, NodeID: "1", ChildID: "2", BeforeID: ""},
+		{Kind: sce.ChangeInsertBefore, NodeID: "1", ChildID: "4", BeforeID: "", Value: added},
 	}
 	b, ok := serializeDeltaV3(changes, root, 800, 600)
 	if !ok {
@@ -133,12 +133,12 @@ func TestGRX3DeltaAllActionKinds(t *testing.T) {
 }
 
 func TestGRX3DeltaNonNumericIDsRejected(t *testing.T) {
-	root := &gxscene.Node{Type: gxscene.NodeDiv, ID: 1, Kind: "div"}
-	badChanges := [][]gxscene.Change{
-		{{Kind: gxscene.ChangeSetText, NodeID: "not-num", Value: "x"}},
-		{{Kind: gxscene.ChangeRemoveChild, NodeID: "1", ChildID: "bad-child"}},
-		{{Kind: gxscene.ChangeInsertBefore, NodeID: "1", ChildID: "2", BeforeID: "oops",
-			Value: &gxscene.Node{Type: gxscene.NodeText, ID: 2, Text: "x"}}},
+	root := &sce.Node{Type: sce.NodeDiv, ID: 1, Kind: "div"}
+	badChanges := [][]sce.Change{
+		{{Kind: sce.ChangeSetText, NodeID: "not-num", Value: "x"}},
+		{{Kind: sce.ChangeRemoveChild, NodeID: "1", ChildID: "bad-child"}},
+		{{Kind: sce.ChangeInsertBefore, NodeID: "1", ChildID: "2", BeforeID: "oops",
+			Value: &sce.Node{Type: sce.NodeText, ID: 2, Text: "x"}}},
 	}
 	for i, changes := range badChanges {
 		if _, ok := serializeDeltaV3(changes, root, 800, 600); ok {
@@ -194,7 +194,7 @@ func TestGRX3MagicBytesStability(t *testing.T) {
 
 func TestParseChangeIDRoundtripWithNodeIDString(t *testing.T) {
 	// 场景 NodeID.String() 产出的十进制串应能被 parseChangeID 无损还原。
-	for _, id := range []gxscene.NodeID{0, 1, 7, 100, 1 << 40, ^gxscene.NodeID(0)} {
+	for _, id := range []sce.NodeID{0, 1, 7, 100, 1 << 40, ^sce.NodeID(0)} {
 		s := id.String()
 		got, ok := parseChangeID(s)
 		if !ok || got != uint64(id) {
@@ -207,15 +207,15 @@ func TestParseChangeIDRoundtripWithNodeIDString(t *testing.T) {
 
 func TestGRX3DeltaTextValuesSurviveRoundtrip(t *testing.T) {
 	mirrorReset()
-	root := &gxscene.Node{Type: gxscene.NodeDiv, ID: 1, Kind: "div", Children: []*gxscene.Node{
-		{Type: gxscene.NodeText, ID: 2, Text: "old"},
+	root := &sce.Node{Type: sce.NodeDiv, ID: 1, Kind: "div", Children: []*sce.Node{
+		{Type: sce.NodeText, ID: 2, Text: "old"},
 	}}
 	if rc := mirrorApply(mustFrameV3(t, root)); rc != 0 {
 		t.Fatalf("建树失败 rc=%d", rc)
 	}
 	// 多字节 UTF-8 + 空串 + 特殊字符，验证 pool_str 的 UTF-8 处理。
 	for _, text := range []string{"hello", "中文测试", "", "a\tb\nc", "emoji🚀"} {
-		changes := []gxscene.Change{{Kind: gxscene.ChangeSetText, NodeID: "2", Value: text}}
+		changes := []sce.Change{{Kind: sce.ChangeSetText, NodeID: "2", Value: text}}
 		b, ok := serializeDeltaV3(changes, root, 800, 600)
 		if !ok {
 			t.Fatalf("文本 %q 编码失败", text)

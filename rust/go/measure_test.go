@@ -3,16 +3,16 @@ package rustbackend
 import (
 	"testing"
 
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 )
 
 // TestPublishMeasuredWire：Rust 回流的 [[id,w,h],...] 应被正确解析并发布到
 // scene 回流总线，订阅者收到对应 NodeID 的实测高度。
 func TestPublishMeasuredWire(t *testing.T) {
-	gxscene.ResetMeasurements()
-	id := gxscene.NodeID(12345)
+	scene.ResetMeasurements()
+	id := scene.NodeID(12345)
 	got := 0.0
-	unsub := gxscene.SubscribeMeasured(id, func(m gxscene.Measured) { got = m.H })
+	unsub := scene.SubscribeMeasured(id, func(m scene.Measured) { got = m.H })
 	defer unsub()
 
 	// id 用十进制字符串（NodeID.String 的 wire 形式）。

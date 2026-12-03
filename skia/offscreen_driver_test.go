@@ -1,18 +1,18 @@
 package skia
 
-// offscreen_driver_test.go：验证真实 app 经 gxapp 生命周期在 CPU 离屏下渲染，
+// offscreen_driver_test.go：验证真实 app 经 app 生命周期在 CPU 离屏下渲染，
 // 且 Render Trace / 固定时钟 / 资源状态 / Resize / 虚拟输入闭环全部可用。
 
 import (
 	"path/filepath"
 	"testing"
 
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 	"github.com/robertpanvip/gox-core/runtime/probe"
 	"github.com/robertpanvip/gox-core/runtime/signal"
 )
 
-// realAppBlueprint 构造一个"真实 app"：建树函数返回 *gxscene.Instance，
+// realAppBlueprint 构造一个"真实 app"：建树函数返回 *scene.Instance，
 // 内部读 signal（响应式），模拟桌面 app 的 build 形态（等价于 ui.Playground）。
 func realAppBlueprint(t *testing.T) *probe.AppBlueprint {
 	t.Helper()
@@ -21,23 +21,23 @@ func realAppBlueprint(t *testing.T) *probe.AppBlueprint {
 		Name: "offscreen-fixture", Title: "Offscreen Fixture",
 		Width: 360, Height: 240, Kind: "gx",
 		Build: func() any {
-			return gxscene.Render(gxscene.Template{Ops: []gxscene.Op{
-				{Code: gxscene.OpElem, Arg: "div"},
-				{Code: gxscene.OpAttr, Key: "gx-name", Arg: "screen"},
-				{Code: gxscene.OpAttr, Key: "width", Arg: "360"},
-				{Code: gxscene.OpAttr, Key: "height", Arg: "240"},
-				{Code: gxscene.OpAttr, Key: "bg", Arg: "#0f172a"},
-				{Code: gxscene.OpAttr, Key: "flex-direction", Arg: "column"},
-				{Code: gxscene.OpElem, Arg: "span"},
-				{Code: gxscene.OpDynChild, Slot: 0},
-				{Code: gxscene.OpClose},
-				{Code: gxscene.OpElem, Arg: "div"},
-				{Code: gxscene.OpAttr, Key: "gx-name", Arg: "panel"},
-				{Code: gxscene.OpAttr, Key: "width", Arg: "120"},
-				{Code: gxscene.OpAttr, Key: "height", Arg: "44"},
-				{Code: gxscene.OpAttr, Key: "bg", Arg: "#f43f5e"},
-				{Code: gxscene.OpClose},
-				{Code: gxscene.OpClose},
+			return scene.Render(scene.Template{Ops: []scene.Op{
+				{Code: scene.OpElem, Arg: "div"},
+				{Code: scene.OpAttr, Key: "gx-name", Arg: "screen"},
+				{Code: scene.OpAttr, Key: "width", Arg: "360"},
+				{Code: scene.OpAttr, Key: "height", Arg: "240"},
+				{Code: scene.OpAttr, Key: "bg", Arg: "#0f172a"},
+				{Code: scene.OpAttr, Key: "flex-direction", Arg: "column"},
+				{Code: scene.OpElem, Arg: "span"},
+				{Code: scene.OpDynChild, Slot: 0},
+				{Code: scene.OpClose},
+				{Code: scene.OpElem, Arg: "div"},
+				{Code: scene.OpAttr, Key: "gx-name", Arg: "panel"},
+				{Code: scene.OpAttr, Key: "width", Arg: "120"},
+				{Code: scene.OpAttr, Key: "height", Arg: "44"},
+				{Code: scene.OpAttr, Key: "bg", Arg: "#f43f5e"},
+				{Code: scene.OpClose},
+				{Code: scene.OpClose},
 			}}, func() any { return label() })
 		},
 	}
@@ -60,9 +60,9 @@ func TestProbeDriverLoadAppLifecycle(t *testing.T) {
 		t.Fatalf("LoadApp: %v", err)
 	}
 
-	// 真实 app 已经过 gxapp.Render → 首帧已绘制。
+	// 真实 app 已经过 app.Render → 首帧已绘制。
 	if p.app == nil || p.off == nil {
-		t.Fatal("gxapp 应用会话未建立（未走完整生命周期）")
+		t.Fatal("app 应用会话未建立（未走完整生命周期）")
 	}
 	if p.w.Frames() < 1 {
 		t.Fatalf("首帧未绘制: frames=%d", p.w.Frames())

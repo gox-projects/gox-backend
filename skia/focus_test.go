@@ -3,7 +3,7 @@ package skia
 import (
 	"testing"
 
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 )
 
 // TestWindowFocus 验证 Skia 后端的 Focuser：记录焦点目标，供 GUI 集成层查询。
@@ -13,7 +13,7 @@ func TestWindowFocus(t *testing.T) {
 	if _, ok := w.FocusedID(); ok {
 		t.Fatal("初始状态不应有焦点目标")
 	}
-	id := gxscene.NodeID(1234)
+	id := scene.NodeID(1234)
 	w.Focus(id)
 	got, ok := w.FocusedID()
 	if !ok {
@@ -28,15 +28,15 @@ func TestWindowFocus(t *testing.T) {
 // （回调里读取 FocusedID 不应死锁）。
 func TestWindowFocusHandler(t *testing.T) {
 	w := NewWindow()
-	var called gxscene.NodeID
-	w.SetFocusHandler(func(id gxscene.NodeID) {
+	var called scene.NodeID
+	w.SetFocusHandler(func(id scene.NodeID) {
 		called = id
 		// 回调在锁外：重入查询不应死锁。
 		if _, ok := w.FocusedID(); !ok {
 			t.Error("回调内应能读到刚记录的焦点目标")
 		}
 	})
-	id := gxscene.NodeID(99)
+	id := scene.NodeID(99)
 	w.Focus(id)
 	if called != id {
 		t.Fatalf("回调收到的焦点目标期望 %d，got %d", id, called)
@@ -45,7 +45,7 @@ func TestWindowFocusHandler(t *testing.T) {
 	// 清空后 Focus 不再回调，但仍记录目标。
 	w.SetFocusHandler(nil)
 	called = 0
-	w.Focus(gxscene.NodeID(100))
+	w.Focus(scene.NodeID(100))
 	if called != 0 {
 		t.Fatal("清空后不应再收到回调")
 	}
@@ -58,7 +58,7 @@ func TestWindowFocusHandler(t *testing.T) {
 // Skia 的焦点记录不依赖画布，未 Open 也能用。
 func TestWindowFocusZeroValue(t *testing.T) {
 	var w Window
-	w.Focus(gxscene.NodeID(5))
+	w.Focus(scene.NodeID(5))
 	if got, ok := w.FocusedID(); !ok || got != 5 {
 		t.Fatalf("零值 Window 应记录焦点目标，got (%d,%v)", got, ok)
 	}

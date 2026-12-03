@@ -5,13 +5,13 @@ import (
 	"strings"
 	"testing"
 
-	gxapp "github.com/robertpanvip/gox-core/runtime/app"
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	app "github.com/robertpanvip/gox-core/runtime/app"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 )
 
 // gxTestConfig 构造测试窗口配置。
-func gxTestConfig(w, h int) gxapp.WindowConfig {
-	return gxapp.WindowConfig{Width: w, Height: h}
+func gxTestConfig(w, h int) app.WindowConfig {
+	return app.WindowConfig{Width: w, Height: h}
 }
 
 // firstTextOp 返回 DrawLog 里第一条名为 name 的 text 指令（Find 返回计数，这里要坐标）。
@@ -182,7 +182,7 @@ func TestWhiteSpaceCollapsePaint(t *testing.T) {
 
 // TestZIndexPaintOrder：z-index 重排绘制顺序（布局不动），负值垫底、正值置顶。
 func TestZIndexPaintOrder(t *testing.T) {
-	mk := func(name string, z any) *gxscene.Node {
+	mk := func(name string, z any) *scene.Node {
 		return boxNode(name, map[string]any{"width": 50, "height": 20, "bg": "#112233", "z-index": z})
 	}
 	root := boxNode("div", nil, mk("a", 5), mk("b", nil), mk("c", -1))
@@ -293,21 +293,21 @@ func TestTextDecorationLineThrough(t *testing.T) {
 // 父 div 声明 text-decoration:line-through，文本子节点继承；DrawLog 应含
 // 一条 strikethrough 指令（修复前无此指令，测试失败）。
 func TestTextDecorationLineThroughPaint(t *testing.T) {
-	tpl := gxscene.Template{Ops: []gxscene.Op{
-		{Code: gxscene.OpElem, Arg: "div"},
-		{Code: gxscene.OpAttr, Key: "text-decoration", Arg: "line-through"},
-		{Code: gxscene.OpElem, Arg: "span"},
-		{Code: gxscene.OpChildText, Arg: "done task"},
-		{Code: gxscene.OpClose},
-		{Code: gxscene.OpClose},
+	tpl := scene.Template{Ops: []scene.Op{
+		{Code: scene.OpElem, Arg: "div"},
+		{Code: scene.OpAttr, Key: "text-decoration", Arg: "line-through"},
+		{Code: scene.OpElem, Arg: "span"},
+		{Code: scene.OpChildText, Arg: "done task"},
+		{Code: scene.OpClose},
+		{Code: scene.OpClose},
 	}}
 	w := NewWindow()
-	app, err := gxapp.OpenWith(gxTestConfig(200, 60), w)
+	app, err := app.OpenWith(gxTestConfig(200, 60), w)
 	if err != nil {
 		t.Fatalf("OpenWith: %v", err)
 	}
 	defer app.Close()
-	if err := app.Render(func() any { return gxscene.Render(tpl) }); err != nil {
+	if err := app.Render(func() any { return scene.Render(tpl) }); err != nil {
 		t.Fatalf("Render: %v", err)
 	}
 	found := false
@@ -348,21 +348,21 @@ func TestBorderRadiusPercent(t *testing.T) {
 // TestBorderRadiusPercentPaint：端到端验证百分比圆角进入绘制。
 // 100×100 方块 border-radius:50% 应画出半径 50 的圆角（短边×50%）。
 func TestBorderRadiusPercentPaint(t *testing.T) {
-	tpl := gxscene.Template{Ops: []gxscene.Op{
-		{Code: gxscene.OpElem, Arg: "div"},
-		{Code: gxscene.OpAttr, Key: "width", Arg: "100"},
-		{Code: gxscene.OpAttr, Key: "height", Arg: "100"},
-		{Code: gxscene.OpAttr, Key: "bg", Arg: "#ff0000"},
-		{Code: gxscene.OpAttr, Key: "border-radius", Arg: "50%"},
-		{Code: gxscene.OpClose},
+	tpl := scene.Template{Ops: []scene.Op{
+		{Code: scene.OpElem, Arg: "div"},
+		{Code: scene.OpAttr, Key: "width", Arg: "100"},
+		{Code: scene.OpAttr, Key: "height", Arg: "100"},
+		{Code: scene.OpAttr, Key: "bg", Arg: "#ff0000"},
+		{Code: scene.OpAttr, Key: "border-radius", Arg: "50%"},
+		{Code: scene.OpClose},
 	}}
 	w := NewWindow()
-	app, err := gxapp.OpenWith(gxTestConfig(200, 200), w)
+	app, err := app.OpenWith(gxTestConfig(200, 200), w)
 	if err != nil {
 		t.Fatalf("OpenWith: %v", err)
 	}
 	defer app.Close()
-	if err := app.Render(func() any { return gxscene.Render(tpl) }); err != nil {
+	if err := app.Render(func() any { return scene.Render(tpl) }); err != nil {
 		t.Fatalf("Render: %v", err)
 	}
 	for _, op := range w.DrawLog() {
@@ -403,21 +403,21 @@ func TestEdgeBorderParse(t *testing.T) {
 
 // TestEdgeBorderPaint：端到端验证单边边框进入绘制日志。
 func TestEdgeBorderPaint(t *testing.T) {
-	tpl := gxscene.Template{Ops: []gxscene.Op{
-		{Code: gxscene.OpElem, Arg: "div"},
-		{Code: gxscene.OpAttr, Key: "width", Arg: "80"},
-		{Code: gxscene.OpAttr, Key: "height", Arg: "20"},
-		{Code: gxscene.OpAttr, Key: "border-bottom-width", Arg: "0.5"},
-		{Code: gxscene.OpAttr, Key: "border-bottom-color", Arg: "#cccccc"},
-		{Code: gxscene.OpClose},
+	tpl := scene.Template{Ops: []scene.Op{
+		{Code: scene.OpElem, Arg: "div"},
+		{Code: scene.OpAttr, Key: "width", Arg: "80"},
+		{Code: scene.OpAttr, Key: "height", Arg: "20"},
+		{Code: scene.OpAttr, Key: "border-bottom-width", Arg: "0.5"},
+		{Code: scene.OpAttr, Key: "border-bottom-color", Arg: "#cccccc"},
+		{Code: scene.OpClose},
 	}}
 	w := NewWindow()
-	app, err := gxapp.OpenWith(gxTestConfig(200, 100), w)
+	app, err := app.OpenWith(gxTestConfig(200, 100), w)
 	if err != nil {
 		t.Fatalf("OpenWith: %v", err)
 	}
 	defer app.Close()
-	if err := app.Render(func() any { return gxscene.Render(tpl) }); err != nil {
+	if err := app.Render(func() any { return scene.Render(tpl) }); err != nil {
 		t.Fatalf("Render: %v", err)
 	}
 	found := false
@@ -469,24 +469,24 @@ func TestRNShadowProps(t *testing.T) {
 
 // TestRNShadowPropsPaint：端到端验证拆分阴影进入绘制（shadow DrawOp）。
 func TestRNShadowPropsPaint(t *testing.T) {
-	tpl := gxscene.Template{Ops: []gxscene.Op{
-		{Code: gxscene.OpElem, Arg: "div"},
-		{Code: gxscene.OpAttr, Key: "width", Arg: "100"},
-		{Code: gxscene.OpAttr, Key: "height", Arg: "40"},
-		{Code: gxscene.OpAttr, Key: "bg", Arg: "#ffffff"},
-		{Code: gxscene.OpAttr, Key: "shadow-color", Arg: "gray"},
-		{Code: gxscene.OpAttr, Key: "shadow-offset-x", Arg: "1.5"},
-		{Code: gxscene.OpAttr, Key: "shadow-offset-y", Arg: "1"},
-		{Code: gxscene.OpAttr, Key: "shadow-opacity", Arg: "0.5"},
-		{Code: gxscene.OpClose},
+	tpl := scene.Template{Ops: []scene.Op{
+		{Code: scene.OpElem, Arg: "div"},
+		{Code: scene.OpAttr, Key: "width", Arg: "100"},
+		{Code: scene.OpAttr, Key: "height", Arg: "40"},
+		{Code: scene.OpAttr, Key: "bg", Arg: "#ffffff"},
+		{Code: scene.OpAttr, Key: "shadow-color", Arg: "gray"},
+		{Code: scene.OpAttr, Key: "shadow-offset-x", Arg: "1.5"},
+		{Code: scene.OpAttr, Key: "shadow-offset-y", Arg: "1"},
+		{Code: scene.OpAttr, Key: "shadow-opacity", Arg: "0.5"},
+		{Code: scene.OpClose},
 	}}
 	w := NewWindow()
-	app, err := gxapp.OpenWith(gxTestConfig(200, 100), w)
+	app, err := app.OpenWith(gxTestConfig(200, 100), w)
 	if err != nil {
 		t.Fatalf("OpenWith: %v", err)
 	}
 	defer app.Close()
-	if err := app.Render(func() any { return gxscene.Render(tpl) }); err != nil {
+	if err := app.Render(func() any { return scene.Render(tpl) }); err != nil {
 		t.Fatalf("Render: %v", err)
 	}
 	found := false
@@ -528,23 +528,23 @@ func TestBorderCornerRadiiParse(t *testing.T) {
 
 // TestBorderCornerRadiiPaint：端到端验证四角圆角进入绘制日志。
 func TestBorderCornerRadiiPaint(t *testing.T) {
-	tpl := gxscene.Template{Ops: []gxscene.Op{
-		{Code: gxscene.OpElem, Arg: "div"},
-		{Code: gxscene.OpAttr, Key: "width", Arg: "100"},
-		{Code: gxscene.OpAttr, Key: "height", Arg: "100"},
-		{Code: gxscene.OpAttr, Key: "bg", Arg: "#ff0000"},
-		{Code: gxscene.OpAttr, Key: "border-radius", Arg: "4"},
-		{Code: gxscene.OpAttr, Key: "border-top-left-radius", Arg: "8"},
-		{Code: gxscene.OpAttr, Key: "border-bottom-right-radius", Arg: "12"},
-		{Code: gxscene.OpClose},
+	tpl := scene.Template{Ops: []scene.Op{
+		{Code: scene.OpElem, Arg: "div"},
+		{Code: scene.OpAttr, Key: "width", Arg: "100"},
+		{Code: scene.OpAttr, Key: "height", Arg: "100"},
+		{Code: scene.OpAttr, Key: "bg", Arg: "#ff0000"},
+		{Code: scene.OpAttr, Key: "border-radius", Arg: "4"},
+		{Code: scene.OpAttr, Key: "border-top-left-radius", Arg: "8"},
+		{Code: scene.OpAttr, Key: "border-bottom-right-radius", Arg: "12"},
+		{Code: scene.OpClose},
 	}}
 	w := NewWindow()
-	app, err := gxapp.OpenWith(gxTestConfig(200, 200), w)
+	app, err := app.OpenWith(gxTestConfig(200, 200), w)
 	if err != nil {
 		t.Fatalf("OpenWith: %v", err)
 	}
 	defer app.Close()
-	if err := app.Render(func() any { return gxscene.Render(tpl) }); err != nil {
+	if err := app.Render(func() any { return scene.Render(tpl) }); err != nil {
 		t.Fatalf("Render: %v", err)
 	}
 	for _, op := range w.DrawLog() {

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 	sk "github.com/gox-projects/gox-backend/third_party/skia/compat"
 )
 
@@ -61,7 +61,7 @@ func contains(s, sub string) bool {
 	return false
 }
 
-// painter 把 gxscene.Node 树渲染到 Skia canvas。
+// painter 把 scene.Node 树渲染到 Skia canvas。
 // 布局由 Yoga 3.x 在 computeLayout 中完成：先把场景树映射成 flex 节点树算出
 // 每个节点的绝对矩形，再交给 painter 按矩形逐个调用 Skia 绘制原语。布局完全属于
 // 后端表现层，host 与核心运行时对 Yoga 零感知。
@@ -94,12 +94,12 @@ func (p *painter) shouldDraw(box layoutBox) bool {
 	return r.w > 0 && r.h > 0 && r.intersects(*p.clip) && (!box.HasClip || dirtyRect{box.ClipX, box.ClipY, box.ClipW, box.ClipH}.intersects(*p.clip))
 }
 
-// HitBox 是后端中性的命中框契约，定义在 core（gxscene.HitBox）。
+// HitBox 是后端中性的命中框契约，定义在 core（scene.HitBox）。
 // 这里用 alias 保持 Skia 后端既有调用方零改动；Rust V2 后端（Android）直接
-// 使用 gxscene.HitBox，从而无需依赖 skia 包。
-type HitBox = gxscene.HitBox
+// 使用 scene.HitBox，从而无需依赖 skia 包。
+type HitBox = scene.HitBox
 
-func hitFrom(n *gxscene.Node, box layoutBox) HitBox {
+func hitFrom(n *scene.Node, box layoutBox) HitBox {
 	return HitBox{
 		Node: n, X: box.X, Y: box.Y, W: box.W, H: box.H,
 		ClipX: box.ClipX, ClipY: box.ClipY, ClipW: box.ClipW, ClipH: box.ClipH,
@@ -110,7 +110,7 @@ func hitFrom(n *gxscene.Node, box layoutBox) HitBox {
 
 // hitAppend 把节点登记进命中矩形列表；pointer-events:none 的节点自身跳过
 // （仍绘制，后代节点照常登记——与 CSS 命中语义一致）。
-func (p *painter) hitAppend(n *gxscene.Node, box layoutBox) {
+func (p *painter) hitAppend(n *scene.Node, box layoutBox) {
 	if p.hits == nil || pointerEventsNone(n.Props) {
 		return
 	}
@@ -119,7 +119,7 @@ func (p *painter) hitAppend(n *gxscene.Node, box layoutBox) {
 
 // paintFrame 为一帧做布局并绘制整棵树。入口（Window.Draw / PaintTo）调用它。
 // 这是无缓存的全量路径，保留给不需要帧缓存的直接调用方与测试。
-func (p *painter) paintFrame(root *gxscene.Node, availW, availH float32) {
+func (p *painter) paintFrame(root *scene.Node, availW, availH float32) {
 	if root == nil {
 		return
 	}
@@ -130,7 +130,7 @@ func (p *painter) paintFrame(root *gxscene.Node, availW, availH float32) {
 
 // paintWithLayout 仅按 p.layout 绘制整棵树（不再重算布局）。
 // 供帧缓存路径复用：布局已在外部算好，这里只做绘制 + 浮层补画。
-func (p *painter) paintWithLayout(root *gxscene.Node) {
+func (p *painter) paintWithLayout(root *scene.Node) {
 	if root == nil {
 		return
 	}
@@ -149,8 +149,8 @@ func (p *painter) paintWithLayout(root *gxscene.Node) {
 }
 
 // paintOverlays 分两层绘制：先所有遮罩，再所有浮层（多个浮层按树序，后者在上）。
-func (p *painter) paintOverlays(root *gxscene.Node, inherited textStyle) {
-	var overlays []*gxscene.Node
+func (p *painter) paintOverlays(root *scene.Node, inherited textStyle) {
+	var overlays []*scene.Node
 	collectOverlays(root, &overlays)
 	// 遮罩先画（拦截点击但视觉透明/半透明）。
 	for _, ov := range overlays {
@@ -168,20 +168,20 @@ func (p *painter) paintOverlays(root *gxscene.Node, inherited textStyle) {
 }
 
 // paintOverlayTree 绘制一棵浮层子树（复用 paintTree 的遍历，但浮层根本身参与绘制）。
-func (p *painter) paintOverlayTree(n *gxscene.Node, inherited textStyle) {
+func (p *painter) paintOverlayTree(n *scene.Node, inherited textStyle) {
 	if n == nil {
 		return
 	}
 	box := p.layout[n]
 	switch n.Type {
-	case gxscene.NodeFragment:
+	case scene.NodeFragment:
 		eff := inheritedStyle(n, inherited)
 		for _, c := range n.Children {
 			p.paintOverlayTree(c, eff)
 		}
-	case gxscene.NodeText:
+	case scene.NodeText:
 		p.paintText(n, box, inheritedStyle(n, inherited))
-	case gxscene.NodeDiv:
+	case scene.NodeDiv:
 		p.paintElement(n, box)
 		eff := inheritedStyle(n, inherited)
 		p.paintChildrenClipped(n, box, eff, true)
@@ -242,7 +242,7 @@ func alignOffset(align int, w, tw float32) float32 {
 // inheritedStyle 从节点自身 Props 覆盖继承样式，返回本节点有效的文本样式。
 // 仅当节点显式设置了对应属性时才覆盖（用 parseStyle 的默认值判断较麻烦，
 // 这里直接检查原始 props 里是否存在该键）。
-func inheritedStyle(n *gxscene.Node, parent textStyle) textStyle {
+func inheritedStyle(n *scene.Node, parent textStyle) textStyle {
 	s := parent
 	if n != nil && n.Props != nil {
 		if _, ok := n.Props[propColor]; ok {
@@ -298,7 +298,7 @@ func inheritedStyle(n *gxscene.Node, parent textStyle) textStyle {
 // 解析出的等宽字体测宽——两端字体不一致，导致 caret 渲染与点击命中（PickColumn）
 // 系统性错位（点 <div 的 v 后空格却插到 div 前面）。用 inheritedStyle 从节点
 // 自身 font-family prop 解析出族名，与测量端同口径。
-func richTextStyle(n *gxscene.Node, color uint32, fontSize int, bold bool) textStyle {
+func richTextStyle(n *scene.Node, color uint32, fontSize int, bold bool) textStyle {
 	return inheritedStyle(n, textStyle{color: color, fontSize: fontSize, bold: bold})
 }
 
@@ -310,7 +310,7 @@ func defaultTextStyle() textStyle {
 
 // paintTree 递归绘制节点，坐标从本帧 layout cache 读取（Yoga 已算好）。
 // inherited 是从父节点继承来的文本样式。
-func (p *painter) paintTree(n *gxscene.Node, inherited textStyle) {
+func (p *painter) paintTree(n *scene.Node, inherited textStyle) {
 	if n == nil {
 		return
 	}
@@ -343,16 +343,16 @@ func (p *painter) paintTree(n *gxscene.Node, inherited textStyle) {
 		defer p.canvas.Restore()
 	}
 	switch n.Type {
-	case gxscene.NodeFragment:
+	case scene.NodeFragment:
 		// 透明包装：不画自己，只递归 children。
 		*p.log = append(*p.log, DrawOp{Kind: "fragment", Name: n.Kind, X: box.X, Y: box.Y})
 		eff := inheritedStyle(n, inherited)
 		for _, c := range n.Children {
 			p.paintTree(c, eff)
 		}
-	case gxscene.NodeText:
+	case scene.NodeText:
 		p.paintText(n, box, inheritedStyle(n, inherited))
-	case gxscene.NodeDiv:
+	case scene.NodeDiv:
 		p.paintElement(n, box)
 		eff := inheritedStyle(n, inherited)
 		p.paintChildrenClipped(n, box, eff, false)
@@ -364,9 +364,9 @@ func (p *painter) paintTree(n *gxscene.Node, inherited textStyle) {
 
 // paintChildrenClipped 绘制节点的 children；若节点是 overflow 容器，用 canvas
 // Save/ClipRect/Restore 把子树绘制裁剪到容器矩形。overlay=true 时用对应的浮动遍历。
-func (p *painter) paintChildrenClipped(n *gxscene.Node, box layoutBox, eff textStyle, overlay bool) {
+func (p *painter) paintChildrenClipped(n *scene.Node, box layoutBox, eff textStyle, overlay bool) {
 	s := parseStyle(n.Props)
-	clipping := n.Type == gxscene.NodeDiv && s.overflow != overflowVisible
+	clipping := n.Type == scene.NodeDiv && s.overflow != overflowVisible
 	if clipping {
 		p.canvas.Save()
 		clip := sk.RectMakeXYWH(box.X, box.Y, box.W, maxF(box.H, 1))
@@ -384,7 +384,7 @@ func (p *painter) paintChildrenClipped(n *gxscene.Node, box layoutBox, eff textS
 			}
 		}
 		if hasZ {
-			sorted := make([]*gxscene.Node, len(children))
+			sorted := make([]*scene.Node, len(children))
 			copy(sorted, children)
 			sort.SliceStable(sorted, func(i, j int) bool {
 				return parseStyle(sorted[i].Props).zIndex < parseStyle(sorted[j].Props).zIndex
@@ -396,7 +396,7 @@ func (p *painter) paintChildrenClipped(n *gxscene.Node, box layoutBox, eff textS
 		// 父节点带 rich-text 或用渐变给文字着色时，分段着色已由 paintElement 一次绘制；
 		// 跳过纯文本子节点，避免普通单色文字覆盖在上面（同时抵消正确着色）。
 		// 普通渐变背景节点不跳过——其文本子节点应正常绘制在渐变背景之上。
-		if (isRichText(n) || isGradientText(n)) && (c.Kind == "#text" || c.Type == gxscene.NodeText) {
+		if (isRichText(n) || isGradientText(n)) && (c.Kind == "#text" || c.Type == scene.NodeText) {
 			continue
 		}
 		if overlay {
@@ -411,18 +411,18 @@ func (p *painter) paintChildrenClipped(n *gxscene.Node, box layoutBox, eff textS
 }
 
 // isRichText 报告节点是否携带富文本分段着色数据。
-func isRichText(n *gxscene.Node) bool {
+func isRichText(n *scene.Node) bool {
 	if n == nil {
 		return false
 	}
-	rt, ok := gxscene.RichTextFromProps(n.Props)
+	rt, ok := scene.RichTextFromProps(n.Props)
 	return ok && len(rt) > 0
 }
 
 // gradientBg 返回节点 bg/background 属性里的 CSS 渐变字符串（若存在）。
 // 编辑器的语法高亮以此作为统一着色来源：Web 端 CSS background-clip:text 消费，
 // Skia 端在此解析回 RichText 分段绘制。非渐变值返回空串。
-func gradientBg(n *gxscene.Node) string {
+func gradientBg(n *scene.Node) string {
 	if n == nil {
 		return ""
 	}
@@ -437,7 +437,7 @@ func gradientBg(n *gxscene.Node) string {
 // isGradientText 报告节点是否用渐变给文字着色（编辑器代码行）。
 // 这类节点的 bg=linear-gradient 是逐 token 颜色编码，映射到文字而非画成背景。
 // 用显式的 gradient-text 属性标记，避免与普通渐变背景 div 混淆。
-func isGradientText(n *gxscene.Node) bool {
+func isGradientText(n *scene.Node) bool {
 	if n == nil {
 		return false
 	}
@@ -450,7 +450,7 @@ func isGradientText(n *gxscene.Node) bool {
 }
 
 // nodeText 返回节点下第一个非空文本子节点的文本，作为渐变着色的落笔内容。
-func nodeText(n *gxscene.Node) string {
+func nodeText(n *scene.Node) string {
 	if n == nil {
 		return ""
 	}
@@ -463,7 +463,7 @@ func nodeText(n *gxscene.Node) string {
 }
 
 // paintElement 按 Yoga 给出的矩形画元素背景，并记录命中矩形。
-func (p *painter) paintElement(n *gxscene.Node, box layoutBox) {
+func (p *painter) paintElement(n *scene.Node, box layoutBox) {
 	s := parseStyle(n.Props)
 	draw := p.shouldDraw(box)
 	if draw {
@@ -527,7 +527,7 @@ func (p *painter) paintElement(n *gxscene.Node, box layoutBox) {
 		// 其纯文本子节点会在 paintChildrenClipped 跳过，避免单色文字覆盖正确着色。
 		st := richTextStyle(n, s.color, s.fontSize, s.bold)
 		var coloredText string
-		if rt, ok := gxscene.RichTextFromProps(n.Props); ok && len(rt) > 0 {
+		if rt, ok := scene.RichTextFromProps(n.Props); ok && len(rt) > 0 {
 			p.paintRichText(n, rt, box, st)
 			coloredText = rt.Plain()
 		} else if grad := gradientBg(n); grad != "" && isGradientText(n) {
@@ -654,7 +654,7 @@ func argbColor(a, r, g, b uint32) sk.Color { return sk.Color(argb(a, r, g, b)) }
 // paintText 画文本节点：位置/尺寸由 Yoga 的 measure 回调给出，文字基线按字号定位。
 // 样式来自祖先链继承（color/font-size/weight/text-align/line-height/white-space），
 // 因为文本节点自身 Props 通常为空。
-func (p *painter) paintText(n *gxscene.Node, box layoutBox, st textStyle) {
+func (p *painter) paintText(n *scene.Node, box layoutBox, st textStyle) {
 	if n.Text == "" {
 		return
 	}
@@ -666,7 +666,7 @@ func (p *painter) paintText(n *gxscene.Node, box layoutBox, st textStyle) {
 	}
 	// 富文本（语法高亮）：一行的分段着色数据挂在 rich-text 属性上。逐段用各自
 	// 颜色绘制，段内再按字体回退切 run；落笔 x 累加 widths，与测量口径一致。
-	if rt, ok := gxscene.RichTextFromProps(n.Props); ok && len(rt) > 0 {
+	if rt, ok := scene.RichTextFromProps(n.Props); ok && len(rt) > 0 {
 		p.paintRichText(n, rt, box, st)
 		lineH := box.H
 		if lineH <= 0 {
@@ -705,8 +705,8 @@ func (p *painter) paintText(n *gxscene.Node, box layoutBox, st textStyle) {
 
 		// selection 标量协议（三端统一）：纯文本节点可挂 selection-range="s:e"，
 		// 配合 &::selection 子表对 [s,e) rune 区间画背景、覆盖前景色。
-		selRange := gxscene.SelectionRangeFromProps(n.Props)
-		sel := gxscene.SelectionFromProps(n.Props)
+		selRange := scene.SelectionRangeFromProps(n.Props)
+		sel := scene.SelectionFromProps(n.Props)
 		var selBg, selFg uint32
 		hasSelBg, hasSelFg := false, false
 		if selRange.Valid() {
@@ -906,12 +906,12 @@ type richSeg struct {
 // selection 协议（三端统一）：节点 Props 里的 &::selection 子表给出选区配色，
 // 带 Selected 标记的段画一层选区背景矩形，前景改用选区 color（缺省沿用语法色）。
 // 分两遍绘制：先量出所有段的 x 范围并画选区背景，再逐段画文字，保证文字压在背景之上。
-func (p *painter) paintRichText(n *gxscene.Node, rt gxscene.RichText, box layoutBox, st textStyle) {
+func (p *painter) paintRichText(n *scene.Node, rt scene.RichText, box layoutBox, st textStyle) {
 	if !p.shouldDraw(box) {
 		return
 	}
-	sel := gxscene.SelectionFromProps(n.Props)
-	selRange := gxscene.SelectionRangeFromProps(n.Props)
+	sel := scene.SelectionFromProps(n.Props)
+	selRange := scene.SelectionRangeFromProps(n.Props)
 	var selBg, selFg uint32
 	hasSelBg, hasSelFg := false, false
 	if sel.Bg != "" {

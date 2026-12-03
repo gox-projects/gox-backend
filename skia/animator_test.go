@@ -1,18 +1,18 @@
 package skia
 
 import (
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 	"testing"
 	"time"
 )
 
 func TestAnimatorNumeric(t *testing.T) {
 	a := NewAnimator()
-	n := gxscene.Render(gxscene.Template{Ops: []gxscene.Op{
-		{Code: gxscene.OpElem, Arg: "div"},
-		{Code: gxscene.OpAttr, Key: "transition", Arg: "width 200ms linear"},
-		{Code: gxscene.OpAttr, Key: "width", Arg: "100"},
-		{Code: gxscene.OpClose},
+	n := scene.Render(scene.Template{Ops: []scene.Op{
+		{Code: scene.OpElem, Arg: "div"},
+		{Code: scene.OpAttr, Key: "transition", Arg: "width 200ms linear"},
+		{Code: scene.OpAttr, Key: "width", Arg: "100"},
+		{Code: scene.OpClose},
 	}})
 	root := n.Root().Children[0]
 	t0 := time.Now()
@@ -44,11 +44,11 @@ func TestAnimatorNumeric(t *testing.T) {
 
 func TestAnimatorRestore(t *testing.T) {
 	a := NewAnimator()
-	n := gxscene.Render(gxscene.Template{Ops: []gxscene.Op{
-		{Code: gxscene.OpElem, Arg: "div"},
-		{Code: gxscene.OpAttr, Key: "transition", Arg: "opacity 300ms linear"},
-		{Code: gxscene.OpAttr, Key: "opacity", Arg: "1"},
-		{Code: gxscene.OpClose},
+	n := scene.Render(scene.Template{Ops: []scene.Op{
+		{Code: scene.OpElem, Arg: "div"},
+		{Code: scene.OpAttr, Key: "transition", Arg: "opacity 300ms linear"},
+		{Code: scene.OpAttr, Key: "opacity", Arg: "1"},
+		{Code: scene.OpClose},
 	}})
 	root := n.Root().Children[0]
 	t0 := time.Now()
@@ -68,11 +68,11 @@ func TestAnimatorRestore(t *testing.T) {
 
 func TestAnimatorColor(t *testing.T) {
 	a := NewAnimator()
-	n := gxscene.Render(gxscene.Template{Ops: []gxscene.Op{
-		{Code: gxscene.OpElem, Arg: "div"},
-		{Code: gxscene.OpAttr, Key: "transition", Arg: "bg 200ms linear"},
-		{Code: gxscene.OpAttr, Key: "bg", Arg: "#000000"},
-		{Code: gxscene.OpClose},
+	n := scene.Render(scene.Template{Ops: []scene.Op{
+		{Code: scene.OpElem, Arg: "div"},
+		{Code: scene.OpAttr, Key: "transition", Arg: "bg 200ms linear"},
+		{Code: scene.OpAttr, Key: "bg", Arg: "#000000"},
+		{Code: scene.OpClose},
 	}})
 	root := n.Root().Children[0]
 	t0 := time.Now()

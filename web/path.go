@@ -1,4 +1,4 @@
-package gxweb
+package web
 
 // tokenizePath 把 SVG path 命令字母与数值拆成独立 token，兼容命令与数字粘连
 // （"M4.375"）、逗号分隔、小数、指数与负号（"L-1.5e2"）。

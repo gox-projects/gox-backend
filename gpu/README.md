@@ -23,7 +23,7 @@
    C ABI）在两种构建下完全一致，调用方代码零改动。
 
    > **与 GX 后端收敛的关系**：GX 生产桌面与 probe/离屏回归**只走 GPU 版**
-   > （`gxapp.Use(rb.NewBackend())`）；无硬件 GPU 时用 Mesa llvmpipe 软件模拟，
+   > （`app.Use(rb.NewBackend())`）；无硬件 GPU 时用 Mesa llvmpipe 软件模拟，
    > 仍是同一套 WGSL 管线。上面的 CPU feature 是 crate 打包期可选能力（体积敏感
    > 场景、crate 单测用），**不是第二套 GX 渲染后端**，不参与 GX app 回归。
 3. **独立抽离**：三种消费方式——

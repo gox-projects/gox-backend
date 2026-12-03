@@ -8,7 +8,7 @@ import (
 	"sync/atomic"
 
 	sk "github.com/gox-projects/gox-backend/third_party/skia/compat"
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 )
 
 // 本文件让 Skia 后端理解编辑器用 CSS linear-gradient 编码的语法高亮。
@@ -20,7 +20,7 @@ import (
 // 每个色段是「颜色 起始格 结束格」，格(ch)是等宽字体下的字符宽度单位。
 // Web 端由浏览器原生 background-clip:text 把渐变裁到文字上（GPU 合成，Go 侧零成本）。
 // Skia 后端没有 CSS 引擎，go-skia 也没有渐变 shader，这里把同一条渐变解析回带颜色的
-// 文本分段（gxscene.RichText），交给现成的 paintRichText 逐段绘制。
+// 文本分段（scene.RichText），交给现成的 paintRichText 逐段绘制。
 //
 // 由此两端消费同一份 gradient 数据：编辑器源码只维护一个 getter（lineCodeGradient），
 // 不再有「Web 走 gradient、桌面走 rich-text」的双轨分支，真正三端统一。
@@ -255,12 +255,12 @@ func gradientCells(r rune) int {
 
 // gradientToRich 按色段的 ch 边界把纯文本切成着色分段。
 // 相邻同色 rune 合并成一段，减少 paintRichText 的绘制次数。
-func gradientToRich(grad, text string) gxscene.RichText {
+func gradientToRich(grad, text string) scene.RichText {
 	stops := parseGradient(grad)
 	if len(stops) == 0 {
 		return nil
 	}
-	var out gxscene.RichText
+	var out scene.RichText
 	ch := 0
 	si := 0
 	for _, r := range text {
@@ -274,7 +274,7 @@ func gradientToRich(grad, text string) gxscene.RichText {
 		if n := len(out); n > 0 && out[n-1].Color == col {
 			out[n-1].Text += string(r)
 		} else {
-			out = append(out, gxscene.RichSpan{Text: string(r), Color: col})
+			out = append(out, scene.RichSpan{Text: string(r), Color: col})
 		}
 		ch += gradientCells(r)
 	}
@@ -283,15 +283,15 @@ func gradientToRich(grad, text string) gxscene.RichText {
 
 // 进程级缓存：gradient+text → 着色分段。语法高亮的行内容重复出现（同一示例反复渲染），
 // 缓存让每帧只做一次 map 查找而非逐 rune 重解析。超过上限整体清空，防止长时间编辑无界增长。
-var gradientRichCache sync.Map // map[string]gxscene.RichText
+var gradientRichCache sync.Map // map[string]scene.RichText
 var gradientRichCount int64
 
 const gradientRichMax = 2048
 
-func cachedGradientRich(grad, text string) gxscene.RichText {
+func cachedGradientRich(grad, text string) scene.RichText {
 	key := grad + "\x00" + text
 	if v, ok := gradientRichCache.Load(key); ok {
-		return v.(gxscene.RichText)
+		return v.(scene.RichText)
 	}
 	rt := gradientToRich(grad, text)
 	if atomic.LoadInt64(&gradientRichCount) >= gradientRichMax {

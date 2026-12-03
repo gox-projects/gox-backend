@@ -17,8 +17,8 @@ import (
 	"os"
 	"path/filepath"
 
-	gxapp "github.com/robertpanvip/gox-core/runtime/app"
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	app "github.com/robertpanvip/gox-core/runtime/app"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 	gxrouter "github.com/robertpanvip/gox-core/runtime/router"
 
 	gxskia "github.com/gox-projects/gox-backend/skia"
@@ -31,27 +31,27 @@ const (
 
 // page 造一页：纯色背景 + 居中大字（Skia 能完整渲染 bg/color/font-size/居中）。
 func page(bg, title, sub string) gxrouter.View {
-	return func(r *gxrouter.Router) *gxscene.Instance {
-		return gxscene.Render(gxscene.Template{Ops: []gxscene.Op{
-			{Code: gxscene.OpElem, Arg: "div"},
-			{Code: gxscene.OpAttr, Key: "width", Arg: fmt.Sprintf("%d", W)},
-			{Code: gxscene.OpAttr, Key: "height", Arg: fmt.Sprintf("%d", H)},
-			{Code: gxscene.OpAttr, Key: "bg", Arg: bg},
-			{Code: gxscene.OpAttr, Key: "flex-direction", Arg: "column"},
-			{Code: gxscene.OpAttr, Key: "align-items", Arg: "center"},
-			{Code: gxscene.OpAttr, Key: "justify-content", Arg: "center"},
-			{Code: gxscene.OpElem, Arg: "div"},
-			{Code: gxscene.OpAttr, Key: "color", Arg: "#ffffff"},
-			{Code: gxscene.OpAttr, Key: "font-size", Arg: "72"},
-			{Code: gxscene.OpAttr, Key: "weight", Arg: "bold"},
-			{Code: gxscene.OpChildText, Arg: title},
-			{Code: gxscene.OpClose},
-			{Code: gxscene.OpElem, Arg: "div"},
-			{Code: gxscene.OpAttr, Key: "color", Arg: "#eef2ff"},
-			{Code: gxscene.OpAttr, Key: "font-size", Arg: "24"},
-			{Code: gxscene.OpChildText, Arg: sub},
-			{Code: gxscene.OpClose},
-			{Code: gxscene.OpClose},
+	return func(r *gxrouter.Router) *scene.Instance {
+		return scene.Render(scene.Template{Ops: []scene.Op{
+			{Code: scene.OpElem, Arg: "div"},
+			{Code: scene.OpAttr, Key: "width", Arg: fmt.Sprintf("%d", W)},
+			{Code: scene.OpAttr, Key: "height", Arg: fmt.Sprintf("%d", H)},
+			{Code: scene.OpAttr, Key: "bg", Arg: bg},
+			{Code: scene.OpAttr, Key: "flex-direction", Arg: "column"},
+			{Code: scene.OpAttr, Key: "align-items", Arg: "center"},
+			{Code: scene.OpAttr, Key: "justify-content", Arg: "center"},
+			{Code: scene.OpElem, Arg: "div"},
+			{Code: scene.OpAttr, Key: "color", Arg: "#ffffff"},
+			{Code: scene.OpAttr, Key: "font-size", Arg: "72"},
+			{Code: scene.OpAttr, Key: "weight", Arg: "bold"},
+			{Code: scene.OpChildText, Arg: title},
+			{Code: scene.OpClose},
+			{Code: scene.OpElem, Arg: "div"},
+			{Code: scene.OpAttr, Key: "color", Arg: "#eef2ff"},
+			{Code: scene.OpAttr, Key: "font-size", Arg: "24"},
+			{Code: scene.OpChildText, Arg: sub},
+			{Code: scene.OpClose},
+			{Code: scene.OpClose},
 		}})
 	}
 }
@@ -111,7 +111,7 @@ func main() {
 	wrapper := root.Children[0] // 稳定包装节点
 
 	w := gxskia.NewWindow()
-	if err := w.Open(gxapp.WindowConfig{Width: W, Height: H}); err != nil {
+	if err := w.Open(app.WindowConfig{Width: W, Height: H}); err != nil {
 		fmt.Fprintln(os.Stderr, "Open:", err); os.Exit(1)
 	}
 	defer w.Close()

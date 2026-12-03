@@ -9,19 +9,19 @@ import (
 	"testing"
 
 	"github.com/robertpanvip/gox-core/runtime/probe"
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 )
 
 func gpuSceneBlueprint() *probe.AppBlueprint {
 	return &probe.AppBlueprint{
 		Name: "gpu-fixture", Title: "GPU Fixture", Width: 128, Height: 128, Kind: "gx",
 		Build: func() any {
-			return gxscene.Render(gxscene.Template{Ops: []gxscene.Op{
-				{Code: gxscene.OpElem, Arg: "div"},
-				{Code: gxscene.OpAttr, Key: "width", Arg: "128"},
-				{Code: gxscene.OpAttr, Key: "height", Arg: "128"},
-				{Code: gxscene.OpAttr, Key: "bg", Arg: "#ff0000"},
-				{Code: gxscene.OpClose},
+			return scene.Render(scene.Template{Ops: []scene.Op{
+				{Code: scene.OpElem, Arg: "div"},
+				{Code: scene.OpAttr, Key: "width", Arg: "128"},
+				{Code: scene.OpAttr, Key: "height", Arg: "128"},
+				{Code: scene.OpAttr, Key: "bg", Arg: "#ff0000"},
+				{Code: scene.OpClose},
 			}})
 		},
 	}

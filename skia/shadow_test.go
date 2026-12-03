@@ -1,7 +1,7 @@
 package skia
 
 import (
-	gxapp "github.com/robertpanvip/gox-core/runtime/app"
+	app "github.com/robertpanvip/gox-core/runtime/app"
 	"testing"
 )
 
@@ -13,7 +13,7 @@ func TestBoxShadowDrawOp(t *testing.T) {
 		}),
 	)
 	w := NewWindow()
-	if err := w.Open(gxapp.WindowConfig{Width: 400, Height: 300}); err != nil {
+	if err := w.Open(app.WindowConfig{Width: 400, Height: 300}); err != nil {
 		t.Fatal(err)
 	}
 	defer w.Close()

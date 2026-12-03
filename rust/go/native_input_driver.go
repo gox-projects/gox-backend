@@ -22,9 +22,9 @@ import (
 	"fmt"
 	"time"
 
-	gxapp "github.com/robertpanvip/gox-core/runtime/app"
+	app "github.com/robertpanvip/gox-core/runtime/app"
 	"github.com/robertpanvip/gox-core/runtime/probe"
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 )
 
 // NativeInputDriver 在 GPU 离屏之上叠加原生输入转换链路。
@@ -85,12 +85,12 @@ func (p *NativeInputDriver) LoadApp(blueprint *probe.AppBlueprint, cfg probe.Off
 		return fmt.Errorf("native-input: 无 GPU adapter（不回退 CPU）")
 	}
 
-	wcfg := gxapp.WindowConfig{Title: blueprint.Title, Width: cfg.Width, Height: cfg.Height, Backend: "headless"}
+	wcfg := app.WindowConfig{Title: blueprint.Title, Width: cfg.Width, Height: cfg.Height, Backend: "headless"}
 	// app 装载用 HeadlessWindow：Window 实现的是 HostedWindow，其 Open 会创建真实
 	// winit 窗口（无 X11 环境会 XOpenDisplayFailed）。离屏无真实窗口，故 app 生命周期
 	// 仍走 HeadlessWindow（与 GPUProbeDriver 一致）——这不改变输入链路的原生性：
 	// 输入转换（Rust 命中）与事件回投/分派（Window 纯 Go 链路）都是生产代码。
-	app, err := gxapp.OpenWith(wcfg, &gxapp.HeadlessWindow{})
+	app, err := app.OpenWith(wcfg, &app.HeadlessWindow{})
 	if err != nil {
 		return fmt.Errorf("native-input OpenWith: %w", err)
 	}
@@ -127,7 +127,7 @@ func (p *NativeInputDriver) dispatch(ev InputEvent) {
 	if root == nil {
 		return
 	}
-	var target *gxscene.Node
+	var target *scene.Node
 	if ev.NodeID != "" {
 		target = findNativeNodeByID(root, ev.NodeID)
 	}
@@ -144,7 +144,7 @@ func (p *NativeInputDriver) dispatch(ev InputEvent) {
 
 // findNativeNodeByID 在场景树中按 NodeID（字符串）查找节点。
 // （包名内已有 findNodeByID，故用 native 前缀区分。）
-func findNativeNodeByID(root *gxscene.Node, id string) *gxscene.Node {
+func findNativeNodeByID(root *scene.Node, id string) *scene.Node {
 	if root == nil {
 		return nil
 	}
@@ -279,7 +279,7 @@ func (p *NativeInputDriver) nativeHitWire(kind string, x, y float64, value strin
 }
 
 // nodeCenter 从上次导出的布局盒反查节点中心绝对坐标。
-func (p *NativeInputDriver) nodeCenter(n *gxscene.Node) (float64, float64, bool) {
+func (p *NativeInputDriver) nodeCenter(n *scene.Node) (float64, float64, bool) {
 	if n == nil {
 		return 0, 0, false
 	}

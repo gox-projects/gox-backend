@@ -1,9 +1,9 @@
-package gxweb
+package web
 
 import (
 	"errors"
 
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 )
 
 // ElemID 是 DOM 元素的后端句柄。js 驱动下是 js.Value 的索引，mem 驱动下是
@@ -20,7 +20,7 @@ const noElem ElemID = 0
 type Driver interface {
 	// Create 按场景 Kind 创建元素。"#text" 创建文本节点，其余创建对应 HTML 标签；
 	// "#root"/"#frag" 这类透明节点由后端核心处理，不会下传到 Create。
-	Create(kind string, id gxscene.NodeID) ElemID
+	Create(kind string, id scene.NodeID) ElemID
 	// Mount 把元素挂到宿主容器（js 为 querySelector 选中的节点/body，mem 为内存根）。
 	Mount(e ElemID)
 	// Destroy 移除并释放元素及其子树。
@@ -56,15 +56,15 @@ type Driver interface {
 	CanvasOps(e ElemID, opsJSON string)
 }
 
-// FiredEvent 是浏览器事件回投到 Go 的统一载荷。字段与 gxscene.SyntheticEvent 对齐，
+// FiredEvent 是浏览器事件回投到 Go 的统一载荷。字段与 scene.SyntheticEvent 对齐，
 // 驱动只负责把平台原生事件映射进来，后端核心据此构造合成事件。
 type FiredEvent struct {
 	Name       string // 规范化事件名（click/input/keydown/...）
-	NodeID     gxscene.NodeID
+	NodeID     scene.NodeID
 	X, Y       float64
 	Button     int
 	Key        string
-	Mods       uint8 // gxscene.Modifier 位掩码
+	Mods       uint8 // scene.Modifier 位掩码
 	Value      string // input/textarea 的当前值
 	ScrollTop  float64 // scroll 事件：元素/文档滚动偏移
 	ScrollLeft float64
@@ -72,7 +72,7 @@ type FiredEvent struct {
 	Height     float64
 	Raw        any // 平台原生对象，原样放进 SyntheticEvent.Raw
 
-	// 核心交互事件的扩展字段（对齐 gxscene.EventField* / SyntheticEvent getter）。
+	// 核心交互事件的扩展字段（对齐 scene.EventField* / SyntheticEvent getter）。
 	DeltaX, DeltaY float64 // wheel：滚动量
 	DeltaMode      int     // wheel：0=像素 1=行 2=页
 	Code           string  // 键盘物理键码（KeyboardEvent.code）
@@ -84,13 +84,13 @@ type FiredEvent struct {
 	PointerType    string  // "mouse"/"pen"/"touch"
 	Pressure       float64 // 指针压力 0..1
 	IsPrimary      bool    // 是否主指针
-	Touches        []gxscene.TouchPoint // touch：全部触点
-	ChangedTouches []gxscene.TouchPoint // touch：本次变化的触点
+	Touches        []scene.TouchPoint // touch：全部触点
+	ChangedTouches []scene.TouchPoint // touch：本次变化的触点
 	InputType      string               // beforeInput/input：输入类型
 	Data           string               // InputEvent.data
 	Checked        bool                 // change：复选框/单选选中态
 
-	// 全量事件扩展字段（对齐 gxscene.EventField* / SyntheticEvent getter）。
+	// 全量事件扩展字段（对齐 scene.EventField* / SyntheticEvent getter）。
 	DataTransfer   string  // drag/drop：序列化数据（JSON 字符串）
 	AnimationName  string  // animation*：动画名
 	PropertyName   string  // transition*：过渡属性名
@@ -107,7 +107,7 @@ type FiredEvent struct {
 }
 
 var (
-	errNotOpen    = errors.New("gxweb: 窗口未打开")
-	errClosed     = errors.New("gxweb: 窗口已关闭")
-	errNoSuchNode = errors.New("gxweb: 事件目标节点已不存在")
+	errNotOpen    = errors.New("web: 窗口未打开")
+	errClosed     = errors.New("web: 窗口已关闭")
+	errNoSuchNode = errors.New("web: 事件目标节点已不存在")
 )

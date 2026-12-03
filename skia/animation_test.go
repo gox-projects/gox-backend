@@ -4,17 +4,17 @@ import (
 	"testing"
 	"time"
 
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 )
 
 // TestApplyAnimationsBlink 验证声明式 blink 动画按帧时钟把 opacity 采样写进
 // 临时 props，restore 后不污染场景树。
 func TestApplyAnimationsBlink(t *testing.T) {
-	n := &gxscene.Node{Type: gxscene.NodeDiv, Kind: "div", ID: 42,
+	n := &scene.Node{Type: scene.NodeDiv, Kind: "div", ID: 42,
 		Props: map[string]any{"animation": "blink 1000ms infinite"}}
 
-	root := &gxscene.Node{Type: gxscene.NodeDiv, Kind: "div"}
-	root.Children = []*gxscene.Node{n}
+	root := &scene.Node{Type: scene.NodeDiv, Kind: "div"}
+	root.Children = []*scene.Node{n}
 
 	// 固定相位：UnixMilli 落在周期前半 → opacity=1；后半 → 0。
 	// 用 t=1000ms（周期起点）与 t=1500ms（半周期）验证。
@@ -38,13 +38,13 @@ func TestApplyAnimationsBlink(t *testing.T) {
 
 // TestTreeHasAnimation 验证活跃动画检测（供桌面主循环持续重绘）。
 func TestTreeHasAnimation(t *testing.T) {
-	root := &gxscene.Node{Type: gxscene.NodeDiv, Kind: "div"}
+	root := &scene.Node{Type: scene.NodeDiv, Kind: "div"}
 	if treeHasAnimation(root) {
 		t.Error("空树不应有动画")
 	}
-	child := &gxscene.Node{Type: gxscene.NodeDiv, Kind: "div",
+	child := &scene.Node{Type: scene.NodeDiv, Kind: "div",
 		Props: map[string]any{"animation": "blink 1.06s infinite"}}
-	root.Children = []*gxscene.Node{child}
+	root.Children = []*scene.Node{child}
 	if !treeHasAnimation(root) {
 		t.Error("应检测到子树的 blink 动画")
 	}

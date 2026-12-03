@@ -29,7 +29,7 @@ package skia
 import (
 	"strings"
 
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 )
 
 const (
@@ -46,7 +46,7 @@ const (
 )
 
 // gxRole 返回节点的浮层角色（"" / "popover" / "modal" / "portal" / "scrim"）。
-func gxRole(n *gxscene.Node) string {
+func gxRole(n *scene.Node) string {
 	if n == nil || n.Props == nil {
 		return ""
 	}
@@ -57,7 +57,7 @@ func gxRole(n *gxscene.Node) string {
 }
 
 // isOverlay 报告节点是否是需要脱离 flex 流、最后绘制的浮层/遮罩。
-func isOverlay(n *gxscene.Node) bool {
+func isOverlay(n *scene.Node) bool {
 	switch gxRole(n) {
 	case rolePopover, roleModal, rolePortal, roleScrim:
 		return true
@@ -66,20 +66,20 @@ func isOverlay(n *gxscene.Node) bool {
 }
 
 // isPopover / isModal / isPortal / isScrim 细分角色。
-func isPopover(n *gxscene.Node) bool { return gxRole(n) == rolePopover }
-func isModal(n *gxscene.Node) bool   { return gxRole(n) == roleModal }
-func isPortal(n *gxscene.Node) bool  { return gxRole(n) == rolePortal }
-func isScrim(n *gxscene.Node) bool   { return gxRole(n) == roleScrim }
+func isPopover(n *scene.Node) bool { return gxRole(n) == rolePopover }
+func isModal(n *scene.Node) bool   { return gxRole(n) == roleModal }
+func isPortal(n *scene.Node) bool  { return gxRole(n) == rolePortal }
+func isScrim(n *scene.Node) bool   { return gxRole(n) == roleScrim }
 
 // isContentOverlay 报告是否是"内容型"浮层（popover/modal/portal），区别于纯遮罩 scrim。
 // 绘制顺序上内容浮层统一在 scrim 之后绘制。
-func isContentOverlay(n *gxscene.Node) bool {
+func isContentOverlay(n *scene.Node) bool {
 	return isPopover(n) || isModal(n) || isPortal(n)
 }
 
 // collectAnchors 深度优先收集带 gx-anchor-id 的节点，按 id 索引。
 // 锚点通常是 Popover 的 trigger 子树根。重复 id 后者覆盖（与命中测试一致）。
-func collectAnchors(n *gxscene.Node, out map[string]*gxscene.Node) {
+func collectAnchors(n *scene.Node, out map[string]*scene.Node) {
 	if n == nil {
 		return
 	}
@@ -95,7 +95,7 @@ func collectAnchors(n *gxscene.Node, out map[string]*gxscene.Node) {
 
 // collectOverlays 深度优先收集所有浮层与遮罩，按绘制顺序（popover/scrim 在树中的先后）。
 // 后端在主布局完成后遍历它们单独定位。
-func collectOverlays(n *gxscene.Node, out *[]*gxscene.Node) {
+func collectOverlays(n *scene.Node, out *[]*scene.Node) {
 	if n == nil {
 		return
 	}

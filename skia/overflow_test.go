@@ -1,18 +1,18 @@
 package skia
 
 import (
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 	"testing"
 )
 
 // overflow 容器高 50，内含 4 个高度 30 的子节点（总 120）；scroll-top=30。
-func overflowTree(scrollTop float32) *gxscene.Node {
-	root := gxscene.Render(gxscene.Template{Ops: []gxscene.Op{
-		{Code: gxscene.OpElem, Arg: "div"}, // viewport
-		{Code: gxscene.OpAttr, Key: "width", Arg: "100"},
-		{Code: gxscene.OpAttr, Key: "height", Arg: "50"},
-		{Code: gxscene.OpAttr, Key: "overflow", Arg: "scroll"},
-		{Code: gxscene.OpAttr, Key: "scroll-top", Arg: "30"},
+func overflowTree(scrollTop float32) *scene.Node {
+	root := scene.Render(scene.Template{Ops: []scene.Op{
+		{Code: scene.OpElem, Arg: "div"}, // viewport
+		{Code: scene.OpAttr, Key: "width", Arg: "100"},
+		{Code: scene.OpAttr, Key: "height", Arg: "50"},
+		{Code: scene.OpAttr, Key: "overflow", Arg: "scroll"},
+		{Code: scene.OpAttr, Key: "scroll-top", Arg: "30"},
 	}})
 	// 用 elemNode 方式构造更直观：直接手动建
 	vp := elemNode("div", map[string]any{

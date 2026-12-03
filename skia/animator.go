@@ -1,7 +1,7 @@
 package skia
 
 import (
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 	"time"
 )
 
@@ -20,7 +20,7 @@ type Animator struct {
 }
 
 type animKey struct {
-	nodeID   gxscene.NodeID
+	nodeID   scene.NodeID
 	property string
 }
 
@@ -64,20 +64,20 @@ var numericProps = map[string]bool{
 var colorProps = map[string]bool{"color": true, "bg": true, "background": true, "border": true}
 
 // apply 对本帧场景树应用动画覆盖，返回 restore 函数。
-func (a *Animator) apply(root *gxscene.Node, now time.Time) func() {
+func (a *Animator) apply(root *scene.Node, now time.Time) func() {
 	type saved struct {
-		n   *gxscene.Node
+		n   *scene.Node
 		key string
 		old any
 		hit bool
 	}
 	var savedVals []saved
-	var visit func(*gxscene.Node)
-	visit = func(n *gxscene.Node) {
+	var visit func(*scene.Node)
+	visit = func(n *scene.Node) {
 		if n == nil {
 			return
 		}
-		if trans := parseStyle(n.Props).transition; len(trans) > 0 && n.ID != gxscene.NoNode {
+		if trans := parseStyle(n.Props).transition; len(trans) > 0 && n.ID != scene.NoNode {
 			for _, tr := range trans {
 				if tr.property == "all" {
 					continue

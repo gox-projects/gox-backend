@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	gxapp "github.com/robertpanvip/gox-core/runtime/app"
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	app "github.com/robertpanvip/gox-core/runtime/app"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 )
 
 func TestPlaceCentered(t *testing.T) {
@@ -34,28 +34,28 @@ func abs32(v float32) float32 {
 }
 
 // 构造：scrim + modal（居中）+ portal（自身 absolute）。
-func modalPortalTree() *gxscene.Node {
-	return gxscene.Render(gxscene.Template{
-		Ops: []gxscene.Op{
-			{Code: gxscene.OpElem, Arg: "div"}, // root
-			{Code: gxscene.OpAttr, Key: "width", Arg: "800"},
-			{Code: gxscene.OpAttr, Key: "height", Arg: "600"},
+func modalPortalTree() *scene.Node {
+	return scene.Render(scene.Template{
+		Ops: []scene.Op{
+			{Code: scene.OpElem, Arg: "div"}, // root
+			{Code: scene.OpAttr, Key: "width", Arg: "800"},
+			{Code: scene.OpAttr, Key: "height", Arg: "600"},
 			// scrim
-			{Code: gxscene.OpElem, Arg: "div"},
-			{Code: gxscene.OpAttr, Key: "gx-role", Arg: "scrim"},
-			{Code: gxscene.OpClose},
+			{Code: scene.OpElem, Arg: "div"},
+			{Code: scene.OpAttr, Key: "gx-role", Arg: "scrim"},
+			{Code: scene.OpClose},
 			// modal
-			{Code: gxscene.OpElem, Arg: "div"},
-			{Code: gxscene.OpAttr, Key: "gx-role", Arg: "modal"},
-			{Code: gxscene.OpAttr, Key: "width", Arg: "200"},
-			{Code: gxscene.OpAttr, Key: "height", Arg: "100"},
-			{Code: gxscene.OpChildText, Arg: "Dialog"},
-			{Code: gxscene.OpClose},
+			{Code: scene.OpElem, Arg: "div"},
+			{Code: scene.OpAttr, Key: "gx-role", Arg: "modal"},
+			{Code: scene.OpAttr, Key: "width", Arg: "200"},
+			{Code: scene.OpAttr, Key: "height", Arg: "100"},
+			{Code: scene.OpChildText, Arg: "Dialog"},
+			{Code: scene.OpClose},
 			// portal
-			{Code: gxscene.OpElem, Arg: "div"},
-			{Code: gxscene.OpAttr, Key: "gx-role", Arg: "portal"},
-			{Code: gxscene.OpClose},
-			{Code: gxscene.OpClose},
+			{Code: scene.OpElem, Arg: "div"},
+			{Code: scene.OpAttr, Key: "gx-role", Arg: "portal"},
+			{Code: scene.OpClose},
+			{Code: scene.OpClose},
 		},
 	}).Root()
 }
@@ -64,7 +64,7 @@ func TestModalPortalRoles(t *testing.T) {
 	root := modalPortalTree()
 	for _, tc := range []struct {
 		role string
-		fn   func(*gxscene.Node) bool
+		fn   func(*scene.Node) bool
 	}{
 		{"scrim", isScrim}, {"modal", isModal}, {"portal", isPortal},
 	} {
@@ -102,37 +102,37 @@ func TestModalCenteredLayout(t *testing.T) {
 }
 
 func TestModalPortalPaintOrder(t *testing.T) {
-	root := gxscene.Render(gxscene.Template{
-		Ops: []gxscene.Op{
-			{Code: gxscene.OpElem, Arg: "div"},
-			{Code: gxscene.OpAttr, Key: "width", Arg: "800"},
+	root := scene.Render(scene.Template{
+		Ops: []scene.Op{
+			{Code: scene.OpElem, Arg: "div"},
+			{Code: scene.OpAttr, Key: "width", Arg: "800"},
 			// 普通内容标记
-			{Code: gxscene.OpElem, Arg: "div"},
-			{Code: gxscene.OpChildText, Arg: "NormalContent"},
-			{Code: gxscene.OpClose},
+			{Code: scene.OpElem, Arg: "div"},
+			{Code: scene.OpChildText, Arg: "NormalContent"},
+			{Code: scene.OpClose},
 			// scrim
-			{Code: gxscene.OpElem, Arg: "div"},
-			{Code: gxscene.OpAttr, Key: "gx-role", Arg: "scrim"},
-			{Code: gxscene.OpChildText, Arg: "Scrim"},
-			{Code: gxscene.OpClose},
+			{Code: scene.OpElem, Arg: "div"},
+			{Code: scene.OpAttr, Key: "gx-role", Arg: "scrim"},
+			{Code: scene.OpChildText, Arg: "Scrim"},
+			{Code: scene.OpClose},
 			// modal
-			{Code: gxscene.OpElem, Arg: "div"},
-			{Code: gxscene.OpAttr, Key: "gx-role", Arg: "modal"},
-			{Code: gxscene.OpAttr, Key: "width", Arg: "200"},
-			{Code: gxscene.OpAttr, Key: "height", Arg: "100"},
-			{Code: gxscene.OpChildText, Arg: "Dialog"},
-			{Code: gxscene.OpClose},
+			{Code: scene.OpElem, Arg: "div"},
+			{Code: scene.OpAttr, Key: "gx-role", Arg: "modal"},
+			{Code: scene.OpAttr, Key: "width", Arg: "200"},
+			{Code: scene.OpAttr, Key: "height", Arg: "100"},
+			{Code: scene.OpChildText, Arg: "Dialog"},
+			{Code: scene.OpClose},
 			// portal（树末尾 → 最上层）
-			{Code: gxscene.OpElem, Arg: "div"},
-			{Code: gxscene.OpAttr, Key: "gx-role", Arg: "portal"},
-			{Code: gxscene.OpChildText, Arg: "PortalToast"},
-			{Code: gxscene.OpClose},
-			{Code: gxscene.OpClose},
+			{Code: scene.OpElem, Arg: "div"},
+			{Code: scene.OpAttr, Key: "gx-role", Arg: "portal"},
+			{Code: scene.OpChildText, Arg: "PortalToast"},
+			{Code: scene.OpClose},
+			{Code: scene.OpClose},
 		},
 	}).Root()
 
 	w := NewWindow()
-	if err := w.Open(gxapp.WindowConfig{Title: "mp", Width: 800, Height: 600, Backend: "skia"}); err != nil {
+	if err := w.Open(app.WindowConfig{Title: "mp", Width: 800, Height: 600, Backend: "skia"}); err != nil {
 		t.Skipf("无图形环境，跳过绘制测试: %v", err)
 	}
 	defer w.Close()

@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/robertpanvip/gox-core/runtime/probe"
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 	Signal "github.com/robertpanvip/gox-core/runtime/signal"
 )
 
@@ -43,25 +43,25 @@ func nativeCounterBlueprint() *probe.AppBlueprint {
 	return &probe.AppBlueprint{
 		Name: "native-counter", Title: "Native Counter", Width: 320, Height: 240, Kind: "gx",
 		Build: func() any {
-			return gxscene.Render(gxscene.Template{Ops: []gxscene.Op{
-				{Code: gxscene.OpElem, Arg: "div"},
-				{Code: gxscene.OpAttr, Key: "gx-name", Arg: "root"},
-				{Code: gxscene.OpAttr, Key: "width", Arg: "320"},
-				{Code: gxscene.OpAttr, Key: "height", Arg: "240"},
-				{Code: gxscene.OpElem, Arg: "button"},
-				{Code: gxscene.OpAttr, Key: "data-action", Arg: "inc"},
-				{Code: gxscene.OpAttr, Key: "width", Arg: "120"},
-				{Code: gxscene.OpAttr, Key: "height", Arg: "60"},
-				{Code: gxscene.OpEvent, Key: "onClick", Slot: 0},
-				{Code: gxscene.OpChildText, Arg: "加一"},
-				{Code: gxscene.OpClose},
-				{Code: gxscene.OpElem, Arg: "span"},
-				{Code: gxscene.OpAttr, Key: "gx-name", Arg: "count"},
-				{Code: gxscene.OpDynChild, Slot: 1},
-				{Code: gxscene.OpClose},
-				{Code: gxscene.OpClose},
+			return scene.Render(scene.Template{Ops: []scene.Op{
+				{Code: scene.OpElem, Arg: "div"},
+				{Code: scene.OpAttr, Key: "gx-name", Arg: "root"},
+				{Code: scene.OpAttr, Key: "width", Arg: "320"},
+				{Code: scene.OpAttr, Key: "height", Arg: "240"},
+				{Code: scene.OpElem, Arg: "button"},
+				{Code: scene.OpAttr, Key: "data-action", Arg: "inc"},
+				{Code: scene.OpAttr, Key: "width", Arg: "120"},
+				{Code: scene.OpAttr, Key: "height", Arg: "60"},
+				{Code: scene.OpEvent, Key: "onClick", Slot: 0},
+				{Code: scene.OpChildText, Arg: "加一"},
+				{Code: scene.OpClose},
+				{Code: scene.OpElem, Arg: "span"},
+				{Code: scene.OpAttr, Key: "gx-name", Arg: "count"},
+				{Code: scene.OpDynChild, Slot: 1},
+				{Code: scene.OpClose},
+				{Code: scene.OpClose},
 			}, N: 2},
-				func() any { return gxscene.Handler(func(gxscene.EventContext) { count(count() + 1) }) },
+				func() any { return scene.Handler(func(scene.EventContext) { count(count() + 1) }) },
 				func() any { return "count=" + nativeItoa(count()) },
 			)
 		},

@@ -2,7 +2,7 @@
 
 // demo/main.go：在真实浏览器里跑 gxrouter 转场的演示程序。
 //
-// 走完整 gxapp + gxrouter + gxweb 链路：三个页面（首页 / 列表 / 关于），
+// 走完整 app + gxrouter + web 链路：三个页面（首页 / 列表 / 关于），
 // 切换用 fade 转场，转场时长拉长到 1.2s 便于逐帧截图。
 // 页面背景/布局用静态 class 交给 CSS，标题/副标题用动态 style getter。
 package main
@@ -11,28 +11,28 @@ import (
 	"syscall/js"
 	"time"
 
-	gxapp "github.com/robertpanvip/gox-core/runtime/app"
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	app "github.com/robertpanvip/gox-core/runtime/app"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 	gxrouter "github.com/robertpanvip/gox-core/runtime/router"
-	gxweb "github.com/gox-projects/gox-backend/web"
+	web "github.com/gox-projects/gox-backend/web"
 )
 
 // pageView 生成一个带 class 背景 + 标题 + 副标题的页面节点。
 func pageView(cls, title, subtitle string) gxrouter.View {
-	return func(r *gxrouter.Router) *gxscene.Instance {
-		return gxscene.Render(gxscene.Template{
-			Ops: []gxscene.Op{
-				{Code: gxscene.OpElem, Arg: "div"},
-				{Code: gxscene.OpAttr, Key: "class", Arg: cls},
-				{Code: gxscene.OpElem, Arg: "h1"},
-				{Code: gxscene.OpDynAttr, Key: "style", Slot: 0},
-				{Code: gxscene.OpChildText, Arg: title},
-				{Code: gxscene.OpClose},
-				{Code: gxscene.OpElem, Arg: "p"},
-				{Code: gxscene.OpDynAttr, Key: "style", Slot: 1},
-				{Code: gxscene.OpChildText, Arg: subtitle},
-				{Code: gxscene.OpClose},
-				{Code: gxscene.OpClose},
+	return func(r *gxrouter.Router) *scene.Instance {
+		return scene.Render(scene.Template{
+			Ops: []scene.Op{
+				{Code: scene.OpElem, Arg: "div"},
+				{Code: scene.OpAttr, Key: "class", Arg: cls},
+				{Code: scene.OpElem, Arg: "h1"},
+				{Code: scene.OpDynAttr, Key: "style", Slot: 0},
+				{Code: scene.OpChildText, Arg: title},
+				{Code: scene.OpClose},
+				{Code: scene.OpElem, Arg: "p"},
+				{Code: scene.OpDynAttr, Key: "style", Slot: 1},
+				{Code: scene.OpChildText, Arg: subtitle},
+				{Code: scene.OpClose},
+				{Code: scene.OpClose},
 			},
 			N: 2,
 		},
@@ -76,7 +76,7 @@ func main() {
 		r.Register(pg.path, pageView(pg.cls, pg.title, pg.sub))
 	}
 
-	app, err := gxapp.OpenWith(gxapp.WindowConfig{Title: "GoX Router Demo"}, gxweb.MustOpen("#app"))
+	app, err := app.OpenWith(app.WindowConfig{Title: "GoX Router Demo"}, web.MustOpen("#app"))
 	if err != nil {
 		g.Set("__gxError", err.Error())
 		g.Set("__gxReady", true)

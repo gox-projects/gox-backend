@@ -1,31 +1,31 @@
-package gxweb
+package web
 
 import (
 	"testing"
 
-	gxapp "github.com/robertpanvip/gox-core/runtime/app"
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	app "github.com/robertpanvip/gox-core/runtime/app"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 	"github.com/robertpanvip/gox-core/runtime/signal"
 )
 
 // helloInst 构造 <div id="greet" style={{bg:"#fff",padding:"8"}}><b>hi</b></div>
-func helloInst() *gxscene.Instance {
-	return gxscene.Render(gxscene.Template{Ops: []gxscene.Op{
-		{Code: gxscene.OpElem, Arg: "div"},
-		{Code: gxscene.OpAttr, Key: "id", Arg: "greet"},
-		{Code: gxscene.OpAttr, Key: "bg", Arg: "#fff"},
-		{Code: gxscene.OpAttr, Key: "padding", Arg: "8"},
-		{Code: gxscene.OpElem, Arg: "b"},
-		{Code: gxscene.OpChildText, Arg: "hi"},
-		{Code: gxscene.OpClose},
-		{Code: gxscene.OpClose},
+func helloInst() *scene.Instance {
+	return scene.Render(scene.Template{Ops: []scene.Op{
+		{Code: scene.OpElem, Arg: "div"},
+		{Code: scene.OpAttr, Key: "id", Arg: "greet"},
+		{Code: scene.OpAttr, Key: "bg", Arg: "#fff"},
+		{Code: scene.OpAttr, Key: "padding", Arg: "8"},
+		{Code: scene.OpElem, Arg: "b"},
+		{Code: scene.OpChildText, Arg: "hi"},
+		{Code: scene.OpClose},
+		{Code: scene.OpClose},
 	}, N: 0})
 }
 
 func TestWindowFullBuild(t *testing.T) {
 	d := newMemDriver()
 	w := NewWithDriver(d)
-	if err := w.Open(gxapp.DefaultConfig()); err != nil {
+	if err := w.Open(app.DefaultConfig()); err != nil {
 		t.Fatal(err)
 	}
 	inst := helloInst()
@@ -68,18 +68,18 @@ func TestWindowFullBuild(t *testing.T) {
 func TestWindowPresentFullSyncAndIncremental(t *testing.T) {
 	d := newMemDriver()
 	w := NewWithDriver(d)
-	_ = w.Open(gxapp.DefaultConfig())
+	_ = w.Open(app.DefaultConfig())
 
 	txt := signal.New("A")
-	inst := gxscene.Render(gxscene.Template{Ops: []gxscene.Op{
-		{Code: gxscene.OpElem, Arg: "div"},
-		{Code: gxscene.OpDynChild, Slot: 0},
-		{Code: gxscene.OpClose},
+	inst := scene.Render(scene.Template{Ops: []scene.Op{
+		{Code: scene.OpElem, Arg: "div"},
+		{Code: scene.OpDynChild, Slot: 0},
+		{Code: scene.OpClose},
 	}, N: 1}, func() any { return txt() })
-	inst.EnableChanges() // gxapp 在 Present 后端会自动开启，这里显式模拟
+	inst.EnableChanges() // app 在 Present 后端会自动开启，这里显式模拟
 
 	// 首帧：全量
-	frame := &gxapp.Frame{Root: inst.Root(), Changes: inst.Changes(), Version: 1, FullSync: true}
+	frame := &app.Frame{Root: inst.Root(), Changes: inst.Changes(), Version: 1, FullSync: true}
 	if err := w.Present(frame); err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +101,7 @@ func TestWindowPresentFullSyncAndIncremental(t *testing.T) {
 	// 写 signal → 触发宿主响应（这里手动 Update 模拟 scene 更新）
 	txt("B")
 	inst.Update()
-	frame2 := &gxapp.Frame{Root: inst.Root(), Changes: inst.Changes(), Version: 2}
+	frame2 := &app.Frame{Root: inst.Root(), Changes: inst.Changes(), Version: 2}
 	if err := w.Present(frame2); err != nil {
 		t.Fatal(err)
 	}
@@ -116,16 +116,16 @@ func TestWindowPresentFullSyncAndIncremental(t *testing.T) {
 func TestWindowEventDispatch(t *testing.T) {
 	d := newMemDriver()
 	w := NewWithDriver(d)
-	_ = w.Open(gxapp.DefaultConfig())
+	_ = w.Open(app.DefaultConfig())
 
 	fired := signal.New(0)
-	inst := gxscene.Render(gxscene.Template{Ops: []gxscene.Op{
-		{Code: gxscene.OpElem, Arg: "button"},
-		{Code: gxscene.OpEvent, Key: "onClick", Slot: 0},
-		{Code: gxscene.OpChildText, Arg: "+"},
-		{Code: gxscene.OpClose},
+	inst := scene.Render(scene.Template{Ops: []scene.Op{
+		{Code: scene.OpElem, Arg: "button"},
+		{Code: scene.OpEvent, Key: "onClick", Slot: 0},
+		{Code: scene.OpChildText, Arg: "+"},
+		{Code: scene.OpClose},
 	}, N: 1}, func() any {
-		return gxscene.Handler(func(ctx gxscene.EventContext) {
+		return scene.Handler(func(ctx scene.EventContext) {
 			fired(fired() + 1)
 		})
 	})
@@ -135,7 +135,7 @@ func TestWindowEventDispatch(t *testing.T) {
 
 	// 找到 button 元素
 	var btnElem ElemID
-	var btnID gxscene.NodeID
+	var btnID scene.NodeID
 	for id, e := range w.elems {
 		if e.kind == "button" {
 			btnElem, btnID = id, e.id
@@ -162,13 +162,13 @@ func TestWindowEventDispatch(t *testing.T) {
 func TestWindowCapabilities(t *testing.T) {
 	d := newMemDriver()
 	w := NewWithDriver(d)
-	_ = w.Open(gxapp.DefaultConfig())
+	_ = w.Open(app.DefaultConfig())
 
-	inst := gxscene.Render(gxscene.Template{Ops: []gxscene.Op{
-		{Code: gxscene.OpElem, Arg: "div"},
-		{Code: gxscene.OpAttr, Key: "id", Arg: "target"},
-		{Code: gxscene.OpAttr, Key: "bg", Arg: "#123456"},
-		{Code: gxscene.OpClose},
+	inst := scene.Render(scene.Template{Ops: []scene.Op{
+		{Code: scene.OpElem, Arg: "div"},
+		{Code: scene.OpAttr, Key: "id", Arg: "target"},
+		{Code: scene.OpAttr, Key: "bg", Arg: "#123456"},
+		{Code: scene.OpClose},
 	}, N: 0})
 	if err := w.Draw(inst.Root()); err != nil {
 		t.Fatal(err)
@@ -204,7 +204,7 @@ func TestWindowCapabilities(t *testing.T) {
 
 func TestWindowClose(t *testing.T) {
 	w := NewWithDriver(newMemDriver())
-	_ = w.Open(gxapp.DefaultConfig())
+	_ = w.Open(app.DefaultConfig())
 	inst := helloInst()
 	_ = w.Draw(inst.Root())
 	if err := w.Close(); err != nil {

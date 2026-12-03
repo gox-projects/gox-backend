@@ -1,6 +1,6 @@
 # Web 后端浏览器 E2E（全量事件字段）
 
-这套 E2E 在**真实 Chromium** 里运行 `gxweb` 的 wasm 构建，派发真实 DOM 事件，
+这套 E2E 在**真实 Chromium** 里运行 `web` 的 wasm 构建，派发真实 DOM 事件，
 验证 `mapFiredEvent`（`dom_js.go`，构建标签 `js && wasm`）的字段提取逻辑。
 native 单测用的是 `memDriver`，无法执行这段 wasm 专有代码——这是本 E2E 存在的理由。
 

@@ -3,8 +3,8 @@ package skia
 import (
 	"testing"
 
-	gxapp "github.com/robertpanvip/gox-core/runtime/app"
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	app "github.com/robertpanvip/gox-core/runtime/app"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 	"github.com/robertpanvip/gox-core/runtime/signal"
 )
 
@@ -13,17 +13,17 @@ import (
 // 无变化的显式帧（模拟相等性短路）应快速复用。验证增量帧在真实装配链路中生效。
 func TestSkiaWindowAsFramePresenter(t *testing.T) {
 	w := NewWindow()
-	app, err := gxapp.OpenWith(gxapp.WindowConfig{Width: 400, Height: 200}, w)
+	app, err := app.OpenWith(app.WindowConfig{Width: 400, Height: 200}, w)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer app.Close()
 
 	val := signal.New("A")
-	inst := gxscene.Render(gxscene.Template{Ops: []gxscene.Op{
-		{Code: gxscene.OpElem, Arg: "div"},
-		{Code: gxscene.OpDynChild, Slot: 0},
-		{Code: gxscene.OpClose},
+	inst := scene.Render(scene.Template{Ops: []scene.Op{
+		{Code: scene.OpElem, Arg: "div"},
+		{Code: scene.OpDynChild, Slot: 0},
+		{Code: scene.OpClose},
 	}, N: 1}, func() any { return val() })
 
 	if err := app.Render(func() any { return inst }); err != nil {
@@ -43,7 +43,7 @@ func TestSkiaWindowAsFramePresenter(t *testing.T) {
 
 	// 无变化的显式 Present 帧应快速复用：只增 reuses、不增 paints。
 	r2, p2 := w.cache.CacheStats()
-	f := &gxapp.Frame{Root: inst.Root(), Version: 999}
+	f := &app.Frame{Root: inst.Root(), Version: 999}
 	if err := w.Present(f); err != nil {
 		t.Fatal(err)
 	}

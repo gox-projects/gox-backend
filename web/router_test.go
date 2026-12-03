@@ -1,4 +1,4 @@
-package gxweb
+package web
 
 // 路由 + 转场的 Web 端（memDriver）集成验证：router.View() 渲染后，
 // 包装节点的 opacity/transition 以 style 形式落到 DOM，切页命中正确。
@@ -8,17 +8,17 @@ import (
 	"testing"
 	"time"
 
-	gxapp "github.com/robertpanvip/gox-core/runtime/app"
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	app "github.com/robertpanvip/gox-core/runtime/app"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 	"github.com/robertpanvip/gox-core/runtime/router"
 )
 
 func webRouterView(label string) router.View {
-	return func(r *router.Router) *gxscene.Instance {
-		return gxscene.Render(gxscene.Template{Ops: []gxscene.Op{
-			{Code: gxscene.OpElem, Arg: "div"},
-			{Code: gxscene.OpChildText, Arg: label},
-			{Code: gxscene.OpClose},
+	return func(r *router.Router) *scene.Instance {
+		return scene.Render(scene.Template{Ops: []scene.Op{
+			{Code: scene.OpElem, Arg: "div"},
+			{Code: scene.OpChildText, Arg: label},
+			{Code: scene.OpClose},
 		}})
 	}
 }
@@ -44,7 +44,7 @@ func TestRouterWebRenderAndSwitch(t *testing.T) {
 
 	d := newMemDriver()
 	w := NewWithDriver(d)
-	if err := w.Open(gxapp.DefaultConfig()); err != nil {
+	if err := w.Open(app.DefaultConfig()); err != nil {
 		t.Fatal(err)
 	}
 	defer w.Close()

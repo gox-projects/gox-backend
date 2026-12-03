@@ -10,8 +10,8 @@ package rustbackend
 // 因此本 adapter 的定位是"协议一致性 + 结构观测"：
 //   - Load 用真实序列化路径（SerializeFrameBin）→ mirrorApply 让 Rust 后端
 //     实际接收场景树，并用 mirrorNodeCount 校验节点数一致；
-//   - Snapshot 的 tree 用共享 probe.BuildTree（gxscene 树），布局尺寸取
-//     gxscene.MeasuredSize（Taffy 实测回流），screenshot=false；
+//   - Snapshot 的 tree 用共享 probe.BuildTree（scene 树），布局尺寸取
+//     scene.MeasuredSize（Taffy 实测回流），screenshot=false；
 //   - Apply 在 Go 侧对场景树直接派发（验证 handler 逻辑与三端一致），
 //     不伪装成真实窗口输入。
 //
@@ -22,13 +22,13 @@ import (
 	"strings"
 	"time"
 
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 	"github.com/robertpanvip/gox-core/runtime/probe"
 )
 
 // ProbeDriver 实现 probe.Driver（Rust 后端结构观测模式）。
 type ProbeDriver struct {
-	root     *gxscene.Node
+	root     *scene.Node
 	width    int
 	height   int
 	mirrorOK bool
@@ -48,7 +48,7 @@ func (p *ProbeDriver) Capabilities() probe.Capabilities {
 	}
 }
 
-func (p *ProbeDriver) Load(root *gxscene.Node, width, height int) error {
+func (p *ProbeDriver) Load(root *scene.Node, width, height int) error {
 	if width <= 0 {
 		width = 800
 	}
@@ -76,10 +76,10 @@ func (p *ProbeDriver) Close() error {
 	return nil
 }
 
-// boxProvider 从 gxscene.MeasuredSize 取后端实测尺寸（Taffy 回流）。
+// boxProvider 从 scene.MeasuredSize 取后端实测尺寸（Taffy 回流）。
 // X/Y 无回流（Rust debug_boxes 需真实窗口），置 0，AI 观察时以 W/H 为准。
-func boxProvider(id gxscene.NodeID) (probe.Rect, probe.Rect, bool, bool) {
-	if m, ok := gxscene.MeasuredSize(id); ok {
+func boxProvider(id scene.NodeID) (probe.Rect, probe.Rect, bool, bool) {
+	if m, ok := scene.MeasuredSize(id); ok {
 		return probe.Rect{W: m.W, H: m.H}, probe.Rect{}, false, true
 	}
 	return probe.Rect{}, probe.Rect{}, false, false
@@ -118,22 +118,22 @@ func (p *ProbeDriver) Apply(a probe.Action) error {
 		return fmt.Errorf("Rust probe 动作 %q 未定位节点", a.Kind)
 	}
 	native := nativeName(a.Kind)
-	se := gxscene.NewSyntheticEvent(native, node, nil)
+	se := scene.NewSyntheticEvent(native, node, nil)
 	se.X, se.Y = a.X, a.Y
-	se.SetData(gxscene.EventFieldValue, a.Value)
+	se.SetData(scene.EventFieldValue, a.Value)
 	if a.Kind == "scroll" {
-		se.SetData(gxscene.EventFieldScrollTop, a.Top)
-		se.SetData(gxscene.EventFieldScrollLeft, a.Left)
+		se.SetData(scene.EventFieldScrollTop, a.Top)
+		se.SetData(scene.EventFieldScrollLeft, a.Left)
 	}
 	if a.Kind == "wheel" || a.Kind == "drag" {
 		dx, dy := a.DeltaX, a.DeltaY
 		if a.Kind == "drag" {
 			dx, dy = a.ToX-a.X, a.ToY-a.Y
 		}
-		se.SetData(gxscene.EventFieldDeltaX, dx)
-		se.SetData(gxscene.EventFieldDeltaY, dy)
+		se.SetData(scene.EventFieldDeltaX, dx)
+		se.SetData(scene.EventFieldDeltaY, dy)
 	}
-	if !probe.DispatchDeepest(node, native, gxscene.EventContext{Synthetic: se}) {
+	if !probe.DispatchDeepest(node, native, scene.EventContext{Synthetic: se}) {
 		return fmt.Errorf("Rust probe 事件 %q 未命中 handler", native)
 	}
 	return nil
@@ -142,21 +142,21 @@ func (p *ProbeDriver) Apply(a probe.Action) error {
 // NodeCount 返回 Rust mirror 实际接收的节点数（验证三端协议一致性用）。
 func (p *ProbeDriver) NodeCount() int { return p.nodeCount }
 
-func findNodeBySelector(root *gxscene.Node, selector string) *gxscene.Node {
+func findNodeBySelector(root *scene.Node, selector string) *scene.Node {
 	// 阶段 3：统一委托给 core 的选择器实现，支持 gx-name/id/text/class=/
 	// data-action=/data-index= 等属性选择器，保证三端语义一致。
 	return probe.FindSceneNode(root, selector)
 }
 
-// findNodeAtPoint 用 gxscene.MeasuredSize 的 W/H 做简易命中（从左上原点累加）。
-func findNodeAtPoint(root *gxscene.Node, x, y float64) *gxscene.Node {
-	var found *gxscene.Node
-	var walk func(*gxscene.Node, float64, float64)
-	walk = func(n *gxscene.Node, ox, oy float64) {
+// findNodeAtPoint 用 scene.MeasuredSize 的 W/H 做简易命中（从左上原点累加）。
+func findNodeAtPoint(root *scene.Node, x, y float64) *scene.Node {
+	var found *scene.Node
+	var walk func(*scene.Node, float64, float64)
+	walk = func(n *scene.Node, ox, oy float64) {
 		if found != nil || n == nil {
 			return
 		}
-		m, ok := gxscene.MeasuredSize(n.ID)
+		m, ok := scene.MeasuredSize(n.ID)
 		if ok && m.W > 0 && m.H > 0 {
 			if x >= ox && x <= ox+m.W && y >= oy && y <= oy+m.H && len(n.Children) == 0 {
 				found = n

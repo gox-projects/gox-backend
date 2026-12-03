@@ -1,8 +1,8 @@
 //go:build !js || !wasm
 
-package gxweb
+package web
 
-// offscreen_driver_test.go：验证 Web AppDriver 走真实 gxapp 生命周期，
+// offscreen_driver_test.go：验证 Web AppDriver 走真实 app 生命周期，
 // signal 更新经同步 DOM 镜像可观测，且诚实声明 dom-mirror 能力。
 
 import (
@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	"github.com/robertpanvip/gox-core/runtime/probe"
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 	Signal "github.com/robertpanvip/gox-core/runtime/signal"
 )
 
@@ -19,21 +19,21 @@ func webAppBlueprint() *probe.AppBlueprint {
 	return &probe.AppBlueprint{
 		Name: "web-test-counter", Title: "Web 计数器", Width: 400, Height: 300, Kind: "gx",
 		Build: func() any {
-			return gxscene.Render(gxscene.Template{Ops: []gxscene.Op{
-				{Code: gxscene.OpElem, Arg: "div"},
-				{Code: gxscene.OpAttr, Key: "gx-name", Arg: "root"},
-				{Code: gxscene.OpElem, Arg: "span"},
-				{Code: gxscene.OpAttr, Key: "data-action", Arg: "inc"},
-				{Code: gxscene.OpEvent, Key: "onClick", Slot: 0},
-				{Code: gxscene.OpChildText, Arg: "加一"},
-				{Code: gxscene.OpClose},
-				{Code: gxscene.OpElem, Arg: "span"},
-				{Code: gxscene.OpAttr, Key: "gx-name", Arg: "count"},
-				{Code: gxscene.OpDynChild, Slot: 1},
-				{Code: gxscene.OpClose},
-				{Code: gxscene.OpClose},
+			return scene.Render(scene.Template{Ops: []scene.Op{
+				{Code: scene.OpElem, Arg: "div"},
+				{Code: scene.OpAttr, Key: "gx-name", Arg: "root"},
+				{Code: scene.OpElem, Arg: "span"},
+				{Code: scene.OpAttr, Key: "data-action", Arg: "inc"},
+				{Code: scene.OpEvent, Key: "onClick", Slot: 0},
+				{Code: scene.OpChildText, Arg: "加一"},
+				{Code: scene.OpClose},
+				{Code: scene.OpElem, Arg: "span"},
+				{Code: scene.OpAttr, Key: "gx-name", Arg: "count"},
+				{Code: scene.OpDynChild, Slot: 1},
+				{Code: scene.OpClose},
+				{Code: scene.OpClose},
 			}, N: 2},
-				func() any { return gxscene.Handler(func(gxscene.EventContext) { count(count() + 1) }) },
+				func() any { return scene.Handler(func(scene.EventContext) { count(count() + 1) }) },
 				func() any { return "count=" + strconvItoa(count()) },
 			)
 		},

@@ -3,7 +3,7 @@ package rustbackend
 import (
 	"testing"
 
-	gxapp "github.com/robertpanvip/gox-core/runtime/app"
+	app "github.com/robertpanvip/gox-core/runtime/app"
 )
 
 func TestDecoratedC(t *testing.T) {
@@ -13,8 +13,8 @@ func TestDecoratedC(t *testing.T) {
 		want int
 	}{
 		{"unset", nil, -1},
-		{"no-decorations", gxapp.NoDecorations(), 0},
-		{"with-decorations", gxapp.WithDecorations(), 1},
+		{"no-decorations", app.NoDecorations(), 0},
+		{"with-decorations", app.WithDecorations(), 1},
 	}
 	for _, tt := range tests {
 		if got := decoratedC(tt.in); got != tt.want {

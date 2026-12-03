@@ -5,8 +5,8 @@ package skia
 import (
 	"testing"
 
-	gxapp "github.com/robertpanvip/gox-core/runtime/app"
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	app "github.com/robertpanvip/gox-core/runtime/app"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 )
 
 func TestParseBackgroundImageSrc(t *testing.T) {
@@ -105,27 +105,27 @@ func TestBgTileSize(t *testing.T) {
 }
 
 // bgTemplate 构造一个带背景图的 div。
-func bgTemplate(src, size, position, repeat string) gxscene.Template {
-	return gxscene.Template{Ops: []gxscene.Op{
-		{Code: gxscene.OpElem, Arg: "div"},
-		{Code: gxscene.OpAttr, Key: "width", Arg: "200"},
-		{Code: gxscene.OpAttr, Key: "height", Arg: "100"},
-		{Code: gxscene.OpAttr, Key: "background-image", Arg: "url(" + src + ")"},
-		{Code: gxscene.OpAttr, Key: "background-size", Arg: size},
-		{Code: gxscene.OpAttr, Key: "background-position", Arg: position},
-		{Code: gxscene.OpAttr, Key: "background-repeat", Arg: repeat},
-		{Code: gxscene.OpClose},
+func bgTemplate(src, size, position, repeat string) scene.Template {
+	return scene.Template{Ops: []scene.Op{
+		{Code: scene.OpElem, Arg: "div"},
+		{Code: scene.OpAttr, Key: "width", Arg: "200"},
+		{Code: scene.OpAttr, Key: "height", Arg: "100"},
+		{Code: scene.OpAttr, Key: "background-image", Arg: "url(" + src + ")"},
+		{Code: scene.OpAttr, Key: "background-size", Arg: size},
+		{Code: scene.OpAttr, Key: "background-position", Arg: position},
+		{Code: scene.OpAttr, Key: "background-repeat", Arg: repeat},
+		{Code: scene.OpClose},
 	}}
 }
 
 func TestBackgroundImageDrawsOp(t *testing.T) {
 	w := NewWindow()
-	if err := w.Open(gxapp.WindowConfig{Width: 300, Height: 200}); err != nil {
+	if err := w.Open(app.WindowConfig{Width: 300, Height: 200}); err != nil {
 		t.Fatal(err)
 	}
 	defer w.Close()
 	src := testDataURI(t, 40, 30)
-	if err := w.Draw(gxscene.Render(bgTemplate(src, "cover", "center", "no-repeat")).Root()); err != nil {
+	if err := w.Draw(scene.Render(bgTemplate(src, "cover", "center", "no-repeat")).Root()); err != nil {
 		t.Fatal(err)
 	}
 	found := false
@@ -141,11 +141,11 @@ func TestBackgroundImageDrawsOp(t *testing.T) {
 
 func TestBackgroundImageInvalidSrcSafe(t *testing.T) {
 	w := NewWindow()
-	if err := w.Open(gxapp.WindowConfig{Width: 300, Height: 200}); err != nil {
+	if err := w.Open(app.WindowConfig{Width: 300, Height: 200}); err != nil {
 		t.Fatal(err)
 	}
 	defer w.Close()
-	if err := w.Draw(gxscene.Render(bgTemplate("data:image/png;base64,bm90LWFuLWltYWdl", "", "", "")).Root()); err != nil {
+	if err := w.Draw(scene.Render(bgTemplate("data:image/png;base64,bm90LWFuLWltYWdl", "", "", "")).Root()); err != nil {
 		t.Fatal(err)
 	}
 	for _, op := range w.DrawLog() {

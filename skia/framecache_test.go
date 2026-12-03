@@ -3,15 +3,15 @@ package skia
 import (
 	"testing"
 
-	gxapp "github.com/robertpanvip/gox-core/runtime/app"
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	app "github.com/robertpanvip/gox-core/runtime/app"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 )
 
 // TestFrameCacheReuse：连续 Draw 同一棵树，第二帧应命中整帧复用（不清屏不重画），
 // 但仍返回完整的 log/hits（对调用方透明）。
 func TestFrameCacheReuse(t *testing.T) {
 	w := NewWindow()
-	if err := w.Open(gxapp.WindowConfig{Width: 400, Height: 200}); err != nil {
+	if err := w.Open(app.WindowConfig{Width: 400, Height: 200}); err != nil {
 		t.Fatal(err)
 	}
 	defer w.Close()
@@ -45,7 +45,7 @@ func TestFrameCacheReuse(t *testing.T) {
 // 且脏矩形只覆盖变化区域（小于整屏），体现局部重绘。
 func TestFrameCacheRedrawOnChange(t *testing.T) {
 	w := NewWindow()
-	if err := w.Open(gxapp.WindowConfig{Width: 800, Height: 600}); err != nil {
+	if err := w.Open(app.WindowConfig{Width: 800, Height: 600}); err != nil {
 		t.Fatal(err)
 	}
 	defer w.Close()
@@ -55,10 +55,10 @@ func TestFrameCacheRedrawOnChange(t *testing.T) {
 	}
 
 	// 找到 "12345" 文本节点并改其内容。
-	var target *gxscene.Node
-	var walk func(*gxscene.Node)
-	walk = func(n *gxscene.Node) {
-		if n.Type == gxscene.NodeText && n.Text == "12345" {
+	var target *scene.Node
+	var walk func(*scene.Node)
+	walk = func(n *scene.Node) {
+		if n.Type == scene.NodeText && n.Text == "12345" {
 			target = n
 		}
 		for _, c := range n.Children { walk(c) }

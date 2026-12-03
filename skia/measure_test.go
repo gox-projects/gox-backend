@@ -3,32 +3,32 @@ package skia
 import (
 	"testing"
 
-	gxapp "github.com/robertpanvip/gox-core/runtime/app"
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	app "github.com/robertpanvip/gox-core/runtime/app"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 )
 
 // TestDrawPublishesMeasured：Skia 在 Draw（锁外）把布局结果回流给 Host。
 // 订阅某节点的稳定 ID，Draw 后应收到其实测宽高（这里显式 height=64/width=120）。
 func TestDrawPublishesMeasured(t *testing.T) {
-	gxscene.ResetMeasurements()
-	tpl := gxscene.Template{Ops: []gxscene.Op{
-		{Code: gxscene.OpElem, Arg: "div"}, // 根：column 容器
-		{Code: gxscene.OpElem, Arg: "div"}, // 子：目标节点，固定高度
-		{Code: gxscene.OpAttr, Key: "width", Arg: "120"},
-		{Code: gxscene.OpAttr, Key: "height", Arg: "64"},
-		{Code: gxscene.OpClose},
-		{Code: gxscene.OpClose},
+	scene.ResetMeasurements()
+	tpl := scene.Template{Ops: []scene.Op{
+		{Code: scene.OpElem, Arg: "div"}, // 根：column 容器
+		{Code: scene.OpElem, Arg: "div"}, // 子：目标节点，固定高度
+		{Code: scene.OpAttr, Key: "width", Arg: "120"},
+		{Code: scene.OpAttr, Key: "height", Arg: "64"},
+		{Code: scene.OpClose},
+		{Code: scene.OpClose},
 	}}
-	inst := gxscene.Render(tpl)
+	inst := scene.Render(tpl)
 	defer inst.Dispose()
 	id := inst.Root().Children[0].ID
 
 	got := 0.0
-	unsub := gxscene.SubscribeMeasured(id, func(m gxscene.Measured) { got = m.H })
+	unsub := scene.SubscribeMeasured(id, func(m scene.Measured) { got = m.H })
 	defer unsub()
 
 	w := NewWindow()
-	if err := w.Open(gxapp.WindowConfig{Width: 300, Height: 200}); err != nil {
+	if err := w.Open(app.WindowConfig{Width: 300, Height: 200}); err != nil {
 		t.Fatalf("Open: %v", err)
 	}
 	defer w.Close()
@@ -49,8 +49,8 @@ func TestDrawPublishesMeasured(t *testing.T) {
 
 // TestMeasuredFromLayoutSkipsNoNode：无 ID 的骨架节点不进回流。
 func TestMeasuredFromLayoutSkipsNoNode(t *testing.T) {
-	withID := &gxscene.Node{Type: gxscene.NodeDiv, ID: 42}
-	noID := &gxscene.Node{Type: gxscene.NodeDiv, ID: gxscene.NoNode}
+	withID := &scene.Node{Type: scene.NodeDiv, ID: 42}
+	noID := &scene.Node{Type: scene.NodeDiv, ID: scene.NoNode}
 	cache := layoutCache{
 		withID: layoutBox{W: 10, H: 20},
 		noID:   layoutBox{W: 30, H: 40},

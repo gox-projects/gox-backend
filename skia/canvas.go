@@ -10,11 +10,11 @@ import (
 
 	sk "github.com/gox-projects/gox-backend/third_party/skia/compat"
 	"github.com/robertpanvip/gox-core/runtime/canvas"
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 )
 
 // paintCanvas 绘制 canvas 节点的所有指令。
-func paintCanvas(p *painter, n *gxscene.Node, box layoutBox) {
+func paintCanvas(p *painter, n *scene.Node, box layoutBox) {
 	raw, _ := n.Props[canvas.PropKey].(string)
 	ops := canvas.Decode(raw)
 	if len(ops) == 0 {

@@ -1,6 +1,6 @@
 package rustbackend
 
-// InputEvent → 统一合成事件转换的契约测试：字段按 gxscene.EventField* 落位，
+// InputEvent → 统一合成事件转换的契约测试：字段按 scene.EventField* 落位，
 // 与 Skia/Web 端口径一致，业务 handler 只读 SyntheticEvent 即可跨后端复用。
 
 import (
@@ -8,13 +8,13 @@ import (
 	"math"
 	"testing"
 
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 )
 
-func testNode() *gxscene.Node {
-	return gxscene.Render(gxscene.Template{Ops: []gxscene.Op{
-		{Code: gxscene.OpElem, Arg: "div"},
-		{Code: gxscene.OpClose},
+func testNode() *scene.Node {
+	return scene.Render(scene.Template{Ops: []scene.Op{
+		{Code: scene.OpElem, Arg: "div"},
+		{Code: scene.OpClose},
 	}}).Root().Children[0]
 }
 
@@ -24,7 +24,7 @@ func TestInputEventEventContextValue(t *testing.T) {
 	if ctx.Synthetic.Value() != "hello" {
 		t.Fatalf("value 未映射: %q", ctx.Synthetic.Value())
 	}
-	if ctx.Synthetic.Type != gxscene.EvInput {
+	if ctx.Synthetic.Type != scene.EvInput {
 		t.Fatalf("事件类型错误: %v", ctx.Synthetic.Type)
 	}
 }
@@ -36,7 +36,7 @@ func TestInputEventEventContextScroll(t *testing.T) {
 	if top != 42 || left != 7 {
 		t.Fatalf("scroll 字段错误: (%v,%v)", top, left)
 	}
-	if ctx.Synthetic.Type != gxscene.EvScroll {
+	if ctx.Synthetic.Type != scene.EvScroll {
 		t.Fatalf("事件类型错误: %v", ctx.Synthetic.Type)
 	}
 	// wheel 也按 scroll 语义映射。
@@ -54,7 +54,7 @@ func TestInputEventEventContextResize(t *testing.T) {
 	if w != 800 || h != 600 {
 		t.Fatalf("resize 尺寸错误: (%v,%v)", w, h)
 	}
-	if ctx.Synthetic.Type != gxscene.EvResize {
+	if ctx.Synthetic.Type != scene.EvResize {
 		t.Fatalf("事件类型错误: %v", ctx.Synthetic.Type)
 	}
 }
@@ -63,7 +63,7 @@ func TestInputEventEventContextFallbackName(t *testing.T) {
 	// event 为空时按 kind 兜底 onClick。
 	ev := InputEvent{Kind: "click"}
 	ctx := ev.EventContext(testNode())
-	if ctx.Synthetic.NativeName != "onClick" || ctx.Synthetic.Type != gxscene.EvClick {
+	if ctx.Synthetic.NativeName != "onClick" || ctx.Synthetic.Type != scene.EvClick {
 		t.Fatalf("兜底事件名错误: native=%q type=%v", ctx.Synthetic.NativeName, ctx.Synthetic.Type)
 	}
 }

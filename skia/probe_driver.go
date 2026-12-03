@@ -15,21 +15,21 @@ import (
 	"path/filepath"
 	"time"
 
-	gxapp "github.com/robertpanvip/gox-core/runtime/app"
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	app "github.com/robertpanvip/gox-core/runtime/app"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 	"github.com/robertpanvip/gox-core/runtime/probe"
 )
 
 // ProbeDriver 实现 probe.Driver。持有 headless Skia Window 与最近一次场景树。
 type ProbeDriver struct {
 	w       *Window
-	root    *gxscene.Node
+	root    *scene.Node
 	width   int
 	height  int
 	loaded  bool
 
 	// Offscreen 真实应用会话（仅 LoadApp 路径填充；声明式 Load 保持 nil）。
-	app *gxapp.App
+	app *app.App
 	off *offscreenApp
 }
 
@@ -51,7 +51,7 @@ func (p *ProbeDriver) Capabilities() probe.Capabilities {
 	}
 }
 
-func (p *ProbeDriver) Load(root *gxscene.Node, width, height int) error {
+func (p *ProbeDriver) Load(root *scene.Node, width, height int) error {
 	if width <= 0 {
 		width = 800
 	}
@@ -59,7 +59,7 @@ func (p *ProbeDriver) Load(root *gxscene.Node, width, height int) error {
 		height = 600
 	}
 	w := NewWindow()
-	cfg := gxapp.WindowConfig{Title: "gox-probe", Width: width, Height: height}
+	cfg := app.WindowConfig{Title: "gox-probe", Width: width, Height: height}
 	if err := w.Open(cfg); err != nil {
 		return fmt.Errorf("skia probe Open: %w", err)
 	}
@@ -94,13 +94,13 @@ func (p *ProbeDriver) redraw() error {
 // boxProvider 从最近一帧 Hits 构造 probe.BoxProvider（按节点 ID 查布局盒）。
 func (p *ProbeDriver) boxProvider() probe.BoxProvider {
 	hits := p.w.Hits()
-	byID := make(map[gxscene.NodeID]HitBox, len(hits))
+	byID := make(map[scene.NodeID]HitBox, len(hits))
 	for _, h := range hits {
 		if h.Node != nil {
 			byID[h.Node.ID] = h
 		}
 	}
-	return func(id gxscene.NodeID) (probe.Rect, probe.Rect, bool, bool) {
+	return func(id scene.NodeID) (probe.Rect, probe.Rect, bool, bool) {
 		h, ok := byID[id]
 		if !ok {
 			return probe.Rect{}, probe.Rect{}, false, false
@@ -214,9 +214,9 @@ func (p *ProbeDriver) Apply(a probe.Action) error {
 			if n == nil {
 				return fmt.Errorf("%s 选择器 %q 未定位节点", a.Kind, a.NodeID)
 			}
-			se := gxscene.NewSyntheticEvent(native, n, nil)
+			se := scene.NewSyntheticEvent(native, n, nil)
 			se.X, se.Y = a.X, a.Y
-			if !probe.DispatchDeepest(n, native, gxscene.EventContext{Synthetic: se}) {
+			if !probe.DispatchDeepest(n, native, scene.EventContext{Synthetic: se}) {
 				return fmt.Errorf("%s 选择器 %q 未命中 handler", a.Kind, a.NodeID)
 			}
 			return p.redraw()
@@ -307,9 +307,9 @@ func (p *ProbeDriver) applyKey(a probe.Action) error {
 	if a.Kind == "keyup" {
 		name = "onKeyUp"
 	}
-	mods := gxscene.Modifier(0)
+	mods := scene.Modifier(0)
 	if a.Mods == "ctrl" {
-		mods = gxscene.ModCtrl
+		mods = scene.ModCtrl
 	}
 	if !p.w.Key(n, name, a.Value, mods) {
 		return fmt.Errorf("key 派发失败: 节点无 %s handler", name)
@@ -319,12 +319,12 @@ func (p *ProbeDriver) applyKey(a probe.Action) error {
 
 // findNode 按选择器从场景树查找：gx-name/id/text/class=/data-action=/data-index=。
 // 阶段 3：统一委托给 core 的选择器实现，与 Rust/GPUI 语义一致。
-func (p *ProbeDriver) findNode(selector string) *gxscene.Node {
+func (p *ProbeDriver) findNode(selector string) *scene.Node {
 	return probe.FindSceneNode(p.root, selector)
 }
 
-func parseNodeID(s string) (gxscene.NodeID, error) {
-	var id gxscene.NodeID
+func parseNodeID(s string) (scene.NodeID, error) {
+	var id scene.NodeID
 	if _, err := fmt.Sscanf(s, "%d", &id); err != nil || id <= 0 {
 		return 0, fmt.Errorf("非法 node_id %q", s)
 	}

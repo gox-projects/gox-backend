@@ -1,4 +1,4 @@
-package gxweb
+package web
 
 import (
 	"encoding/json"
@@ -8,10 +8,10 @@ import (
 	"strings"
 
 	"github.com/robertpanvip/gox-core/cssbox"
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 )
 
-// isStyleKey 判断 key 是否为受限 CSS sheet 属性（与 gxscene.StylePropNames 一致，
+// isStyleKey 判断 key 是否为受限 CSS sheet 属性（与 scene.StylePropNames 一致，
 // 额外兼容少量常用键；伪状态子表 "&:x" 也归此列）。纯字符串判断，两驱动共享。
 func isStyleKey(key string) bool {
 	switch strings.ToLower(key) {
@@ -88,7 +88,7 @@ const selectionGlobalCSS = "::selection { background-color: var(--gx-sel-bg); co
 // （当前仅 blink）在此定义关键帧；元素的 animation prop 只引用 gx- 前缀的帧名，
 // 由浏览器合成器原生驱动，无需宿主 CSS 或 JS/RAF。
 //
-// blink 与 gxscene.AnimationSpec.Sample 严格对齐：相位 < 50% opacity=1，
+// blink 与 scene.AnimationSpec.Sample 严格对齐：相位 < 50% opacity=1，
 // 否则 opacity=0（steps(1) 让 49%/50% 处阶跃，不做线性插值）。
 const animationGlobalCSS = "@keyframes gx-blink { 0%,49% { opacity: 1; } 50%,100% { opacity: 0; } }"
 
@@ -104,7 +104,7 @@ func animationCSS(value string) string {
 // 否则走内置 blink 路径。自定义动画的简写串可能没有 name（如 "1000ms -1"），
 // 此时 ParseAnimation 不 Active，但只要有 kfName 就应产出 CSS。
 func animationCSSWithKeyframes(value, kfName string) string {
-	spec := gxscene.ParseAnimation(value)
+	spec := scene.ParseAnimation(value)
 	durMS := spec.DurationMS
 	iterations := spec.Iterations
 	if kfName != "" {
@@ -137,7 +137,7 @@ func animationCSSWithKeyframes(value, kfName string) string {
 	}
 	// blink 用 steps(1) 实现方波；预留给未来其它内置动画的 timing 分支。
 	timing := "linear"
-	if spec.Name == gxscene.AnimationBlink {
+	if spec.Name == scene.AnimationBlink {
 		timing = "steps(1)"
 	}
 	return "gx-" + spec.Name + " " + durStr + " " + timing + " " + iter

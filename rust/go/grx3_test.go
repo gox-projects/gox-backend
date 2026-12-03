@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 )
 
 // TestGRX3DeltaMagicDistinct 固化「全量帧与增量帧 magic 必须不同」的协议契约。
@@ -18,7 +18,7 @@ func TestGRX3DeltaMagicDistinct(t *testing.T) {
 	}
 	root := buildTree(4)
 	frame := mustFrameV3(t, root)
-	changes := []gxscene.Change{{Kind: gxscene.ChangeSetText, NodeID: "1", Value: "x"}}
+	changes := []scene.Change{{Kind: scene.ChangeSetText, NodeID: "1", Value: "x"}}
 	delta := mustDeltaV3(t, changes, root)
 	frameMagic := binary.LittleEndian.Uint32(frame[0:4])
 	deltaMagic := binary.LittleEndian.Uint32(delta[0:4])
@@ -34,7 +34,7 @@ func TestGRX3DeltaMagicDistinct(t *testing.T) {
 // Rust 镜像探针，断言整棵树与增量补丁跨协议完整到达。GRX1/GRX2 由
 // mirror_consistency_test.go / serialize_delta_test.go 覆盖，双版本并行存在。
 
-func mustFrameV3(t *testing.T, root *gxscene.Node) []byte {
+func mustFrameV3(t *testing.T, root *scene.Node) []byte {
 	t.Helper()
 	b, err := serializeFrameBinV3(root, 800, 600)
 	if err != nil {
@@ -43,7 +43,7 @@ func mustFrameV3(t *testing.T, root *gxscene.Node) []byte {
 	return b
 }
 
-func mustDeltaV3(t *testing.T, changes []gxscene.Change, root *gxscene.Node) []byte {
+func mustDeltaV3(t *testing.T, changes []scene.Change, root *scene.Node) []byte {
 	t.Helper()
 	b, ok := serializeDeltaV3(changes, root, 800, 600)
 	if !ok {
@@ -70,7 +70,7 @@ func TestGRX3FrameMirrorRoundtrip(t *testing.T) {
 
 func TestGRX3FrameOmitsIDStrings(t *testing.T) {
 	// GRX3 的 id 池槽为空串：帧字节不应包含旧协议的十进制 id 原串条目。
-	root := &gxscene.Node{Type: gxscene.NodeDiv, ID: 777, Kind: "div", Text: ""}
+	root := &scene.Node{Type: scene.NodeDiv, ID: 777, Kind: "div", Text: ""}
 	b := mustFrameV3(t, root)
 	s := string(b)
 	if strings.Contains(s, "777") {
@@ -81,10 +81,10 @@ func TestGRX3FrameOmitsIDStrings(t *testing.T) {
 func TestGRX3DeltaMirrorPatch(t *testing.T) {
 	mirrorReset()
 	// 树：root(ID=1) + 三个文本子节点 ID=2,3,4。
-	root := &gxscene.Node{Type: gxscene.NodeDiv, ID: 1, Kind: "div", Children: []*gxscene.Node{
-		{Type: gxscene.NodeText, ID: 2, Text: "alpha"},
-		{Type: gxscene.NodeText, ID: 3, Text: "beta"},
-		{Type: gxscene.NodeText, ID: 4, Text: "gamma"},
+	root := &scene.Node{Type: scene.NodeDiv, ID: 1, Kind: "div", Children: []*scene.Node{
+		{Type: scene.NodeText, ID: 2, Text: "alpha"},
+		{Type: scene.NodeText, ID: 3, Text: "beta"},
+		{Type: scene.NodeText, ID: 4, Text: "gamma"},
 	}}
 	if rc := mirrorApply(mustFrameV3(t, root)); rc != 0 {
 		t.Fatalf("GRX3 全量建树失败 rc=%d", rc)
@@ -94,11 +94,11 @@ func TestGRX3DeltaMirrorPatch(t *testing.T) {
 	}
 
 	// 增量：改 beta 文本、删 alpha、加 delta（插到 beta 前）。
-	deltaNode := &gxscene.Node{Type: gxscene.NodeText, ID: 5, Text: "delta"}
-	changes := []gxscene.Change{
-		{Kind: gxscene.ChangeSetText, NodeID: "3", Value: "beta2"},
-		{Kind: gxscene.ChangeRemoveChild, NodeID: "1", ChildID: "2"},
-		{Kind: gxscene.ChangeInsertBefore, NodeID: "1", ChildID: "5", BeforeID: "3", Value: deltaNode},
+	deltaNode := &scene.Node{Type: scene.NodeText, ID: 5, Text: "delta"}
+	changes := []scene.Change{
+		{Kind: scene.ChangeSetText, NodeID: "3", Value: "beta2"},
+		{Kind: scene.ChangeRemoveChild, NodeID: "1", ChildID: "2"},
+		{Kind: scene.ChangeInsertBefore, NodeID: "1", ChildID: "5", BeforeID: "3", Value: deltaNode},
 	}
 	if rc := mirrorApply(mustDeltaV3(t, changes, root)); rc != 0 {
 		t.Fatalf("GRX3 delta 应用失败 rc=%d", rc)
@@ -125,9 +125,9 @@ func TestGRX3DeltaMirrorPatch(t *testing.T) {
 
 func TestGRX3DeltaFallsBackOnNonNumericID(t *testing.T) {
 	// 非数字 id 无法 GRX3 直传 → ok=false（调用方回退全量），不能静默丢动作。
-	root := &gxscene.Node{Type: gxscene.NodeDiv, ID: 1, Kind: "div"}
-	changes := []gxscene.Change{
-		{Kind: gxscene.ChangeSetText, NodeID: "not-a-number", Value: "x"},
+	root := &scene.Node{Type: scene.NodeDiv, ID: 1, Kind: "div"}
+	changes := []scene.Change{
+		{Kind: scene.ChangeSetText, NodeID: "not-a-number", Value: "x"},
 	}
 	if _, ok := serializeDeltaV3(changes, root, 800, 600); ok {
 		t.Fatal("非数字 NodeID 应导致 GRX3 delta 编码失败（回退全量）")
@@ -137,15 +137,15 @@ func TestGRX3DeltaFallsBackOnNonNumericID(t *testing.T) {
 func TestGRX3EmptyIDMeansNoNode(t *testing.T) {
 	// BeforeID="" = NoNode = 0 = 追加末尾（与 GRX2 语义对齐）。
 	mirrorReset()
-	root := &gxscene.Node{Type: gxscene.NodeDiv, ID: 1, Kind: "div", Children: []*gxscene.Node{
-		{Type: gxscene.NodeText, ID: 2, Text: "a"},
+	root := &scene.Node{Type: scene.NodeDiv, ID: 1, Kind: "div", Children: []*scene.Node{
+		{Type: scene.NodeText, ID: 2, Text: "a"},
 	}}
 	if rc := mirrorApply(mustFrameV3(t, root)); rc != 0 {
 		t.Fatalf("建树失败 rc=%d", rc)
 	}
-	added := &gxscene.Node{Type: gxscene.NodeText, ID: 3, Text: "b"}
-	changes := []gxscene.Change{
-		{Kind: gxscene.ChangeInsertBefore, NodeID: "1", ChildID: "3", BeforeID: "", Value: added},
+	added := &scene.Node{Type: scene.NodeText, ID: 3, Text: "b"}
+	changes := []scene.Change{
+		{Kind: scene.ChangeInsertBefore, NodeID: "1", ChildID: "3", BeforeID: "", Value: added},
 	}
 	if rc := mirrorApply(mustDeltaV3(t, changes, root)); rc != 0 {
 		t.Fatalf("delta 应用失败 rc=%d", rc)

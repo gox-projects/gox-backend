@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 )
 
 // 本文件验证评审要求的核心命题：
@@ -16,17 +16,17 @@ import (
 // （与 Renderer::apply_frame 同源的 GRX1/GRX2 消费逻辑），再断言镜像节点数与
 // 规范化摘要。这是真正的跨语言端到端验证，而非只测 Go 侧序列化。
 
-func buildTree(n int) *gxscene.Node {
-	root := &gxscene.Node{Type: gxscene.NodeDiv, ID: 1, Kind: "div"}
+func buildTree(n int) *scene.Node {
+	root := &scene.Node{Type: scene.NodeDiv, ID: 1, Kind: "div"}
 	for i := 2; i < n+1; i++ {
-		root.Children = append(root.Children, &gxscene.Node{
-			Type: gxscene.NodeText, ID: gxscene.NodeID(i), Text: fmt.Sprintf("n%d", i),
+		root.Children = append(root.Children, &scene.Node{
+			Type: scene.NodeText, ID: scene.NodeID(i), Text: fmt.Sprintf("n%d", i),
 		})
 	}
 	return root
 }
 
-func mustFrame(t *testing.T, root *gxscene.Node) []byte {
+func mustFrame(t *testing.T, root *scene.Node) []byte {
 	t.Helper()
 	b, err := serializeFrameBin(root, 800, 600)
 	if err != nil {
@@ -35,7 +35,7 @@ func mustFrame(t *testing.T, root *gxscene.Node) []byte {
 	return b
 }
 
-func mustDelta(t *testing.T, changes []gxscene.Change, root *gxscene.Node) []byte {
+func mustDelta(t *testing.T, changes []scene.Change, root *scene.Node) []byte {
 	t.Helper()
 	b, ok := serializeDelta(changes, root, 800, 600)
 	if !ok {
@@ -62,8 +62,8 @@ func TestMirrorConsistencyDynamicScene(t *testing.T) {
 	}
 
 	// 2) 更新 1 个节点（SetText）→ 增量，节点数不变、文本更新。
-	changes := []gxscene.Change{
-		{Kind: gxscene.ChangeSetText, NodeID: "500", Value: "UPDATED"},
+	changes := []scene.Change{
+		{Kind: scene.ChangeSetText, NodeID: "500", Value: "UPDATED"},
 	}
 	if rc := mirrorApply(mustDelta(t, changes, root)); rc != 0 {
 		t.Fatalf("增量应用失败 rc=%d", rc)
@@ -76,11 +76,11 @@ func TestMirrorConsistencyDynamicScene(t *testing.T) {
 	}
 
 	// 3) 删除 100 个节点（RemoveChild）→ 镜像节点数减 100。
-	removes := make([]gxscene.Change, 0, 100)
+	removes := make([]scene.Change, 0, 100)
 	for i := 900; i < 1000; i++ {
-		removes = append(removes, gxscene.Change{
-			Kind: gxscene.ChangeRemoveChild, NodeID: "1",
-			ChildID: gxscene.NodeID(i).String(),
+		removes = append(removes, scene.Change{
+			Kind: scene.ChangeRemoveChild, NodeID: "1",
+			ChildID: scene.NodeID(i).String(),
 		})
 	}
 	if rc := mirrorApply(mustDelta(t, removes, root)); rc != 0 {
@@ -94,12 +94,12 @@ func TestMirrorConsistencyDynamicScene(t *testing.T) {
 	}
 
 	// 4) 条件分支切换（ReplaceChildren）→ 子树整体替换，镜像与 Go 树一致。
-	branchRoot := &gxscene.Node{Type: gxscene.NodeDiv, ID: 1, Kind: "div"}
-	branchRoot.Children = []*gxscene.Node{
-		{Type: gxscene.NodeText, ID: 2000, Text: "branch-A"},
-		{Type: gxscene.NodeText, ID: 2001, Text: "branch-B"},
+	branchRoot := &scene.Node{Type: scene.NodeDiv, ID: 1, Kind: "div"}
+	branchRoot.Children = []*scene.Node{
+		{Type: scene.NodeText, ID: 2000, Text: "branch-A"},
+		{Type: scene.NodeText, ID: 2001, Text: "branch-B"},
 	}
-	replace := []gxscene.Change{{Kind: gxscene.ChangeReplaceChildren, NodeID: "1"}}
+	replace := []scene.Change{{Kind: scene.ChangeReplaceChildren, NodeID: "1"}}
 	if rc := mirrorApply(mustDelta(t, replace, branchRoot)); rc != 0 {
 		t.Fatalf("分支切换应用失败 rc=%d", rc)
 	}
@@ -123,7 +123,7 @@ func TestMirrorConsistencyDynamicScene(t *testing.T) {
 // 无基线时收到增量必须被拒绝（对应 Present 失败后的 FullSync 恢复语义）。
 func TestMirrorRejectsDeltaWithoutBaseline(t *testing.T) {
 	mirrorReset()
-	changes := []gxscene.Change{{Kind: gxscene.ChangeSetText, NodeID: "1", Value: "x"}}
+	changes := []scene.Change{{Kind: scene.ChangeSetText, NodeID: "1", Value: "x"}}
 	rc := mirrorApply(mustDelta(t, changes, nil))
 	if rc != 1 {
 		t.Fatalf("无基线收到增量应返回 1, got=%d", rc)

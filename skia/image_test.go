@@ -11,8 +11,8 @@ import (
 	"image/png"
 	"testing"
 
-	gxapp "github.com/robertpanvip/gox-core/runtime/app"
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	app "github.com/robertpanvip/gox-core/runtime/app"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 )
 
 func testDataURI(t *testing.T, w, h int) string {
@@ -30,28 +30,28 @@ func testDataURI(t *testing.T, w, h int) string {
 	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(buf.Bytes())
 }
 
-func imgTemplate(src, fit string) gxscene.Template {
-	ops := []gxscene.Op{
-		{Code: gxscene.OpElem, Arg: "img"},
-		{Code: gxscene.OpAttr, Key: "src", Arg: src},
-		{Code: gxscene.OpAttr, Key: "width", Arg: "120"},
-		{Code: gxscene.OpAttr, Key: "height", Arg: "80"},
+func imgTemplate(src, fit string) scene.Template {
+	ops := []scene.Op{
+		{Code: scene.OpElem, Arg: "img"},
+		{Code: scene.OpAttr, Key: "src", Arg: src},
+		{Code: scene.OpAttr, Key: "width", Arg: "120"},
+		{Code: scene.OpAttr, Key: "height", Arg: "80"},
 	}
 	if fit != "" {
-		ops = append(ops, gxscene.Op{Code: gxscene.OpAttr, Key: "object-fit", Arg: fit})
+		ops = append(ops, scene.Op{Code: scene.OpAttr, Key: "object-fit", Arg: fit})
 	}
-	ops = append(ops, gxscene.Op{Code: gxscene.OpClose})
-	return gxscene.Template{Ops: ops}
+	ops = append(ops, scene.Op{Code: scene.OpClose})
+	return scene.Template{Ops: ops}
 }
 
 func TestImgDrawsImageOp(t *testing.T) {
 	w := NewWindow()
-	if err := w.Open(gxapp.WindowConfig{Width: 300, Height: 200}); err != nil {
+	if err := w.Open(app.WindowConfig{Width: 300, Height: 200}); err != nil {
 		t.Fatal(err)
 	}
 	defer w.Close()
 	src := testDataURI(t, 40, 30)
-	if err := w.Draw(gxscene.Render(imgTemplate(src, "cover")).Root()); err != nil {
+	if err := w.Draw(scene.Render(imgTemplate(src, "cover")).Root()); err != nil {
 		t.Fatal(err)
 	}
 	log := w.DrawLog()
@@ -64,10 +64,10 @@ func TestImgObjectFitVariants(t *testing.T) {
 	src := testDataURI(t, 40, 30)
 	for _, fit := range []string{"fill", "contain", "cover"} {
 		w := NewWindow()
-		if err := w.Open(gxapp.WindowConfig{Width: 200, Height: 200}); err != nil {
+		if err := w.Open(app.WindowConfig{Width: 200, Height: 200}); err != nil {
 			t.Fatal(err)
 		}
-		if err := w.Draw(gxscene.Render(imgTemplate(src, fit)).Root()); err != nil {
+		if err := w.Draw(scene.Render(imgTemplate(src, fit)).Root()); err != nil {
 			t.Fatalf("fit=%s: %v", fit, err)
 		}
 		if w.DrawLog().Find("image", "img") != 1 {
@@ -79,12 +79,12 @@ func TestImgObjectFitVariants(t *testing.T) {
 
 func TestImgBadSrcDegradesGracefully(t *testing.T) {
 	w := NewWindow()
-	if err := w.Open(gxapp.WindowConfig{Width: 200, Height: 200}); err != nil {
+	if err := w.Open(app.WindowConfig{Width: 200, Height: 200}); err != nil {
 		t.Fatal(err)
 	}
 	defer w.Close()
 	// 解码失败的图片：不应 panic，也不产生 image 记录。
-	if err := w.Draw(gxscene.Render(imgTemplate("data:image/png;base64,bm90LWFuLWltYWdl", "")).Root()); err != nil {
+	if err := w.Draw(scene.Render(imgTemplate("data:image/png;base64,bm90LWFuLWltYWdl", "")).Root()); err != nil {
 		t.Fatal(err)
 	}
 	if w.DrawLog().Find("image", "img") != 0 {

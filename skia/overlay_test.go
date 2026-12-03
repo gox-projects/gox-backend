@@ -4,9 +4,9 @@ import (
 	"strings"
 	"testing"
 
-	gxapp "github.com/robertpanvip/gox-core/runtime/app"
+	app "github.com/robertpanvip/gox-core/runtime/app"
 
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 )
 
 func fixedMeasure2(text string, fontSize int, bold bool, family string) float32 {
@@ -14,34 +14,34 @@ func fixedMeasure2(text string, fontSize int, bold bool, family string) float32 
 }
 
 // 构造：根容器里一个 trigger（gx-anchor-id=btn），一个 popover（gx-anchor=btn）。
-func overlayTree(placement string) *gxscene.Node {
-	return gxscene.Render(gxscene.Template{
-		Ops: []gxscene.Op{
-			{Code: gxscene.OpElem, Arg: "div"}, // root column
-			{Code: gxscene.OpAttr, Key: "width", Arg: "400"},
+func overlayTree(placement string) *scene.Node {
+	return scene.Render(scene.Template{
+		Ops: []scene.Op{
+			{Code: scene.OpElem, Arg: "div"}, // root column
+			{Code: scene.OpAttr, Key: "width", Arg: "400"},
 			// trigger 锚点
-			{Code: gxscene.OpElem, Arg: "button"},
-			{Code: gxscene.OpAttr, Key: "gx-anchor-id", Arg: "btn"},
-			{Code: gxscene.OpAttr, Key: "width", Arg: "100"},
-			{Code: gxscene.OpAttr, Key: "height", Arg: "30"},
-			{Code: gxscene.OpChildText, Arg: "Open"},
-			{Code: gxscene.OpClose},
+			{Code: scene.OpElem, Arg: "button"},
+			{Code: scene.OpAttr, Key: "gx-anchor-id", Arg: "btn"},
+			{Code: scene.OpAttr, Key: "width", Arg: "100"},
+			{Code: scene.OpAttr, Key: "height", Arg: "30"},
+			{Code: scene.OpChildText, Arg: "Open"},
+			{Code: scene.OpClose},
 			// popover 浮层
-			{Code: gxscene.OpElem, Arg: "div"},
-			{Code: gxscene.OpAttr, Key: "gx-role", Arg: "popover"},
-			{Code: gxscene.OpAttr, Key: "gx-anchor", Arg: "btn"},
-			{Code: gxscene.OpAttr, Key: "gx-placement", Arg: placement},
-			{Code: gxscene.OpAttr, Key: "gx-offset", Arg: "8"},
-			{Code: gxscene.OpAttr, Key: "width", Arg: "120"},
-			{Code: gxscene.OpAttr, Key: "height", Arg: "60"},
-			{Code: gxscene.OpChildText, Arg: "Menu"},
-			{Code: gxscene.OpClose},
-			{Code: gxscene.OpClose},
+			{Code: scene.OpElem, Arg: "div"},
+			{Code: scene.OpAttr, Key: "gx-role", Arg: "popover"},
+			{Code: scene.OpAttr, Key: "gx-anchor", Arg: "btn"},
+			{Code: scene.OpAttr, Key: "gx-placement", Arg: placement},
+			{Code: scene.OpAttr, Key: "gx-offset", Arg: "8"},
+			{Code: scene.OpAttr, Key: "width", Arg: "120"},
+			{Code: scene.OpAttr, Key: "height", Arg: "60"},
+			{Code: scene.OpChildText, Arg: "Menu"},
+			{Code: scene.OpClose},
+			{Code: scene.OpClose},
 		},
 	}).Root()
 }
 
-func findRole(n *gxscene.Node, role string) *gxscene.Node {
+func findRole(n *scene.Node, role string) *scene.Node {
 	if n == nil {
 		return nil
 	}
@@ -56,7 +56,7 @@ func findRole(n *gxscene.Node, role string) *gxscene.Node {
 	return nil
 }
 
-func findAnchorID(n *gxscene.Node, id string) *gxscene.Node {
+func findAnchorID(n *scene.Node, id string) *scene.Node {
 	if n == nil {
 		return nil
 	}
@@ -104,28 +104,28 @@ func TestOverlayBottomCenter(t *testing.T) {
 
 func TestOverlayFlipToTopWhenNoRoomBelow(t *testing.T) {
 	// 自定义场景：锚点靠近底部，下方放不下浮层，但上方有充足空间 → 应翻转到 top。
-	root := gxscene.Render(gxscene.Template{
-		Ops: []gxscene.Op{
-			{Code: gxscene.OpElem, Arg: "div"},
-			{Code: gxscene.OpAttr, Key: "width", Arg: "400"},
+	root := scene.Render(scene.Template{
+		Ops: []scene.Op{
+			{Code: scene.OpElem, Arg: "div"},
+			{Code: scene.OpAttr, Key: "width", Arg: "400"},
 			// 用 padding 把锚点推到接近底部（浮层高 60，需锚点 y 在 60~140 之间）
-			{Code: gxscene.OpElem, Arg: "div"},
-			{Code: gxscene.OpAttr, Key: "height", Arg: "100"},
-			{Code: gxscene.OpClose},
-			{Code: gxscene.OpElem, Arg: "button"},
-			{Code: gxscene.OpAttr, Key: "gx-anchor-id", Arg: "btn"},
-			{Code: gxscene.OpAttr, Key: "width", Arg: "100"},
-			{Code: gxscene.OpAttr, Key: "height", Arg: "30"},
-			{Code: gxscene.OpClose},
-			{Code: gxscene.OpElem, Arg: "div"},
-			{Code: gxscene.OpAttr, Key: "gx-role", Arg: "popover"},
-			{Code: gxscene.OpAttr, Key: "gx-anchor", Arg: "btn"},
-			{Code: gxscene.OpAttr, Key: "gx-placement", Arg: "bottom-start"},
-			{Code: gxscene.OpAttr, Key: "gx-offset", Arg: "8"},
-			{Code: gxscene.OpAttr, Key: "width", Arg: "120"},
-			{Code: gxscene.OpAttr, Key: "height", Arg: "60"},
-			{Code: gxscene.OpClose},
-			{Code: gxscene.OpClose},
+			{Code: scene.OpElem, Arg: "div"},
+			{Code: scene.OpAttr, Key: "height", Arg: "100"},
+			{Code: scene.OpClose},
+			{Code: scene.OpElem, Arg: "button"},
+			{Code: scene.OpAttr, Key: "gx-anchor-id", Arg: "btn"},
+			{Code: scene.OpAttr, Key: "width", Arg: "100"},
+			{Code: scene.OpAttr, Key: "height", Arg: "30"},
+			{Code: scene.OpClose},
+			{Code: scene.OpElem, Arg: "div"},
+			{Code: scene.OpAttr, Key: "gx-role", Arg: "popover"},
+			{Code: scene.OpAttr, Key: "gx-anchor", Arg: "btn"},
+			{Code: scene.OpAttr, Key: "gx-placement", Arg: "bottom-start"},
+			{Code: scene.OpAttr, Key: "gx-offset", Arg: "8"},
+			{Code: scene.OpAttr, Key: "width", Arg: "120"},
+			{Code: scene.OpAttr, Key: "height", Arg: "60"},
+			{Code: scene.OpClose},
+			{Code: scene.OpClose},
 		},
 	}).Root()
 	// 画布高 150：锚点 y≈104,底≈134；下方 134+8+60=202>150 放不下；上方 104-8-60=36>=0 可行。
@@ -141,29 +141,29 @@ func TestOverlayFlipToTopWhenNoRoomBelow(t *testing.T) {
 
 // 浮层不占流：比对同一棵树结构下有无浮层时锚点坐标。
 func TestOverlayOutOfFlow(t *testing.T) {
-	build := func(withPop bool) *gxscene.Node {
-		ops := []gxscene.Op{
-			{Code: gxscene.OpElem, Arg: "div"},
-			{Code: gxscene.OpAttr, Key: "width", Arg: "400"},
-			{Code: gxscene.OpElem, Arg: "button"},
-			{Code: gxscene.OpAttr, Key: "gx-anchor-id", Arg: "btn"},
-			{Code: gxscene.OpAttr, Key: "width", Arg: "100"},
-			{Code: gxscene.OpAttr, Key: "height", Arg: "30"},
-			{Code: gxscene.OpChildText, Arg: "Open"},
-			{Code: gxscene.OpClose},
+	build := func(withPop bool) *scene.Node {
+		ops := []scene.Op{
+			{Code: scene.OpElem, Arg: "div"},
+			{Code: scene.OpAttr, Key: "width", Arg: "400"},
+			{Code: scene.OpElem, Arg: "button"},
+			{Code: scene.OpAttr, Key: "gx-anchor-id", Arg: "btn"},
+			{Code: scene.OpAttr, Key: "width", Arg: "100"},
+			{Code: scene.OpAttr, Key: "height", Arg: "30"},
+			{Code: scene.OpChildText, Arg: "Open"},
+			{Code: scene.OpClose},
 		}
 		if withPop {
 			ops = append(ops,
-				gxscene.Op{Code: gxscene.OpElem, Arg: "div"},
-				gxscene.Op{Code: gxscene.OpAttr, Key: "gx-role", Arg: "popover"},
-				gxscene.Op{Code: gxscene.OpAttr, Key: "gx-anchor", Arg: "btn"},
-				gxscene.Op{Code: gxscene.OpAttr, Key: "width", Arg: "120"},
-				gxscene.Op{Code: gxscene.OpAttr, Key: "height", Arg: "60"},
-				gxscene.Op{Code: gxscene.OpClose},
+				scene.Op{Code: scene.OpElem, Arg: "div"},
+				scene.Op{Code: scene.OpAttr, Key: "gx-role", Arg: "popover"},
+				scene.Op{Code: scene.OpAttr, Key: "gx-anchor", Arg: "btn"},
+				scene.Op{Code: scene.OpAttr, Key: "width", Arg: "120"},
+				scene.Op{Code: scene.OpAttr, Key: "height", Arg: "60"},
+				scene.Op{Code: scene.OpClose},
 			)
 		}
-		ops = append(ops, gxscene.Op{Code: gxscene.OpClose})
-		return gxscene.Render(gxscene.Template{Ops: ops}).Root()
+		ops = append(ops, scene.Op{Code: scene.OpClose})
+		return scene.Render(scene.Template{Ops: ops}).Root()
 	}
 	r1, r2 := build(true), build(false)
 	c1 := computeLayout(r1, 800, 600, fixedMeasure2)
@@ -212,7 +212,7 @@ func TestOverlayDrawOrder(t *testing.T) {
 	)
 
 	w := NewWindow()
-	if err := w.Open(gxapp.WindowConfig{Title: "ov", Width: 800, Height: 600, Backend: "skia"}); err != nil {
+	if err := w.Open(app.WindowConfig{Title: "ov", Width: 800, Height: 600, Backend: "skia"}); err != nil {
 		t.Fatal(err)
 	}
 	defer w.Close()

@@ -1,22 +1,22 @@
-package gxweb
+package web
 
 // 全局事件（onResize / onScroll）回投回归：window 级事件遍历场景树派发到注册节点。
 
 import (
 	"testing"
 
-	gxapp "github.com/robertpanvip/gox-core/runtime/app"
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	app "github.com/robertpanvip/gox-core/runtime/app"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 )
 
-func mkDiv(id gxscene.NodeID) *gxscene.Node {
-	return &gxscene.Node{
-		Type: gxscene.NodeDiv, Kind: "div", ID: id,
+func mkDiv(id scene.NodeID) *scene.Node {
+	return &scene.Node{
+		Type: scene.NodeDiv, Kind: "div", ID: id,
 		Props: map[string]any{"width": 100, "height": 50},
 	}
 }
 
-func globalEventTree(onResize, onScroll func(gxscene.EventContext)) *gxscene.Node {
+func globalEventTree(onResize, onScroll func(scene.EventContext)) *scene.Node {
 	// 根下两个子节点：一个注册 onResize，一个注册 onScroll。
 	root := mkDiv(1)
 	a := mkDiv(2)
@@ -27,20 +27,20 @@ func globalEventTree(onResize, onScroll func(gxscene.EventContext)) *gxscene.Nod
 	if onScroll != nil {
 		b.Handlers = map[string]any{"onScroll": onScroll}
 	}
-	root.Children = []*gxscene.Node{a, b}
+	root.Children = []*scene.Node{a, b}
 	return root
 }
 
 func TestGlobalResizeDispatch(t *testing.T) {
 	d := newMemDriver()
 	w := NewWithDriver(d)
-	if err := w.Open(gxapp.DefaultConfig()); err != nil {
+	if err := w.Open(app.DefaultConfig()); err != nil {
 		t.Fatal(err)
 	}
 	defer w.Close()
 	var gotW, gotH float64
 	fired := 0
-	root := globalEventTree(func(ctx gxscene.EventContext) {
+	root := globalEventTree(func(ctx scene.EventContext) {
 		fired++
 		gotW, gotH = ctx.Synthetic.ViewSize()
 	}, nil)
@@ -60,13 +60,13 @@ func TestGlobalResizeDispatch(t *testing.T) {
 func TestGlobalScrollDispatch(t *testing.T) {
 	d := newMemDriver()
 	w := NewWithDriver(d)
-	if err := w.Open(gxapp.DefaultConfig()); err != nil {
+	if err := w.Open(app.DefaultConfig()); err != nil {
 		t.Fatal(err)
 	}
 	defer w.Close()
 	var top, left float64
 	fired := 0
-	root := globalEventTree(nil, func(ctx gxscene.EventContext) {
+	root := globalEventTree(nil, func(ctx scene.EventContext) {
 		fired++
 		top, left = ctx.Synthetic.ScrollOffset()
 	})
@@ -86,13 +86,13 @@ func TestFireEventScrollFields(t *testing.T) {
 	// 普通 FireEvent 也应按字段把 scroll/size 写入 Data。
 	d := newMemDriver()
 	w := NewWithDriver(d)
-	if err := w.Open(gxapp.DefaultConfig()); err != nil {
+	if err := w.Open(app.DefaultConfig()); err != nil {
 		t.Fatal(err)
 	}
 	defer w.Close()
 	node := mkDiv(10)
 	node.Handlers = map[string]any{
-		"onScroll": func(ctx gxscene.EventContext) {
+		"onScroll": func(ctx scene.EventContext) {
 			top, left := ctx.Synthetic.ScrollOffset()
 			if top != 10 || left != 2 {
 				t.Errorf("scroll 字段错误: (%v,%v)", top, left)
@@ -113,7 +113,7 @@ func TestFireEventScrollFields(t *testing.T) {
 func TestAllGlobalEventsRegistered(t *testing.T) {
 	d := newMemDriver()
 	w := NewWithDriver(d)
-	if err := w.Open(gxapp.DefaultConfig()); err != nil {
+	if err := w.Open(app.DefaultConfig()); err != nil {
 		t.Fatal(err)
 	}
 	defer w.Close()
@@ -138,12 +138,12 @@ func TestAllGlobalEventsRegistered(t *testing.T) {
 	fired := map[string]bool{}
 	for i, e := range want {
 		native, dom := e.native, e.dom
-		handlers[native] = func(ctx gxscene.EventContext) { fired[dom] = true }
+		handlers[native] = func(ctx scene.EventContext) { fired[dom] = true }
 		_ = i
 	}
 	child := mkDiv(2)
 	child.Handlers = handlers
-	root.Children = []*gxscene.Node{child}
+	root.Children = []*scene.Node{child}
 	if err := w.Draw(root); err != nil {
 		t.Fatal(err)
 	}
@@ -161,33 +161,33 @@ func TestGlobalLifecycleDispatch(t *testing.T) {
 		name   string
 		native string
 		f      FiredEvent
-		check  func(ctx gxscene.EventContext) bool
+		check  func(ctx scene.EventContext) bool
 	}{
 		{"visibilitychange", "onVisibilityChange",
 			FiredEvent{Name: "visibilitychange", VisibilityState: "hidden"},
-			func(ctx gxscene.EventContext) bool { return ctx.Synthetic.VisibilityState() == "hidden" }},
+			func(ctx scene.EventContext) bool { return ctx.Synthetic.VisibilityState() == "hidden" }},
 		{"pageshow", "onPageShow",
 			FiredEvent{Name: "pageshow", Persisted: true},
-			func(ctx gxscene.EventContext) bool { return ctx.Synthetic.IsPersisted() }},
+			func(ctx scene.EventContext) bool { return ctx.Synthetic.IsPersisted() }},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			d := newMemDriver()
 			w := NewWithDriver(d)
-			if err := w.Open(gxapp.DefaultConfig()); err != nil {
+			if err := w.Open(app.DefaultConfig()); err != nil {
 				t.Fatal(err)
 			}
 			defer w.Close()
 			fired := 0
 			root := mkDiv(1)
 			child := mkDiv(2)
-			child.Handlers = map[string]any{c.native: func(ctx gxscene.EventContext) {
+			child.Handlers = map[string]any{c.native: func(ctx scene.EventContext) {
 				fired++
 				if !c.check(ctx) {
 					t.Errorf("%s 字段错误", c.native)
 				}
 			}}
-			root.Children = []*gxscene.Node{child}
+			root.Children = []*scene.Node{child}
 			if err := w.Draw(root); err != nil {
 				t.Fatal(err)
 			}

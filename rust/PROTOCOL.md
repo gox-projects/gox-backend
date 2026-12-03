@@ -4,7 +4,7 @@
 
 ## 设计原则
 
-- **host 协议本身是好的**：GX 已有 `gxscene.Node` 全量树与 `gxscene.Change` 增量指令。本协议只解决"如何高效地把这些结构跨 C ABI 传过去"，不改变 host 语义。
+- **host 协议本身是好的**：GX 已有 `scene.Node` 全量树与 `scene.Change` 增量指令。本协议只解决"如何高效地把这些结构跨 C ABI 传过去"，不改变 host 语义。
 - **字符串池去重**：属性名（如 `bg`、`width`）在整棵树里重复几百次，只在池里存一次，节点用 `u32` 索引引用。
 - **小端 + 定长**：所有整数 little-endian，struct 无 padding（手动布局），Rust 侧按字节偏移读。
 

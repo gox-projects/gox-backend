@@ -6,7 +6,7 @@ import (
 	sk "github.com/gox-projects/gox-backend/third_party/skia/compat"
 
 	"github.com/robertpanvip/gox-core/widgets"
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 )
 
 // TestRichTextStyleKeepsMonospaceFamily 锁定富文本绘制的字体口径：
@@ -19,8 +19,8 @@ import (
 // 后空格插到 div 前面（点击定位偏移）。
 func TestRichTextStyleKeepsMonospaceFamily(t *testing.T) {
 	stack := widgets.EditorCodeFont()
-	n := &gxscene.Node{
-		Type: gxscene.NodeDiv,
+	n := &scene.Node{
+		Type: scene.NodeDiv,
 		Props: map[string]any{
 			"font-family": stack,
 			"font-size":   13,

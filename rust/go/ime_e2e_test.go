@@ -5,14 +5,14 @@ package rustbackend
 import (
 	"testing"
 
-	gxapp "github.com/robertpanvip/gox-core/runtime/app"
+	app "github.com/robertpanvip/gox-core/runtime/app"
 )
 
 // P1-3 E2E：真实窗口下按焦点开关 IME + 下发候选框锚点，必须无崩溃、无 panic。
 // 运行：xvfb-run -a go test -tags e2e_gpu -run TestIMECursorE2E ./...
 func TestIMECursorE2E(t *testing.T) {
 	b := NewBackend()
-	w, err := b.NewWindow(gxapp.WindowConfig{Title: "ime-e2e", Width: 400, Height: 300})
+	w, err := b.NewWindow(app.WindowConfig{Title: "ime-e2e", Width: 400, Height: 300})
 	if err != nil || w == nil {
 		t.Fatalf("NewWindow: err=%v win=%v", err, w)
 	}

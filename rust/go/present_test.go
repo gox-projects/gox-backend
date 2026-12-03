@@ -5,8 +5,8 @@ import (
 	"testing"
 	"unsafe"
 
-	gxapp "github.com/robertpanvip/gox-core/runtime/app"
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	app "github.com/robertpanvip/gox-core/runtime/app"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 )
 
 // presentProbe 记录每次 draw 的字节帧，并可指定返回码。
@@ -25,7 +25,7 @@ func (p *presentProbe) draw(data []byte) int {
 func newProbeWindow(p *presentProbe) *Window {
 	return &Window{
 		handle: unsafeHandle(), // 非 nil 即可，drawFn 已接管真实 cgo 调用
-		cfg:    gxapp.WindowConfig{Width: 100, Height: 100},
+		cfg:    app.WindowConfig{Width: 100, Height: 100},
 		drawFn: p.draw,
 	}
 }
@@ -40,8 +40,8 @@ func magicOf(b []byte) uint32 {
 	return binary.LittleEndian.Uint32(b[:4])
 }
 
-func rootWith(id gxscene.NodeID) *gxscene.Node {
-	return &gxscene.Node{Type: gxscene.NodeDiv, ID: id}
+func rootWith(id scene.NodeID) *scene.Node {
+	return &scene.Node{Type: scene.NodeDiv, ID: id}
 }
 
 // 无变化帧不得发送任何数据：避免空帧触发整棵树重序列化（评审 P1）。
@@ -51,14 +51,14 @@ func TestPresentNoChangesSendsNothing(t *testing.T) {
 	root := rootWith(1)
 
 	// 首帧全量建基线。
-	if err := w.Present(&gxapp.Frame{Root: root, Version: 1, FullSync: true}); err != nil {
+	if err := w.Present(&app.Frame{Root: root, Version: 1, FullSync: true}); err != nil {
 		t.Fatal(err)
 	}
 	if p.calls != 1 || magicOf(p.frames) != binMagic {
 		t.Fatalf("首帧应全量, calls=%d magic=%x", p.calls, magicOf(p.frames))
 	}
 	// 第二帧无变化：不应发送。
-	if err := w.Present(&gxapp.Frame{Root: root, Version: 2}); err != nil {
+	if err := w.Present(&app.Frame{Root: root, Version: 2}); err != nil {
 		t.Fatal(err)
 	}
 	if p.calls != 1 {
@@ -69,8 +69,8 @@ func TestPresentNoChangesSendsNothing(t *testing.T) {
 		t.Fatalf("无变化帧应推进 lastVersion=2, got=%d", w.lastVersion)
 	}
 	// 紧接着的正常增量帧必须是 GRX2 而非被迫全量。
-	changes := []gxscene.Change{{Kind: gxscene.ChangeSetText, NodeID: "1", Value: "x"}}
-	if err := w.Present(&gxapp.Frame{Root: root, Version: 3, Changes: changes}); err != nil {
+	changes := []scene.Change{{Kind: scene.ChangeSetText, NodeID: "1", Value: "x"}}
+	if err := w.Present(&app.Frame{Root: root, Version: 3, Changes: changes}); err != nil {
 		t.Fatal(err)
 	}
 	if magicOf(p.frames) != deltaMagic {
@@ -84,7 +84,7 @@ func TestPresentFailureFallsBackToFullSync(t *testing.T) {
 	w := newProbeWindow(p)
 	root := rootWith(1)
 
-	if err := w.Present(&gxapp.Frame{Root: root, Version: 1, FullSync: true}); err != nil {
+	if err := w.Present(&app.Frame{Root: root, Version: 1, FullSync: true}); err != nil {
 		t.Fatal(err)
 	}
 	if !w.hasBase {
@@ -93,8 +93,8 @@ func TestPresentFailureFallsBackToFullSync(t *testing.T) {
 
 	// 第二帧 draw 失败。
 	p.rc = 1
-	changes := []gxscene.Change{{Kind: gxscene.ChangeSetText, NodeID: "1", Value: "y"}}
-	if err := w.Present(&gxapp.Frame{Root: root, Version: 2, Changes: changes}); err == nil {
+	changes := []scene.Change{{Kind: scene.ChangeSetText, NodeID: "1", Value: "y"}}
+	if err := w.Present(&app.Frame{Root: root, Version: 2, Changes: changes}); err == nil {
 		t.Fatal("draw 失败应返回错误")
 	}
 	if w.hasBase {
@@ -103,7 +103,7 @@ func TestPresentFailureFallsBackToFullSync(t *testing.T) {
 
 	// 恢复帧：即使带 Changes 也必须全量重建。
 	p.rc = 0
-	if err := w.Present(&gxapp.Frame{Root: root, Version: 3, Changes: changes, FullSync: true}); err != nil {
+	if err := w.Present(&app.Frame{Root: root, Version: 3, Changes: changes, FullSync: true}); err != nil {
 		t.Fatal(err)
 	}
 	if magicOf(p.frames) != binMagic {
@@ -120,13 +120,13 @@ func TestPresentVersionGapForcesFullSync(t *testing.T) {
 	w := newProbeWindow(p)
 	root := rootWith(1)
 
-	if err := w.Present(&gxapp.Frame{Root: root, Version: 10, FullSync: true}); err != nil {
+	if err := w.Present(&app.Frame{Root: root, Version: 10, FullSync: true}); err != nil {
 		t.Fatal(err)
 	}
-	changes := []gxscene.Change{{Kind: gxscene.ChangeSetText, NodeID: "1", Value: "z"}}
+	changes := []scene.Change{{Kind: scene.ChangeSetText, NodeID: "1", Value: "z"}}
 
 	// 版本从 10 跳到 12（漏了 11）：强制全量。
-	if err := w.Present(&gxapp.Frame{Root: root, Version: 12, Changes: changes}); err != nil {
+	if err := w.Present(&app.Frame{Root: root, Version: 12, Changes: changes}); err != nil {
 		t.Fatal(err)
 	}
 	if magicOf(p.frames) != binMagic {
@@ -137,7 +137,7 @@ func TestPresentVersionGapForcesFullSync(t *testing.T) {
 	}
 
 	// 版本回退到 11：同样强制全量。
-	if err := w.Present(&gxapp.Frame{Root: root, Version: 11, Changes: changes}); err != nil {
+	if err := w.Present(&app.Frame{Root: root, Version: 11, Changes: changes}); err != nil {
 		t.Fatal(err)
 	}
 	if magicOf(p.frames) != binMagic {
@@ -151,11 +151,11 @@ func TestPresentNormalDelta(t *testing.T) {
 	w := newProbeWindow(p)
 	root := rootWith(1)
 
-	if err := w.Present(&gxapp.Frame{Root: root, Version: 1, FullSync: true}); err != nil {
+	if err := w.Present(&app.Frame{Root: root, Version: 1, FullSync: true}); err != nil {
 		t.Fatal(err)
 	}
-	changes := []gxscene.Change{{Kind: gxscene.ChangeSetText, NodeID: "1", Value: "ok"}}
-	if err := w.Present(&gxapp.Frame{Root: root, Version: 2, Changes: changes}); err != nil {
+	changes := []scene.Change{{Kind: scene.ChangeSetText, NodeID: "1", Value: "ok"}}
+	if err := w.Present(&app.Frame{Root: root, Version: 2, Changes: changes}); err != nil {
 		t.Fatal(err)
 	}
 	if magicOf(p.frames) != deltaMagic {

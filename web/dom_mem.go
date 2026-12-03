@@ -1,12 +1,12 @@
 //go:build !js || !wasm
 
-package gxweb
+package web
 
 import (
 	"strings"
 	"sync"
 
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 )
 
 // memDriver 是内存 DOM 驱动，用于 native 单测、快照断言与无浏览器的 headless 场景。
@@ -22,7 +22,7 @@ type memDriver struct {
 
 type memElem struct {
 	id       ElemID
-	nodeID   gxscene.NodeID
+	nodeID   scene.NodeID
 	kind     string
 	text     string
 	attrs    map[string]string
@@ -55,7 +55,7 @@ func newMemDriver() *memDriver {
 	return d
 }
 
-func (d *memDriver) Create(kind string, id gxscene.NodeID) ElemID {
+func (d *memDriver) Create(kind string, id scene.NodeID) ElemID {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.next++

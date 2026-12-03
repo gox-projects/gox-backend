@@ -1,23 +1,23 @@
-package gxweb
+package web
 
 import (
 	"testing"
 
-	gxapp "github.com/robertpanvip/gox-core/runtime/app"
-	gxscene "github.com/robertpanvip/gox-core/runtime/scene"
+	app "github.com/robertpanvip/gox-core/runtime/app"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 	"github.com/robertpanvip/gox-core/runtime/signal"
 )
 
 // TestWindowStructuralChanges 直接构造 INSERT_BEFORE / REMOVE_CHILD 变更，
-// 验证后端的结构补丁路径（真实 gxapp 下这些变更由 Branch/For 响应式产生）。
+// 验证后端的结构补丁路径（真实 app 下这些变更由 Branch/For 响应式产生）。
 func TestWindowStructuralChanges(t *testing.T) {
 	d := newMemDriver()
 	w := NewWithDriver(d)
-	_ = w.Open(gxapp.DefaultConfig())
+	_ = w.Open(app.DefaultConfig())
 
-	root := gxscene.Render(gxscene.Template{Ops: []gxscene.Op{
-		{Code: gxscene.OpElem, Arg: "div"},
-		{Code: gxscene.OpClose},
+	root := scene.Render(scene.Template{Ops: []scene.Op{
+		{Code: scene.OpElem, Arg: "div"},
+		{Code: scene.OpClose},
 	}, N: 0})
 	if err := w.Draw(root.Root()); err != nil {
 		t.Fatal(err)
@@ -38,20 +38,20 @@ func TestWindowStructuralChanges(t *testing.T) {
 
 	divID := root.Root().Children[0].ID
 	// 构造一个 span 子树插入 div
-	span := gxscene.Render(gxscene.Template{Ops: []gxscene.Op{
-		{Code: gxscene.OpElem, Arg: "span"},
-		{Code: gxscene.OpChildText, Arg: "x"},
-		{Code: gxscene.OpClose},
+	span := scene.Render(scene.Template{Ops: []scene.Op{
+		{Code: scene.OpElem, Arg: "span"},
+		{Code: scene.OpChildText, Arg: "x"},
+		{Code: scene.OpClose},
 	}, N: 0})
 	spanNode := span.Root().Children[0]
 
-	changes := []gxscene.Change{{
-		Kind:    gxscene.ChangeInsertBefore,
+	changes := []scene.Change{{
+		Kind:    scene.ChangeInsertBefore,
 		NodeID:  divID.String(),
 		ChildID: spanNode.ID.String(),
 		Value:   spanNode,
 	}}
-	if err := w.Present(&gxapp.Frame{Root: root.Root(), Changes: changes, Version: 2}); err != nil {
+	if err := w.Present(&app.Frame{Root: root.Root(), Changes: changes, Version: 2}); err != nil {
 		t.Fatal(err)
 	}
 	if countKind("span") != 1 {
@@ -62,12 +62,12 @@ func TestWindowStructuralChanges(t *testing.T) {
 	}
 
 	// 移除 span
-	changes = []gxscene.Change{{
-		Kind:    gxscene.ChangeRemoveChild,
+	changes = []scene.Change{{
+		Kind:    scene.ChangeRemoveChild,
 		NodeID:  divID.String(),
 		ChildID: spanNode.ID.String(),
 	}}
-	if err := w.Present(&gxapp.Frame{Root: root.Root(), Changes: changes, Version: 3}); err != nil {
+	if err := w.Present(&app.Frame{Root: root.Root(), Changes: changes, Version: 3}); err != nil {
 		t.Fatal(err)
 	}
 	if countKind("span") != 0 {
@@ -78,18 +78,18 @@ func TestWindowStructuralChanges(t *testing.T) {
 func TestPresentFullSyncRecoversAfterMissedChanges(t *testing.T) {
 	d := newMemDriver()
 	w := NewWithDriver(d)
-	_ = w.Open(gxapp.DefaultConfig())
+	_ = w.Open(app.DefaultConfig())
 
 	txt := signal.New("v1")
-	inst := gxscene.Render(gxscene.Template{Ops: []gxscene.Op{
-		{Code: gxscene.OpElem, Arg: "div"},
-		{Code: gxscene.OpDynChild, Slot: 0},
-		{Code: gxscene.OpClose},
+	inst := scene.Render(scene.Template{Ops: []scene.Op{
+		{Code: scene.OpElem, Arg: "div"},
+		{Code: scene.OpDynChild, Slot: 0},
+		{Code: scene.OpClose},
 	}, N: 1}, func() any { return txt() })
 	inst.EnableChanges()
 
 	present := func(ver uint64, full bool) {
-		frame := &gxapp.Frame{Root: inst.Root(), Changes: inst.Changes(), Version: ver, FullSync: full}
+		frame := &app.Frame{Root: inst.Root(), Changes: inst.Changes(), Version: ver, FullSync: full}
 		if err := w.Present(frame); err != nil {
 			t.Fatal(err)
 		}
@@ -124,14 +124,14 @@ func TestPresentFullSyncRecoversAfterMissedChanges(t *testing.T) {
 func TestInsertBeforeIntoTransparentFragParent(t *testing.T) {
 	d := newMemDriver()
 	w := NewWithDriver(d)
-	_ = w.Open(gxapp.DefaultConfig())
+	_ = w.Open(app.DefaultConfig())
 
 	// 首帧：<div id="editor"> 内含一个透明 frag 容器，frag 里一个行节点。
 	// 用 Render 构造更真实的结构：外层 div > For frag > 行
-	root := gxscene.Render(gxscene.Template{Ops: []gxscene.Op{
-		{Code: gxscene.OpElem, Arg: "div"},
-		{Code: gxscene.OpBranch, Slot: 0}, // #frag 透明父
-		{Code: gxscene.OpClose},
+	root := scene.Render(scene.Template{Ops: []scene.Op{
+		{Code: scene.OpElem, Arg: "div"},
+		{Code: scene.OpBranch, Slot: 0}, // #frag 透明父
+		{Code: scene.OpClose},
 	}, N: 1}, func() any { return nil })
 	editorNode := root.Root().Children[0]
 	fragNode := editorNode.Children[0]
@@ -144,18 +144,18 @@ func TestInsertBeforeIntoTransparentFragParent(t *testing.T) {
 	editorElem := w.nodes[editorNode.ID].elem
 
 	// 往透明 frag 父下插入一个新行子树
-	newRow := gxscene.Render(gxscene.Template{Ops: []gxscene.Op{
-		{Code: gxscene.OpElem, Arg: "span"},
-		{Code: gxscene.OpChildText, Arg: "new"},
-		{Code: gxscene.OpClose},
+	newRow := scene.Render(scene.Template{Ops: []scene.Op{
+		{Code: scene.OpElem, Arg: "span"},
+		{Code: scene.OpChildText, Arg: "new"},
+		{Code: scene.OpClose},
 	}, N: 0}).Root().Children[0]
-	changes := []gxscene.Change{{
-		Kind:    gxscene.ChangeInsertBefore,
+	changes := []scene.Change{{
+		Kind:    scene.ChangeInsertBefore,
 		NodeID:  fragNode.ID.String(), // 父是透明 frag
 		ChildID: newRow.ID.String(),
 		Value:   newRow,
 	}}
-	if err := w.Present(&gxapp.Frame{Root: root.Root(), Changes: changes, Version: 2}); err != nil {
+	if err := w.Present(&app.Frame{Root: root.Root(), Changes: changes, Version: 2}); err != nil {
 		t.Fatal(err)
 	}
 	// 新行必须挂在 editor 容器内（editorElem 的后代），而非页面根 w.root。
@@ -178,12 +178,12 @@ func TestInsertBeforeIntoTransparentFragParent(t *testing.T) {
 func TestInsertBeforeSubtreeOrder(t *testing.T) {
 	d := newMemDriver()
 	w := NewWithDriver(d)
-	_ = w.Open(gxapp.DefaultConfig())
+	_ = w.Open(app.DefaultConfig())
 
-	root := gxscene.Render(gxscene.Template{Ops: []gxscene.Op{
-		{Code: gxscene.OpElem, Arg: "div"},
-		{Code: gxscene.OpBranch, Slot: 0}, // #frag 透明父，初始为空
-		{Code: gxscene.OpClose},
+	root := scene.Render(scene.Template{Ops: []scene.Op{
+		{Code: scene.OpElem, Arg: "div"},
+		{Code: scene.OpBranch, Slot: 0}, // #frag 透明父，初始为空
+		{Code: scene.OpClose},
 	}, N: 1}, func() any { return nil })
 	editorNode := root.Root().Children[0]
 	fragNode := editorNode.Children[0]
@@ -192,11 +192,11 @@ func TestInsertBeforeSubtreeOrder(t *testing.T) {
 	}
 	editorElem := w.nodes[editorNode.ID].elem
 
-	mkRow := func(label string) (gxscene.NodeID, *gxscene.Node) {
-		n := gxscene.Render(gxscene.Template{Ops: []gxscene.Op{
-			{Code: gxscene.OpElem, Arg: "div"},
-			{Code: gxscene.OpChildText, Arg: label},
-			{Code: gxscene.OpClose},
+	mkRow := func(label string) (scene.NodeID, *scene.Node) {
+		n := scene.Render(scene.Template{Ops: []scene.Op{
+			{Code: scene.OpElem, Arg: "div"},
+			{Code: scene.OpChildText, Arg: label},
+			{Code: scene.OpClose},
 		}, N: 0}).Root().Children[0]
 		return n.ID, n
 	}
@@ -206,19 +206,19 @@ func TestInsertBeforeSubtreeOrder(t *testing.T) {
 	idA, nodeA := mkRow("A")
 	ver := uint64(2)
 	for _, ins := range []struct {
-		id   gxscene.NodeID
-		node *gxscene.Node
+		id   scene.NodeID
+		node *scene.Node
 		before string
 	}{
 		{idC, nodeC, ""},
 		{idB, nodeB, idC.String()},
 		{idA, nodeA, idB.String()},
 	} {
-		changes := []gxscene.Change{{
-			Kind: gxscene.ChangeInsertBefore, NodeID: fragNode.ID.String(),
+		changes := []scene.Change{{
+			Kind: scene.ChangeInsertBefore, NodeID: fragNode.ID.String(),
 			ChildID: ins.id.String(), BeforeID: ins.before, Value: ins.node,
 		}}
-		if err := w.Present(&gxapp.Frame{Root: root.Root(), Changes: changes, Version: ver}); err != nil {
+		if err := w.Present(&app.Frame{Root: root.Root(), Changes: changes, Version: ver}); err != nil {
 			t.Fatal(err)
 		}
 		ver++
