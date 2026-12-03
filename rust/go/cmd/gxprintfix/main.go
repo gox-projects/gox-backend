@@ -118,7 +118,7 @@ func main() {
 
 	for _, r := range results {
 		if err := os.WriteFile(r.path, r.out, 0644); err != nil {
-			fmt.Fprintln(os.Stderr, "写入 %s 失败: %v", r.path, err)
+			fmt.Fprintf(os.Stderr, "写入 %s 失败: %v\n", r.path, err)
 			os.Exit(1)
 		}
 		fmt.Printf("改写 %s  %s\n", r.path, statStr(r.st))
