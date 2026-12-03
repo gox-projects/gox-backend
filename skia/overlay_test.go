@@ -280,3 +280,61 @@ func TestInsetRightBottom(t *testing.T) {
 		t.Errorf("right/bottom inset pos = (%.1f,%.1f), want ≈(240,170)", b.X, b.Y)
 	}
 }
+
+// Tooltip 浮层必须与 popover 共用锚点浮层协议：gxRole("tooltip") 归一化为
+// popover，使其脱离 flex 文档流、按 gx-anchor 定位、顶层绘制。
+// 回归：旧实现 tooltip 不在角色集合里，退化为普通 flex 子元素参与主树布局，
+// 气泡出现在 trigger 下方并撑高整行。
+func TestTooltipRoleNormalizesToPopover(t *testing.T) {
+	// scene.Render 的第一个 OpElem 是 Root() 的子节点；按角色遍历查找。
+	tipNode := func(role string) *scene.Node {
+		root := scene.Render(scene.Template{Ops: []scene.Op{
+			{Code: scene.OpElem, Arg: "div"},
+			{Code: scene.OpElem, Arg: "div"},
+			{Code: scene.OpAttr, Key: "gx-role", Arg: role},
+			{Code: scene.OpClose},
+			{Code: scene.OpClose},
+		}}).Root()
+		return findGxRoleRaw(root, role)
+	}
+	tip := tipNode("tooltip")
+	if tip == nil {
+		t.Fatal("未找到 tooltip 节点")
+	}
+	if got := gxRole(tip); got != rolePopover {
+		t.Errorf("gxRole(tooltip) = %q, want %q", got, rolePopover)
+	}
+	if !isOverlay(tip) {
+		t.Error("tooltip 必须是浮层（脱离 flex 文档流）")
+	}
+	if !isPopover(tip) {
+		t.Error("tooltip 必须走 popover 锚点定位/顶层绘制")
+	}
+	if !isContentOverlay(tip) {
+		t.Error("tooltip 必须是内容型浮层")
+	}
+	// 大小写/空白容错（原始 Props 保持原样，gxRole 归一化）
+	upper := tipNode("  ToolTip  ")
+	if upper == nil {
+		t.Fatal("未找到大小写变体节点")
+	}
+	if got := gxRole(upper); got != rolePopover {
+		t.Errorf("gxRole(  ToolTip  ) = %q, want %q", got, rolePopover)
+	}
+}
+
+// findGxRoleRaw 按原始 gx-role Props 值查找节点（不经归一化，用于喂给 gxRole 测试）。
+func findGxRoleRaw(n *scene.Node, role string) *scene.Node {
+	if n == nil {
+		return nil
+	}
+	if v, ok := n.Props[propGxRole].(string); ok && v == role {
+		return n
+	}
+	for _, c := range n.Children {
+		if h := findGxRoleRaw(c, role); h != nil {
+			return h
+		}
+	}
+	return nil
+}

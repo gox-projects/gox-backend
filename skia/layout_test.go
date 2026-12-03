@@ -5,6 +5,7 @@ import (
 
 	app "github.com/robertpanvip/gox-core/runtime/app"
 	scene "github.com/robertpanvip/gox-core/runtime/scene"
+	"github.com/robertpanvip/gox-core/runtime/signal"
 	"github.com/robertpanvip/gox-core/widgets"
 )
 
@@ -294,9 +295,9 @@ func TestFragmentTransparentInRow(t *testing.T) {
 // 吃光，内容区为 0）。Apple macOS regular control 高度为 28pt，因此断言外框
 // 落在 26~32 的 HIG 区间，且文字子节点仍有可见高度。
 func TestInputNaturalHeight(t *testing.T) {
-	inp := widgets.Input(scene.Props{
-		"value": func() any { return "Hello" },
-		"width": "240",
+	inp := widgets.Input(widgets.InputProps{
+		Id: signal.New(""), Value: signal.New("Hello"), Placeholder: signal.New(""),
+		Width: signal.New("240"), Tone: signal.New(""), Icon: signal.New(""),
 	})
 	root := inp.Root()
 	// 找到 input 容器节点

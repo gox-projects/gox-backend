@@ -51,7 +51,14 @@ func gxRole(n *scene.Node) string {
 		return ""
 	}
 	if v, ok := n.Props[propGxRole].(string); ok {
-		return strings.ToLower(strings.TrimSpace(v))
+		role := strings.ToLower(strings.TrimSpace(v))
+		// Tooltip 与 Popover 共用同一套锚点浮层定位/脱流/分层绘制协议；
+		// 二者差异（是否带 scrim / pointer-events）由各自模板自行声明。
+		// 归一化为 popover 让 Tooltip 浮层脱离 flex 文档流、按 gx-anchor 定位。
+		if role == "tooltip" {
+			return rolePopover
+		}
+		return role
 	}
 	return ""
 }

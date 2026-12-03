@@ -18,7 +18,10 @@ pub(crate) fn gx_role(n: &crate::scene::SceneNode) -> &str {
         .get("gx-role")
         .map(|s| s.trim().to_ascii_lowercase())
         .map(|s| match s.as_str() {
-            "popover" => "popover",
+            // tooltip 与 popover 共用同一套锚点浮层定位/脱流/分层绘制协议；
+            // 二者差异仅在「是否带 scrim / pointer-events」，由各自模板自行声明。
+            // 归一化为 popover 让 Tooltip 浮层脱离 flex 文档流、按 gx-anchor 定位。
+            "popover" | "tooltip" => "popover",
             "modal" => "modal",
             "portal" => "portal",
             "scrim" => "scrim",
@@ -2799,6 +2802,22 @@ mod text_sig_tests {
 #[cfg(test)]
 mod overlay_tests {
     use super::*;
+
+    /// Tooltip 浮层(gx-role=tooltip)必须与 popover 共用锚点浮层协议：
+    /// 归一化为 popover 后脱离 flex 文档流、按 gx-anchor 定位、顶层绘制。
+    /// 回归：旧实现 gx_role("tooltip") 返回 ""，Tooltip 退化为普通 flex 子元素
+    /// 参与主树布局，气泡出现在 trigger 下方并撑高整行。
+    #[test]
+    fn tooltip_role_normalizes_to_popover() {
+        let tip = hit_node(3001, "tooltip", &[], &[], vec![]);
+        assert_eq!(gx_role(&tip), "popover", "tooltip 应归一化为 popover");
+        assert!(is_overlay(&tip), "tooltip 必须是浮层（脱离 flex 文档流）");
+        assert!(is_popover(&tip), "tooltip 必须走 popover 锚点定位/顶层绘制");
+        assert!(is_content_overlay(&tip));
+        // 大小写/空白容错
+        let tip2 = hit_node(3002, "  ToolTip  ", &[], &[], vec![]);
+        assert_eq!(gx_role(&tip2), "popover");
+    }
 
     #[test]
     pub(crate) fn place_bottom_start() {

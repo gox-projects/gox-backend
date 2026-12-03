@@ -13,11 +13,11 @@ import (
 // 无变化的显式帧（模拟相等性短路）应快速复用。验证增量帧在真实装配链路中生效。
 func TestSkiaWindowAsFramePresenter(t *testing.T) {
 	w := NewWindow()
-	app, err := app.OpenWith(app.WindowConfig{Width: 400, Height: 200}, w)
+	a, err := app.OpenWith(app.WindowConfig{Width: 400, Height: 200}, w)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer app.Close()
+	defer a.Close()
 
 	val := signal.New("A")
 	inst := scene.Render(scene.Template{Ops: []scene.Op{
@@ -26,7 +26,7 @@ func TestSkiaWindowAsFramePresenter(t *testing.T) {
 		{Code: scene.OpClose},
 	}, N: 1}, func() any { return val() })
 
-	if err := app.Render(func() any { return inst }); err != nil {
+	if err := a.Render(func() any { return inst }); err != nil {
 		t.Fatal(err)
 	}
 	r0, p0 := w.cache.CacheStats()
