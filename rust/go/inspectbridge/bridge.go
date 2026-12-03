@@ -12,8 +12,12 @@
 //	  {"cmd":"boxes"}                取全部节点盒（含 nid/x/y/w/h/kind/label）
 //	  {"cmd":"select","node":"123"}  高亮节点（nid 字符串或旧 id）
 //	  {"cmd":"clear"}                清除蒙层
+//	  {"cmd":"logs","since":N}       拉取 seq > N 的日志（增量）
 //	服务端 → 客户端：
 //	  {"ok":true,...} / {"ok":false,"error":"..."}
+//
+// 日志：应用侧用 Log(level, msg) 写入环形缓冲；inspector 用 logs 命令增量拉取，
+// 在 Console 面板显示。缓冲与连接无关，普通发布路径不引用本包则零开销。
 //
 // 发现机制：监听地址写入一个文件，gxinspect 通过 --agent <文件> 或默认扫描
 // $XDG_RUNTIME_DIR/gox-inspect-*.addr / ~/.gox/inspect-*.addr 找到实例。
@@ -29,9 +33,64 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	rb "github.com/gox-projects/gox-backend/rust/go"
 )
+
+// LogEntry 一条应用日志（供 inspector Console 拉取）。
+type LogEntry struct {
+	Seq   uint64 `json:"seq"`
+	Level string `json:"level"`
+	Msg   string `json:"msg"`
+	Src   string `json:"src"`
+	Time  string `json:"time"`
+}
+
+const maxLogEntries = 500
+
+var (
+	logMu    sync.Mutex
+	logBuf   []LogEntry
+	logSeq   uint64
+)
+
+// Log 记录一条应用日志。level 建议 log/info/warn/error/debug。
+// 应用需要在调试模式下（如 GX_INSPECT=1）调用；普通发布路径不引用本包则无开销。
+func Log(level, msg string) { LogSrc(level, msg, "app") }
+
+// LogSrc 同 Log，可指定来源标签（inspector 里显示）。
+func LogSrc(level, msg, src string) {
+	if level == "" {
+		level = "log"
+	}
+	if src == "" {
+		src = "app"
+	}
+	logMu.Lock()
+	defer logMu.Unlock()
+	logSeq++
+	logBuf = append(logBuf, LogEntry{
+		Seq: logSeq, Level: level, Msg: msg, Src: src,
+		Time: time.Now().Format("15:04:05.000"),
+	})
+	if len(logBuf) > maxLogEntries {
+		logBuf = logBuf[len(logBuf)-maxLogEntries:]
+	}
+}
+
+// logsSince 返回 seq > since 的全部日志（最多 500 条缓冲内）。
+func logsSince(since uint64) []LogEntry {
+	logMu.Lock()
+	defer logMu.Unlock()
+	out := make([]LogEntry, 0, len(logBuf))
+	for _, e := range logBuf {
+		if e.Seq > since {
+			out = append(out, e)
+		}
+	}
+	return out
+}
 
 // Options 控制调试桥行为。
 type Options struct {
@@ -119,8 +178,9 @@ func (s *Server) serveConn(conn net.Conn) {
 			continue
 		}
 		var req struct {
-			Cmd  string `json:"cmd"`
-			Node string `json:"node"`
+			Cmd   string `json:"cmd"`
+			Node  string `json:"node"`
+			Since uint64 `json:"since"`
 		}
 		if err := json.Unmarshal([]byte(line), &req); err != nil {
 			s.reply(conn, map[string]any{"ok": false, "error": "bad json: " + err.Error()})
@@ -155,6 +215,10 @@ func (s *Server) serveConn(conn net.Conn) {
 			s.win.ClearInspector()
 			selected = false
 			s.reply(conn, map[string]any{"ok": true})
+
+		case "logs":
+			// 增量拉取日志，不改变 owner / 蒙层状态。
+			s.reply(conn, map[string]any{"ok": true, "logs": logsSince(req.Since)})
 
 		default:
 			s.reply(conn, map[string]any{"ok": false, "error": "unknown cmd: " + req.Cmd})

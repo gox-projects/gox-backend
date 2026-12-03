@@ -13,6 +13,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"time"
 
 	rb "github.com/gox-projects/gox-backend/rust/go"
 	"github.com/gox-projects/gox-backend/rust/go/inspectbridge"
@@ -97,6 +98,25 @@ func main() {
 			fmt.Printf("[inspectdemo] inspector 调试桥已启动: %s\n", addr)
 			fmt.Printf("[inspectdemo] 发现文件: %s\n", srv.AddrFile())
 			fmt.Println("[inspectdemo] 现在运行 gxinspect --live，点元素即可在真实画面高亮")
+
+			// 模拟应用周期性打日志，供 inspector Console 实时展示。
+			inspectbridge.LogSrc("info", "inspectdemo 启动完成，调试桥就绪", "demo")
+			go func() {
+				msgs := []struct{ lv, msg string }{
+					{"log", "render frame #120 · 6 nodes, 0 dirty"},
+					{"info", "用户点击了 卡片 A (nid=4)"},
+					{"warn", "纹理缓存接近上限 (87%)"},
+					{"debug", "layout pass: 1.2ms · paint pass: 0.4ms"},
+				}
+				t := time.NewTicker(2500 * time.Millisecond)
+				defer t.Stop()
+				i := 0
+				for range t.C {
+					m := msgs[i%len(msgs)]
+					inspectbridge.LogSrc(m.lv, m.msg, "demo")
+					i++
+				}
+			}()
 		}
 	}
 
