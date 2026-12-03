@@ -8,7 +8,7 @@ import (
 	"time"
 
 	rb "github.com/gox-projects/gox-backend/rust/go"
-	app "github.com/robertpanvip/gox-core/runtime/app"
+	gxapp "github.com/robertpanvip/gox-core/runtime/app"
 	"github.com/robertpanvip/gox-core/runtime/canvas"
 	scene "github.com/robertpanvip/gox-core/runtime/scene"
 	"github.com/robertpanvip/gox-core/runtime/signal"
@@ -52,13 +52,13 @@ func main() {
 		}
 	}()
 
-	// 接入层装配：gx.use(Backend) → Use(接口值) + 逐窗 Render。核心 app
-	// 不 import 本后端，依赖方向保持单向（后端实现 app.Backend 接口形状）。
-	handle := app.Use(rb.NewBackend())
+	// 接入层装配：gx.use(Backend) → Use(接口值) + 逐窗 Render。核心 gxapp
+	// 不 import 本后端，依赖方向保持单向（后端实现 gxapp.Backend 接口形状）。
+	handle := gxapp.Use(rb.NewBackend())
 	// 注册 Rust 后端的文件对话框能力：FilePicker 组件点击时由它弹出原生对话框。
 	rb.RegisterFileDialog()
 	app, err := handle.Render(func() any { return scene.Render(scene.Template{}) },
-		app.WindowConfig{Title: "PULSE Dashboard", Width: 760, Height: 560})
+		gxapp.WindowConfig{Title: "PULSE Dashboard", Width: 760, Height: 560})
 	if err != nil {
 		panic(err)
 	}
@@ -79,45 +79,39 @@ func main() {
 						"gap": "14",
 						"children": func() any {
 							return []any{
-								widgets.Card(scene.Props{
-									"title": "请求量", "tone": "cyan", "width": "208",
-									"children": func() any {
-										return textNode(func() any { return fmt.Sprint(count()) }, "#2dd4bf", "28")
-									},
+								widgets.Card(widgets.CardProps{
+									Title: signal.New("请求量"), Tone: signal.New("cyan"), Width: signal.New("208"),
+									Children: textNode(func() any { return fmt.Sprint(count()) }, "#2dd4bf", "28"),
 								}),
-								widgets.Card(scene.Props{
-									"title": "吞吐量", "tone": "purple", "width": "208",
-									"children": func() any {
-										return textNode(func() any { return fmt.Sprint(count() * 2) }, "#a78bfa", "28")
-									},
+								widgets.Card(widgets.CardProps{
+									Title: signal.New("吞吐量"), Tone: signal.New("purple"), Width: signal.New("208"),
+									Children: textNode(func() any { return fmt.Sprint(count() * 2) }, "#a78bfa", "28"),
 								}),
-								widgets.Card(scene.Props{
-									"title": "运行时长", "tone": "orange", "width": "208",
-									"children": func() any {
-										return textNode("99.98%", "#fb923c", "28")
-									},
+								widgets.Card(widgets.CardProps{
+									Title: signal.New("运行时长"), Tone: signal.New("orange"), Width: signal.New("208"),
+									Children: textNode("99.98%", "#fb923c", "28"),
 								}),
 							}
 						},
 					}),
 					// 进度条（预制 Progress，signal 驱动）
-					widgets.Progress(scene.Props{
-						"value": func() int { return load() }, "tone": "cyan",
-						"width": "360", "label": "系统负载",
+					widgets.Progress(widgets.ProgressProps{
+						Value: signal.Computed(func() int { return load() }), Tone: signal.New("cyan"),
+						Width: signal.New("360"), Label: signal.New("系统负载"),
 					}),
 					// 徽章行（预制 Badge）
 					widgets.Row(scene.Props{
 						"gap": "10",
 						"children": func() any {
 							return []any{
-								widgets.Badge(scene.Props{"label": "LIVE", "tone": "green", "dot": true}),
-								widgets.Badge(scene.Props{"label": "RUST BACKEND", "tone": "cyan"}),
-								widgets.Badge(scene.Props{"label": "GRX2 增量", "tone": "purple"}),
+								widgets.Badge(widgets.BadgeProps{Label: signal.New("LIVE"), Tone: signal.New("green"), Dot: signal.New(true)}),
+								widgets.Badge(widgets.BadgeProps{Label: signal.New("RUST BACKEND"), Tone: signal.New("cyan")}),
+								widgets.Badge(widgets.BadgeProps{Label: signal.New("GRX2 增量"), Tone: signal.New("purple")}),
 							}
 						},
 					}),
 					// 分隔线（预制 Divider）
-					widgets.Divider(scene.Props{"width": "360"}),
+					widgets.Divider(widgets.DividerProps{Width: signal.New("360")}),
 					// canvas 原语：用预制 Canvas 组件画一张折线图（Rust 端 tiny-skia / Skia 端原生绘制）
 					widgets.Canvas(scene.Props{
 						"width": "360", "height": "70", "bg": "#0b1020", "border-radius": "8",
@@ -136,14 +130,16 @@ func main() {
 					widgets.Switch(scene.Props{"label": "启用实时刷新", "checked": true}),
 					widgets.Segmented(scene.Props{"options": []string{"CPU", "MEM", "NET"}, "value": "CPU"}),
 					// 输入框（预制 Input，稳定 id + 受控 value）
-					widgets.Input(scene.Props{
-						"id": "demo-input", "value": name,
-						"width": "360", "placeholder": "点击后输入…",
-						"onInput": widgets.BindInput(func(s string) { name(s) }),
+					widgets.Input(widgets.InputProps{
+						Id: signal.New("demo-input"), Value: name,
+						Width: signal.New("360"), Placeholder: signal.New("点击后输入…"),
+						OnInput: widgets.BindInput(func(s string) { name(s) }),
 					}),
 					// 新增组件验证：Tooltip / TimePicker / FilePicker / Table 均走同一套 GX 场景树。
 					widgets.Tooltip(scene.Props{
-						"trigger":   func() any { return widgets.Button(scene.Props{"label": "悬停我", "variant": "secondary"}) },
+						"trigger": func() any {
+							return widgets.Button(widgets.ButtonProps{Label: signal.New("悬停我"), Variant: signal.New("secondary")})
+						},
 						"content":   func() any { return textNode("这是 Tooltip 提示", "#ffffff", "12") },
 						"placement": "top",
 					}),
@@ -204,7 +200,7 @@ func main() {
 }
 
 // findNode 在应用当前帧场景树里按 nodeID 找节点。
-func findNode(app *app.App, id string) *scene.Node {
+func findNode(app *gxapp.App, id string) *scene.Node {
 	return findNodeIn(app.Instance().Root(), id)
 }
 
@@ -224,6 +220,6 @@ func findNodeIn(n *scene.Node, id string) *scene.Node {
 }
 
 // focusedInput 从当前帧取回聚焦的输入框节点（按稳定 id 定位）。
-func focusedInput(app *app.App) *scene.Node {
+func focusedInput(app *gxapp.App) *scene.Node {
 	return widgets.FocusedInputIn(app.Instance().Root())
 }

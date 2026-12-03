@@ -6,8 +6,9 @@ import (
 	"fmt"
 
 	rb "github.com/gox-projects/gox-backend/rust/go"
-	app "github.com/robertpanvip/gox-core/runtime/app"
+	gxapp "github.com/robertpanvip/gox-core/runtime/app"
 	scene "github.com/robertpanvip/gox-core/runtime/scene"
+	"github.com/robertpanvip/gox-core/runtime/signal"
 	widgets "github.com/robertpanvip/gox-core/widgets"
 )
 
@@ -43,7 +44,7 @@ func main() {
 	state := widgets.NewPopoverState(true)
 
 	// 接入层装配：gx.use(Backend) → Use(接口值) + 逐窗 Render。
-	handle := app.Use(rb.NewBackend())
+	handle := gxapp.Use(rb.NewBackend())
 	app, err := handle.Render(func() any {
 		return widgets.Col(scene.Props{
 			"width": "640", "height": "480", "padding": "24", "gap": "16",
@@ -58,7 +59,7 @@ func main() {
 						"offset":    "8",
 						"width":     "180",
 						"trigger": func() any {
-							return widgets.Button(scene.Props{"label": "选择项 ▾", "variant": "primary"})
+							return widgets.Button(widgets.ButtonProps{Label: signal.New("选择项 ▾"), Variant: signal.New("primary")})
 						},
 						"content": func() any {
 							return widgets.Col(scene.Props{
@@ -77,7 +78,7 @@ func main() {
 				}
 			},
 		})
-	}, app.WindowConfig{Title: "Overlay Demo", Width: 640, Height: 480})
+	}, gxapp.WindowConfig{Title: "Overlay Demo", Width: 640, Height: 480})
 	if err != nil {
 		panic(err)
 	}
