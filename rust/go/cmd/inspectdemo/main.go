@@ -99,21 +99,21 @@ func main() {
 			fmt.Printf("[inspectdemo] 发现文件: %s\n", srv.AddrFile())
 			fmt.Println("[inspectdemo] 现在运行 gxinspect --live，点元素即可在真实画面高亮")
 
-			// 模拟应用周期性打日志，供 inspector Console 实时展示。
-			inspectbridge.LogSrc("info", "inspectdemo 启动完成，调试桥就绪", "demo")
+			// 应用照常 fmt.Println —— stdout 已被调试桥接管，自动进 inspector Console。
+			// 业务代码无需改成 inspectbridge.Log()，这就是零改用的日志体验。
+			fmt.Println("inspectdemo 启动完成，调试桥就绪")
 			go func() {
-				msgs := []struct{ lv, msg string }{
-					{"log", "render frame #120 · 6 nodes, 0 dirty"},
-					{"info", "用户点击了 卡片 A (nid=4)"},
-					{"warn", "纹理缓存接近上限 (87%)"},
-					{"debug", "layout pass: 1.2ms · paint pass: 0.4ms"},
+				msgs := []string{
+					"render frame #120 · 6 nodes, 0 dirty",
+					"用户点击了 卡片 A (nid=4)",
+					"纹理缓存接近上限 (87%)",
+					"layout pass: 1.2ms · paint pass: 0.4ms",
 				}
 				t := time.NewTicker(2500 * time.Millisecond)
 				defer t.Stop()
 				i := 0
 				for range t.C {
-					m := msgs[i%len(msgs)]
-					inspectbridge.LogSrc(m.lv, m.msg, "demo")
+					fmt.Println(msgs[i%len(msgs)]) // 直接打印即可
 					i++
 				}
 			}()

@@ -100,6 +100,11 @@ type Options struct {
 	AddrFile string
 	// AutoClearOnDisconnect 连接断开时清除该连接设过的蒙层，默认 true。
 	AutoClearOnDisconnect bool
+	// CaptureStdout 是否接管 stdout/stderr 使应用直接 print 的内容进 Console，默认 true。
+	// 关闭它可避免把启动横幅等无关输出混入日志。
+	CaptureStdout bool
+	// NoCaptureStdout 显式关闭 stdout 捕获（优先级高于 CaptureStdout）。
+	NoCaptureStdout bool
 }
 
 // Server 是运行中的调试桥实例。
@@ -108,6 +113,7 @@ type Server struct {
 	addrFile string
 	win      *rb.Window
 	opts     Options
+	capture  *Capture
 
 	mu       sync.Mutex
 	closed   bool
@@ -144,6 +150,11 @@ func Start(win *rb.Window, opts Options) (*Server, string, error) {
 		return nil, "", err
 	}
 	s := &Server{ln: ln, addrFile: opts.AddrFile, win: win, opts: opts}
+	// 默认接管 stdout/stderr：应用照常 fmt.Println 即可进 inspector Console。
+	// 捕获必须在返回前开启，这样调用方随后打印的启动信息也能被记录。
+	if !opts.NoCaptureStdout {
+		s.capture = startCapture()
+	}
 	s.wg.Add(1)
 	go s.acceptLoop()
 	return s, addr, nil
@@ -256,6 +267,7 @@ func (s *Server) Close() error {
 	_ = os.Remove(s.addrFile)
 	err := s.ln.Close()
 	s.wg.Wait()
+	s.capture.stop() // 恢复 stdout/stderr，排空残余输出
 	return err
 }
 
