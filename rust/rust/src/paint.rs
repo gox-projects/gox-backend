@@ -20,8 +20,8 @@ pub(crate) fn gx_role(n: &crate::scene::SceneNode) -> &str {
         .map(|s| match s.as_str() {
             // tooltip 与 popover 共用同一套锚点浮层定位/脱流/分层绘制协议；
             // 二者差异仅在「是否带 scrim / pointer-events」，由各自模板自行声明。
-            // 归一化为 popover 让 Tooltip 浮层脱离 flex 文档流、按 gx-anchor 定位。
-            "popover" | "tooltip" => "popover",
+            // 归一化为 popover 让 Tooltip / TimePicker 菜单浮层脱离 flex 文档流、按 gx-anchor 定位。
+            "popover" | "tooltip" | "timepicker-menu" => "popover",
             "modal" => "modal",
             "portal" => "portal",
             "scrim" => "scrim",
@@ -2844,6 +2844,20 @@ mod overlay_tests {
         // 大小写/空白容错
         let tip2 = hit_node(3002, "  ToolTip  ", &[], &[], vec![]);
         assert_eq!(gx_role(&tip2), "popover");
+    }
+
+    /// TimePicker 菜单(gx-role=timepicker-menu)同 Tooltip，必须归一化为 popover：
+    /// 否则退化为普通 flex 子元素参与主树布局，展开时把下方内容撑开/推移。
+    #[test]
+    fn timepicker_menu_role_normalizes_to_popover() {
+        let menu = hit_node(3010, "timepicker-menu", &[], &[], vec![]);
+        assert_eq!(gx_role(&menu), "popover", "timepicker-menu 应归一化为 popover");
+        assert!(is_overlay(&menu), "timepicker-menu 必须是浮层（脱离 flex 文档流）");
+        assert!(is_popover(&menu), "timepicker-menu 必须走 popover 锚点定位/顶层绘制");
+        assert!(is_content_overlay(&menu));
+        // 大小写/空白容错
+        let menu2 = hit_node(3011, "  TimePicker-Menu  ", &[], &[], vec![]);
+        assert_eq!(gx_role(&menu2), "popover");
     }
 
     #[test]

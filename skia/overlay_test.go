@@ -323,6 +323,42 @@ func TestTooltipRoleNormalizesToPopover(t *testing.T) {
 	}
 }
 
+func TestTimePickerMenuRoleNormalizesToPopover(t *testing.T) {
+	menuNode := func(role string) *scene.Node {
+		root := scene.Render(scene.Template{Ops: []scene.Op{
+			{Code: scene.OpElem, Arg: "div"},
+			{Code: scene.OpElem, Arg: "div"},
+			{Code: scene.OpAttr, Key: "gx-role", Arg: role},
+			{Code: scene.OpClose},
+			{Code: scene.OpClose},
+		}}).Root()
+		return findGxRoleRaw(root, role)
+	}
+	menu := menuNode("timepicker-menu")
+	if menu == nil {
+		t.Fatal("未找到 timepicker-menu 节点")
+	}
+	if got := gxRole(menu); got != rolePopover {
+		t.Errorf("gxRole(timepicker-menu) = %q, want %q", got, rolePopover)
+	}
+	if !isOverlay(menu) {
+		t.Error("timepicker-menu 必须是浮层（脱离 flex 文档流）")
+	}
+	if !isPopover(menu) {
+		t.Error("timepicker-menu 必须走 popover 锚点定位/顶层绘制")
+	}
+	if !isContentOverlay(menu) {
+		t.Error("timepicker-menu 必须是内容型浮层")
+	}
+	upper := menuNode("  TimePicker-Menu  ")
+	if upper == nil {
+		t.Fatal("未找到大小写变体节点")
+	}
+	if got := gxRole(upper); got != rolePopover {
+		t.Errorf("gxRole(  TimePicker-Menu  ) = %q, want %q", got, rolePopover)
+	}
+}
+
 // findGxRoleRaw 按原始 gx-role Props 值查找节点（不经归一化，用于喂给 gxRole 测试）。
 func findGxRoleRaw(n *scene.Node, role string) *scene.Node {
 	if n == nil {
