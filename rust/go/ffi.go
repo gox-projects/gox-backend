@@ -68,13 +68,32 @@ import "C"
 
 import (
 	"encoding/json"
+	"runtime/debug"
 	"unsafe"
 
 	scene "github.com/robertpanvip/gox-core/runtime/scene"
 )
 
+// bridgePanicHook 是 inspector 调试桥注入的 cgo 回调 panic 观察钩子。
+// Go panic 穿越 cgo 边界是 fatal（外层 recover 救不了），必须在回调内部
+// 就地 recover 并上报。默认 nil，零开销。
+var bridgePanicHook func(phase string, r any, stack []byte)
+
+// SetBridgePanicHook 注入/注销 cgo 回调 panic 钩子（调试专用，nil 注销）。
+func SetBridgePanicHook(fn func(phase string, r any, stack []byte)) {
+	bridgePanicHook = fn
+}
+
 //export goEventBridge
 func goEventBridge(jsonPtr *C.char, ctx unsafe.Pointer) {
+	defer func() {
+		if r := recover(); r != nil {
+			// cgo 回调内 panic 不能外抛（会 fatal 整个进程），就地吞掉并上报。
+			if hook := bridgePanicHook; hook != nil {
+				hook("cgo-event", r, debug.Stack())
+			}
+		}
+	}()
 	s := C.GoString(jsonPtr)
 	var ev inputEvent
 	if err := json.Unmarshal([]byte(s), &ev); err != nil {

@@ -19,6 +19,12 @@
 // 日志：应用侧用 Log(level, msg) 写入环形缓冲；inspector 用 logs 命令增量拉取，
 // 在 Console 面板显示。缓冲与连接无关，普通发布路径不引用本包则零开销。
 //
+// 调试观察（Start 时按需注入，Close 注销，零侵入业务代码）：
+//   - 事件：Window.SetEventHook → click/pointer/key 结构化 JSON 进 Console（level=event）
+//   - panic：app.SetGlobalFaultHandler（窗口 poll/task/go）+ SetBridgePanicHook
+//     （cgo 回调内）→ 含堆栈的红色日志进 Console（level=error, src=panic）
+//   - stdout/stderr 捕获 → 应用照常 print 即进 Console（见 capture.go）
+//
 // 发现机制：监听地址写入一个文件，gxinspect 通过 --agent <文件> 或默认扫描
 // $XDG_RUNTIME_DIR/gox-inspect-*.addr / ~/.gox/inspect-*.addr 找到实例。
 package inspectbridge
@@ -36,6 +42,7 @@ import (
 	"time"
 
 	rb "github.com/gox-projects/gox-backend/rust/go"
+	"github.com/robertpanvip/gox-core/runtime/app"
 )
 
 // LogEntry 一条应用日志（供 inspector Console 拉取）。
@@ -105,6 +112,11 @@ type Options struct {
 	CaptureStdout bool
 	// NoCaptureStdout 显式关闭 stdout 捕获（优先级高于 CaptureStdout）。
 	NoCaptureStdout bool
+	// NoWatchEvents 关闭事件监控（click/pointer/key → Console）。默认开启；
+	// 高频 pointer_move 会刷屏时可用它关闭。
+	NoWatchEvents bool
+	// NoWatchPanics 关闭 panic 捕获（窗口故障/cgo 回调 → Console）。默认开启。
+	NoWatchPanics bool
 }
 
 // Server 是运行中的调试桥实例。
@@ -119,6 +131,10 @@ type Server struct {
 	closed   bool
 	wg       sync.WaitGroup
 	owner    net.Conn // 当前持有选择权的连接（后来者抢占）
+
+	// 调试钩子是否已由本实例注入（Close 时据此注销，避免误清别人的钩子）。
+	eventHooked bool
+	panicHooked bool
 }
 
 // Start 在指定窗口上启动调试桥。返回 Server 与监听地址。
@@ -155,9 +171,48 @@ func Start(win *rb.Window, opts Options) (*Server, string, error) {
 	if !opts.NoCaptureStdout {
 		s.capture = startCapture()
 	}
+
+	// ---- 调试观察钩子：默认开启，把事件/panic 旁路进 Console ----
+	if !opts.NoWatchEvents {
+		// 高频 pointer_move/measured 不记录，避免刷屏；其余事件结构化 JSON，
+		// 前端 Console 的 JSON 树可直接展开。
+		win.SetEventHook(func(kind, nodeID, event string, x, y float32) {
+			switch kind {
+			case "pointer_move", "measured", "pointer_enter", "pointer_leave":
+				return
+			}
+			msg, _ := json.Marshal(map[string]any{
+				"event": kind,
+				"node":  nodeID,
+				"value": event,
+				"x":     round1(x),
+				"y":     round1(y),
+			})
+			LogSrc("event", string(msg), "event")
+		})
+		s.eventHooked = true
+	}
+	if !opts.NoWatchPanics {
+		// 窗口级 panic（poll/task/go）：含堆栈。app 已 recover 隔离，这里只旁路观察。
+		app.SetGlobalFaultHandler(func(f app.Fault) {
+			detail := fmt.Sprintf("%v", f.Panic)
+			LogSrc("error", fmt.Sprintf("PANIC [%s/%s] %s\n%s", f.Phase, f.Backend, detail, f.Stack), "panic")
+		})
+		// cgo 回调内 panic：穿越 cgo 边界是 fatal，必须在回调内 recover 后上报。
+		rb.SetBridgePanicHook(func(phase string, r any, stack []byte) {
+			LogSrc("error", fmt.Sprintf("PANIC [%s] %v\n%s", phase, r, string(stack)), "panic")
+		})
+		s.panicHooked = true
+	}
+
 	s.wg.Add(1)
 	go s.acceptLoop()
 	return s, addr, nil
+}
+
+// round1 保留一位小数，避免事件坐标出现浮点长尾。
+func round1(v float32) float32 {
+	return float32(int(v*10+0.5)) / 10
 }
 
 func (s *Server) acceptLoop() {
@@ -264,10 +319,22 @@ func (s *Server) Close() error {
 	s.closed = true
 	s.mu.Unlock()
 	s.win.ClearInspector()
+	// 注销调试观察钩子，避免关闭后残留全局状态。
+	if s.eventHooked {
+		s.win.SetEventHook(nil)
+		s.eventHooked = false
+	}
+	if s.panicHooked {
+		app.SetGlobalFaultHandler(nil)
+		rb.SetBridgePanicHook(nil)
+		s.panicHooked = false
+	}
 	_ = os.Remove(s.addrFile)
 	err := s.ln.Close()
 	s.wg.Wait()
-	s.capture.stop() // 恢复 stdout/stderr，排空残余输出
+	if s.capture != nil {
+		s.capture.stop() // 恢复 stdout/stderr，排空残余输出
+	}
 	return err
 }
 

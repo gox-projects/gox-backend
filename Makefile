@@ -45,6 +45,10 @@ gxprintfix:
 test-inspect-printfix:
 	bash rust/tests/e2e_printfix.sh
 
+## test-inspect-debug: 验证第一梯队调试能力（盒模型分层/事件流/panic 堆栈）全链路
+test-inspect-debug:
+	bash rust/tests/e2e_inspect_debug.sh
+
 ## clean: 清理 Rust 构建产物
 clean:
 	rm -rf rust/rust/target gpu/target

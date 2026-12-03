@@ -118,6 +118,14 @@ func main() {
 			gxos.Println("当前订单：")
 			gxos.Print(demoOrder{ID: 1001, Name: "MacBook Pro", Tags: []string{"数码", "热销"}, Active: true})
 
+			// 可选：演示 panic 捕获进 Console（受保护 goroutine，app 已 recover 隔离）。
+			// 仅当显式设置 GX_DEMO_PANIC=1 时触发一次，普通运行零影响。
+			if os.Getenv("GX_DEMO_PANIC") == "1" {
+				handle.Host().Go(func() {
+					panic("inspectdemo: 演示用 panic（GX_DEMO_PANIC=1）")
+				})
+			}
+
 			go func() {
 				msgs := []string{
 					"render frame #120 · 6 nodes, 0 dirty",

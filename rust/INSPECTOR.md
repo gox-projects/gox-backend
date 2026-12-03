@@ -114,6 +114,29 @@ gxprintfix -w ./dist          # 改写产物里的打印，源码保持纯净
 
 > 小提示：不想改写内置 print 时加 `-skip-builtin`；只想改内置 print 时加 `-skip-fmt`。
 
+## 调试能力（第一梯队）
+
+调试桥启动时（`GX_INSPECT=1`）默认开启三项能力，业务代码零改动，关闭桥时自动注销：
+
+### 1. 盒模型 / 布局可视化
+
+- 选中元素时，真实窗口的蒙层在选中区内叠加 Chrome 风格分层色块：由外到内 margin(橙) / border(黄) / padding(绿) / content(青)。
+- 属性面板新增「盒模型 · Box Model」区，嵌套色块展示四边数值（上/右/下/左）与 content 尺寸。
+- 数据来源：渲染端 `paint.rs` 在布局时从 taffy 取 padding/border 绝对像素、从 props 解析 margin，经 `debug_boxes_json` → 调试桥 → 快照 → 前端。无盒模型的节点显示「无内外边距 / 边框」。
+
+### 2. 事件流监控
+
+- click / pointer_down/up / key / wheel / focus / input 等事件结构化成 JSON 送进 Console（`level=event`），可像对象一样展开。
+- 过滤条新增 `event` 按钮。高频 `pointer_move` / `measured` 不记录，避免刷屏。
+- 实现：`Window.SetEventHook` 在 `postEvent` 入口非阻塞调用；默认 nil 零开销，仅调试桥注入。
+
+### 3. 异常 / panic 捕获
+
+- 窗口级 panic（poll/task/go 阶段，app 已 recover 隔离）与 cgo 回调内 panic（穿越 cgo 边界本会 fatal，已就地 recover）都送进 Console：红色 `level=error`、`src=panic`，附完整堆栈（`white-space:pre-wrap` 多行显示）。
+- 实现：`app.SetGlobalFaultHandler` 全局旁路钩子 + `rb.SetBridgePanicHook`；不侵入 `Use`/`NewHost` 调用链，普通发布路径零开销。
+
+> 三项能力均可在 `inspectbridge.Options` 用 `NoWatchEvents` / `NoWatchPanics` 单独关闭（如事件太多要降噪）。
+
 ## 改动点
 
 | 层 | 文件 | 作用 |
@@ -122,13 +145,19 @@ gxprintfix -w ./dist          # 改写产物里的打印，源码保持纯净
 | 渲染注入 | `rust/src/render.rs` | `Renderer` 存 inspector 节点 id；`prepare()` 布局后延迟解析 rect，追加蒙层图元 |
 | C ABI | `rust/src/lib.rs` | `gx_window_inspector_set/clear`；离屏验证 `gx_offscreen_render_inspector` |
 | Go 封装 | `go/ffi.go`、`go/window.go` | `Window.SetInspector/ClearInspector`、`OffscreenRenderInspector` |
-| 调试桥 | `go/inspectbridge/bridge.go` | 本地 TCP JSON 行协议，连接断开自动清蒙层，`Discover()` |
+| 调试桥 | `go/inspectbridge/bridge.go` | 本地 TCP JSON 行协议，连接断开自动清蒙层，`Discover()`；注入事件/panic 钩子 |
+| 盒模型采集 | `rust/src/paint.rs`、`rust/src/render.rs` | `node_box_models` 并行采集 padding/border/margin；`debug_boxes_json` 导出 |
+| 事件钩子 | `go/window.go` | `Window.SetEventHook`，`postEvent` 入口非阻塞观察 |
+| panic 钩子 | `go/ffi.go`、`gox-core/runtime/app/host.go` | cgo 回调就地 recover + 全局 fault hook，`Fault` 带 Stack |
+| 前端 | `gox-capture/rust/web/inspector.html` | 盒模型 Computed 色块、`event` 过滤、多行堆栈显示 |
 | 示例 / 验证 | `go/cmd/inspectdemo`、`go/cmd/inspectverify`、`tests/e2e_inspector.sh` | 可运行示例 + 像素验证 + 端到端 |
 
 ## 协议（本地 TCP，JSON 行）
 
-客户端 → 应用：`ping` / `boxes`（取全部节点盒含 nid+坐标）/ `select {node}` / `clear`。
+客户端 → 应用：`ping` / `boxes`（取全部节点盒含 nid+坐标+padding/border/margin 四边）/ `select {node}` / `clear` / `logs {since}`（增量日志）。
 应用 → 客户端：`{"ok":true,...}`。断连即清蒙层。
+
+日志条目 `LogEntry`：`seq / level / msg / src / time`。level 取值 `log|info|warn|error|event|debug`；src 取值 `stdout|stderr|app|event|panic|inspect`。
 
 ## 验证
 

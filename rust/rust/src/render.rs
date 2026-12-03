@@ -592,11 +592,14 @@ impl Renderer {
                         .map(|n| n.kind.clone()).unwrap_or_default();
                     let label = format!("{}#{} {:.0}×{:.0}",
                         if kind.is_empty() { "node" } else { &kind }, node_id, w, h);
+                    let box_model = self.display.node_box_models.iter()
+                        .find(|(n, _)| *n == nid).map(|(_, bm)| bm.clone());
                     Some(crate::inspector_overlay::InspectorTarget {
                         node_id,
                         rect: [x, y, w, h],
                         label,
                         show_clip: false,
+                        box_model,
                     })
                 } else { None }
             } else { None }
@@ -1531,6 +1534,11 @@ impl Renderer {
             y: f32,
             w: f32,
             h: f32,
+            /// 盒模型四边 [top,right,bottom,left]（逻辑像素），供 Inspector
+            /// 画分层色块 / Computed 面板。无数据为 [0,0,0,0]。
+            padding: [f32; 4],
+            border: [f32; 4],
+            margin: [f32; 4],
         }
         #[derive(serde::Serialize)]
         struct DebugInfo {
@@ -1577,6 +1585,10 @@ impl Renderer {
         }
         let (win_w, win_h) = self.provider_logical();
         let scene = self.scene.as_ref();
+        // 盒模型按 nid 索引（与 node_boxes 平行采集）。
+        let model_by_nid: std::collections::HashMap<u64, &crate::inspector_overlay::BoxModel> =
+            self.display.node_box_models.iter().map(|(n, bm)| (*n, bm)).collect();
+        let zero = [0.0f32; 4];
         // 数据源：全节点布局盒（node_boxes，scan 全树收集）而非 hitboxes——
         // hitboxes 只登记带 on* 事件的交互节点，编辑器行等静态节点反查不到，
         // E2E 的点击定位/选区命中会整体失效。
@@ -1586,21 +1598,27 @@ impl Renderer {
             .iter()
             .filter_map(|&(x, y, w, h, nid)| {
                 let node = scene.and_then(|sc| find(sc, nid));
-                node.map(|n| BoxJson {
-                    nid,
-                    label: label_of(n),
-                    testid: n.props.get("testid").cloned().unwrap_or_default(),
-                    kind: if n.kind.is_empty() {
-                        format!("{:?}", n.typ)
-                    } else {
-                        n.kind.clone()
-                    },
-                    class: n.props.get("class").cloned().unwrap_or_default(),
-                    data_line: n.props.get("data-line").cloned().unwrap_or_default(),
-                    x,
-                    y,
-                    w,
-                    h,
+                node.map(|n| {
+                    let bm = model_by_nid.get(&nid).copied();
+                    BoxJson {
+                        nid,
+                        label: label_of(n),
+                        testid: n.props.get("testid").cloned().unwrap_or_default(),
+                        kind: if n.kind.is_empty() {
+                            format!("{:?}", n.typ)
+                        } else {
+                            n.kind.clone()
+                        },
+                        class: n.props.get("class").cloned().unwrap_or_default(),
+                        data_line: n.props.get("data-line").cloned().unwrap_or_default(),
+                        x,
+                        y,
+                        w,
+                        h,
+                        padding: bm.map(|b| b.padding).unwrap_or(zero),
+                        border: bm.map(|b| b.border).unwrap_or(zero),
+                        margin: bm.map(|b| b.margin).unwrap_or(zero),
+                    }
                 })
             })
             .collect();

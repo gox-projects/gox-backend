@@ -853,6 +853,10 @@ pub(crate) struct DisplayList {
     /// div/span）。供 E2E 调试导出（gx_window_debug_info）做几何反查——
     /// hitboxes 只登记带 on* 事件的交互节点，编辑器行等静态节点拿不到。
     pub(crate) node_boxes: Vec<(f32, f32, f32, f32, u64)>,
+    /// 与 node_boxes 平行的盒模型（nid → padding/border/margin），供 inspector
+    /// 在选中节点时画分层色块。padding/border 取 taffy 解析后的绝对像素，
+    /// margin 从 props 解析。独立于 node_boxes 元组，避免扰动既有消费者。
+    pub(crate) node_box_models: Vec<(u64, crate::inspector_overlay::BoxModel)>,
 }
 
 impl DisplayList {
@@ -865,6 +869,7 @@ impl DisplayList {
             hitboxes: vec![],
             inputs: vec![],
             node_boxes: vec![],
+            node_box_models: vec![],
         }
     }
     /// 把镜像场景树编译成绘制指令。
@@ -888,6 +893,7 @@ impl DisplayList {
             hitboxes: vec![],
             inputs: vec![],
             node_boxes: vec![],
+            node_box_models: vec![],
         };
 
         // video 原语：先从场景树收集所有 video 节点的播放意图，同步解码器进程。
@@ -1612,6 +1618,7 @@ impl DisplayList {
             anchors: &mut std::collections::HashMap<String, (f32, f32, f32, f32)>,
             overlays: &mut Vec<OverlayInfo<'a>>,
             boxes: &mut Vec<(f32, f32, f32, f32, u64)>,
+            models: &mut Vec<(u64, crate::inspector_overlay::BoxModel)>,
         ) {
             let lay = ctx.taffy.layout(tnode).unwrap();
             let x = ox + lay.location.x;
@@ -1619,6 +1626,25 @@ impl DisplayList {
             let w = lay.size.width;
             let h = lay.size.height;
             boxes.push((x, y, w, h, node.nid));
+            // 盒模型数据（供 inspector 分层色块）：padding/border 取 taffy
+            // 解析后的绝对像素；margin taffy Layout 不带，从 props 解析声明值。
+            let pad = lay.padding;
+            let bd = lay.border;
+            let margin = crate::style::parse_edges(
+                node.props.get("margin").map(|s| s.as_str()).unwrap_or(""),
+            ).unwrap_or([0.0; 4]);
+            let margin = [
+                node.props.get("margin-top").and_then(|s| crate::style::parse_px(s)).unwrap_or(margin[0]),
+                node.props.get("margin-right").and_then(|s| crate::style::parse_px(s)).unwrap_or(margin[1]),
+                node.props.get("margin-bottom").and_then(|s| crate::style::parse_px(s)).unwrap_or(margin[2]),
+                node.props.get("margin-left").and_then(|s| crate::style::parse_px(s)).unwrap_or(margin[3]),
+            ];
+            models.push((node.nid, crate::inspector_overlay::BoxModel {
+                padding: [pad.top, pad.right, pad.bottom, pad.left],
+                border: [bd.top, bd.right, bd.bottom, bd.left],
+                margin,
+                is_border_box: true,
+            }));
             if let Some(id) = node.props.get("gx-anchor-id") {
                 anchors.insert(id.clone(), (x, y, w, h));
             }
@@ -1636,7 +1662,7 @@ impl DisplayList {
             flat_children(node, &mut kids);
             for (i, c) in kids.iter().enumerate() {
                 let child_tnode = ctx.taffy.child_at_index(tnode, i).unwrap();
-                scan(c, child_tnode, ctx, x, y, anchors, overlays, boxes);
+                scan(c, child_tnode, ctx, x, y, anchors, overlays, boxes, models);
             }
         }
         let mut anchors = std::collections::HashMap::new();
@@ -1650,6 +1676,7 @@ impl DisplayList {
             &mut anchors,
             &mut overlays,
             &mut dl.node_boxes,
+            &mut dl.node_box_models,
         );
 
         // 计算每个浮层的目标绝对左上角，按整数身份索引（emit 时套用）。

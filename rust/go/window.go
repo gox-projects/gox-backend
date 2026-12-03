@@ -65,6 +65,11 @@ type Window struct {
 	frameClock *scheduler.LoopClock
 	wakeHook   func()
 
+	// eventHook 是 inspector 调试用的事件观察钩子（SetEventHook 注入）。
+	// 默认 nil——普通发布路径零开销。仅在 GX_INSPECT 调试桥启动时赋值，
+	// 由 postEvent 非阻塞调用，把 click/pointer/key 等事件送进 Console。
+	eventHook func(kind, nodeID, event string, x, y float32)
+
 	// UIExecutor（宿主提案 §6.1）：Post 把绘制回调/微任务投递到 Run 事件泵
 	// goroutine 执行——Run 的 select 循环就是桌面端「UI 线程」。Run 未启动时
 	// 任务按 FIFO 排队等待（与 skia 装配层 loop.Queue 语义一致）；Close 后拒绝。
@@ -95,6 +100,11 @@ func (e inputEvent) reliable() bool {
 // postEvent 是 Rust 回调（goEventBridge）与 Focus 之外的统一事件投递口。
 // 可靠事件绝不丢弃（chan 满则进无界 overflow）；可合并事件覆盖 mergeSlot。
 func (w *Window) postEvent(ev inputEvent) {
+	// inspector 事件观察钩子：默认 nil 零开销；仅在调试桥启动时注入。
+	// 直接读取（字段在 Start 前写入、Close 后清空，与事件泵主线程无竞态窗口）。
+	if hook := w.eventHook; hook != nil {
+		hook(ev.Kind, ev.NodeID, ev.Event, ev.X, ev.Y)
+	}
 	if ev.reliable() {
 		select {
 		case w.events <- ev:
@@ -779,6 +789,13 @@ func (w *Window) SetWakeHook(fn func()) {
 	w.mu.Lock()
 	w.wakeHook = fn
 	w.mu.Unlock()
+}
+
+// SetEventHook 注入 inspector 事件观察回调（调试专用，nil 解除）。
+// 每个从 Rust 上来的事件在 postEvent 入口同步调用 fn；实现必须非阻塞。
+// 普通发布路径不调用本方法，eventHook 恒为 nil，零开销。
+func (w *Window) SetEventHook(fn func(kind, nodeID, event string, x, y float32)) {
+	w.eventHook = fn
 }
 
 // wakeHost 是帧时钟的 wake 注入点：优先走 Host 注入的 wakeHook（即时打断
