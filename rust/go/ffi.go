@@ -32,6 +32,9 @@ extern int         gx_window_get_vsync(void* handle);
 extern const char* gx_window_version();
 extern char* gx_window_debug_info(void* handle);
 extern void gx_window_debug_free(char* ptr);
+// Inspector 蒙层（gxinspect 联动调试）。
+extern int gx_window_inspector_set(void* handle, const char* node_id);
+extern int gx_window_inspector_clear(void* handle);
 extern char* gx_clipboard_get();
 extern void gx_clipboard_free(char* ptr);
 extern int gx_clipboard_set(const char* text);
@@ -48,6 +51,7 @@ extern uint64_t    gx_mirror_counts();
 
 // GPU Offscreen：真实场景树 → 真实 GPU 离屏渲染 → 像素回读。
 extern int gx_offscreen_render_scene(const uint8_t* buf, int len, int w, int h, float dpr, uint8_t* out, int cap);
+extern int gx_offscreen_render_inspector(const uint8_t* buf, int len, int w, int h, float dpr, const char* node_id, uint8_t* out, int cap);
 extern int gx_offscreen_available();
 // GPU Offscreen：全节点布局盒导出（probe 位置断言）。
 extern char* gx_offscreen_node_boxes(const uint8_t* buf, int len, int w, int h, float dpr);
@@ -230,6 +234,18 @@ func cDebugInfo(handle unsafe.Pointer) string {
 	return C.GoString(ptr)
 }
 
+// cInspectorSet/cInspectorClear 控制 Rust 渲染层的 inspector 蒙层。
+// 返回 0 成功；handle 必须来自已打开的窗口，否则 Rust 侧返回非 0（不 panic）。
+func cInspectorSet(handle unsafe.Pointer, nodeID string) int {
+	cstr := C.CString(nodeID)
+	defer C.free(unsafe.Pointer(cstr))
+	return int(C.gx_window_inspector_set(handle, cstr))
+}
+
+func cInspectorClear(handle unsafe.Pointer) int {
+	return int(C.gx_window_inspector_clear(handle))
+}
+
 // cClipboardGet 读取系统剪贴板（无显示服务/feature 关闭返回空串）。
 func cClipboardGet() string {
 	ptr := C.gx_clipboard_get()
@@ -306,6 +322,9 @@ func mirrorDump() string {
 // offscreenAvailable 探测本构建是否具备 GPU 离屏能力（无需渲染）。
 func offscreenAvailable() bool { return C.gx_offscreen_available() != 0 }
 
+// OffscreenAvailable 是 offscreenAvailable 的导出版，供外部工具/验证程序探测 GPU 离屏能力。
+func OffscreenAvailable() bool { return offscreenAvailable() }
+
 // offscreenRenderScene 用真实 GPU 离屏渲染场景帧，回读 RGBA8888 像素。
 // 返回 (像素, 错误码)；错误码 0=成功，2=无 GPU adapter，其他见 Rust C ABI 注释。
 func offscreenRenderScene(frame []byte, w, h int, dpr float32) ([]byte, int) {
@@ -327,9 +346,36 @@ func offscreenRenderScene(frame []byte, w, h int, dpr float32) ([]byte, int) {
 	return out, 0
 }
 
+// OffscreenRenderInspector 用真实 GPU 离屏渲染带 inspector 蒙层的场景帧。
+// nodeID 为空则无蒙层（等价于 offscreenRenderScene）；返回 (RGBA8888, 错误码)，
+// 错误码 4 表示节点未找到。供 e2e 像素级验证蒙层（暗化环/挖空/描边/标签）。
+func OffscreenRenderInspector(frame []byte, w, h int, dpr float32, nodeID string) ([]byte, int) {
+	out := make([]byte, w*h*4)
+	var op *C.uint8_t
+	if len(out) > 0 {
+		op = (*C.uint8_t)(unsafe.Pointer(&out[0]))
+	}
+	var bp *C.uint8_t
+	if len(frame) > 0 {
+		bp = (*C.uint8_t)(unsafe.Pointer(&frame[0]))
+	}
+	cstr := C.CString(nodeID)
+	defer C.free(unsafe.Pointer(cstr))
+	rc := int(C.gx_offscreen_render_inspector(
+		bp, C.int(len(frame)), C.int(w), C.int(h), C.float(dpr), cstr, op, C.int(len(out)),
+	))
+	if rc != 0 {
+		return nil, rc
+	}
+	return out, 0
+}
+
 // offscreenNodeBoxes 从真实 GPU 离屏渲染管线导出全节点布局盒。
 // 返回 JSON：{"w":..,"h":..,"boxes":[{"id":nid,"x":..,"y":..,"w":..,"h":..}]}。
 // 只做场景 prepare（布局 + 指令构建），不重复 GPU draw；无 adapter 返回空串。
+// OffscreenNodeBoxExport 是 offscreenNodeBoxes 的导出版，供外部验证程序导出节点布局盒。
+func OffscreenNodeBoxExport(frame []byte, w, h int, dpr float32) string { return offscreenNodeBoxes(frame, w, h, dpr) }
+
 func offscreenNodeBoxes(frame []byte, w, h int, dpr float32) string {
 	var bp *C.uint8_t
 	if len(frame) > 0 {

@@ -220,6 +220,12 @@ pub struct Renderer {
     hovered_id: Option<String>,
     active_id: Option<String>,
     focused_id: Option<String>,
+    /// Inspector 蒙层状态（gxinspect 联动调试）。None=无蒙层；Some=目标节点 id。
+    /// 只存 id，rect 在 prepare() 布局之后按 nid 实时解析——这样首帧/离屏路径
+    /// （设置时 display.node_boxes 尚未填充）也能正确定位，且跟随布局变化。
+    /// 由 FFI gx_window_inspector_set/clear 经 lib.rs 设置；inspector 连接断开
+    /// 时 Go 侧调 clear，下一帧起不再产出蒙层图元——蒙层自动消失。
+    inspector_node: Option<String>,
     /// 平台 Surface 提供者（见 SurfaceProvider）。必须声明在 surface 之后：
     /// drop 时 surface 先销毁，raw handle 来源最后销毁（安全契约）。
     provider: std::sync::Arc<dyn SurfaceProvider>,
@@ -421,6 +427,7 @@ impl Renderer {
             hovered_id: None,
             active_id: None,
             focused_id: None,
+            inspector_node: None,
             provider,
         }
     }
@@ -513,6 +520,122 @@ impl Renderer {
             self.focused_id = id;
             self.frame_dirty = true;
             true
+        }
+    }
+
+    // ---------- Inspector 蒙层（gxinspect 联动调试） ----------
+
+    /// 设置要高亮的节点（node_id 可为十进制 nid 字符串或旧字符串 id）。
+    /// 只校验节点存在并记住 id；rect 在 prepare() 布局后按 nid 实时解析
+    /// （延迟解析：首帧/离屏路径设置时 display 尚未布局，也能正确定位）。
+    /// 找不到节点返回 false（不改变现有状态）。
+    pub fn set_inspector(&mut self, node_id: &str) -> bool {
+        let exists = self.scene.as_ref()
+            .map(|root| Self::find_node(root, node_id).is_some())
+            .unwrap_or(false);
+        if !exists {
+            return false;
+        }
+        self.inspector_node = Some(node_id.to_string());
+        self.frame_dirty = true; // 静止帧也需重绘一次以显示蒙层
+        true
+    }
+
+    /// 清除蒙层。返回是否确有变化。
+    pub fn clear_inspector(&mut self) -> bool {
+        if self.inspector_node.is_none() {
+            false
+        } else {
+            self.inspector_node = None;
+            self.frame_dirty = true;
+            true
+        }
+    }
+
+    /// 递归按字符串 id（十进制 nid 或旧 id）查节点，返回 nid。
+    fn find_nid(root: &crate::scene::SceneNode, target: &str) -> Option<u64> {
+        Self::find_node(root, target).map(|n| n.nid).filter(|&n| n != 0)
+    }
+
+    /// 递归按字符串 id 查节点引用。
+    fn find_node<'a>(root: &'a crate::scene::SceneNode, target: &str) -> Option<&'a crate::scene::SceneNode> {
+        if root.matches(target) {
+            return Some(root);
+        }
+        for c in &root.children {
+            if let Some(hit) = Self::find_node(c, target) {
+                return Some(hit);
+            }
+        }
+        None
+    }
+
+    /// 把 inspector 蒙层图元追加到已构建的帧（在场景图元之后，保证盖在最上层），
+    /// 并把标签文本追加到 FrameText.specs。hiDPI 缩放在这里统一处理。
+    fn apply_inspector_overlay(&mut self, frame: &mut gx_gpu::GpuFrame, text: &mut FrameText) {
+        // 延迟解析：此时 display.node_boxes 已由 build_gpu_frame 布局填好。
+        // 先把解析所需数据全部 borrow 出来算成 target（拥有值），再进入需要
+        // &mut self.font_system 的循环，避免借用冲突。
+        let target = {
+            let Some(node_id) = self.inspector_node.clone() else { return; };
+            let nid = self.scene.as_ref().and_then(|root| Self::find_nid(root, &node_id));
+            if let Some(nid) = nid {
+                if let Some(&(x, y, w, h, _)) = self.display.node_boxes.iter().find(|&&(_, _, _, _, n)| n == nid) {
+                    let kind = self.scene.as_ref()
+                        .and_then(|root| Self::find_node(root, &node_id))
+                        .map(|n| n.kind.clone()).unwrap_or_default();
+                    let label = format!("{}#{} {:.0}×{:.0}",
+                        if kind.is_empty() { "node" } else { &kind }, node_id, w, h);
+                    Some(crate::inspector_overlay::InspectorTarget {
+                        node_id,
+                        rect: [x, y, w, h],
+                        label,
+                        show_clip: false,
+                    })
+                } else { None }
+            } else { None }
+        };
+        let Some(target) = target else { return; };
+        let scale = self.scale;
+        let view_w = frame.w as f32 / scale.max(0.001);
+        let view_h = frame.h as f32 / scale.max(0.001);
+        let prims = crate::inspector_overlay::build_overlay(&target, view_w, view_h);
+        for p in prims {
+            match p {
+                crate::inspector_overlay::OverlayPrim::Quad { rect, color, radius, border } => {
+                    // quad 接受逻辑坐标 + pending_transform 单位矩阵；frame.scale() 在
+                    // 返回前统一放大到物理像素。清掉 transform 避免继承上一节点的仿射。
+                    frame.pending_rotate = 0.0;
+                    frame.pending_transform = [0.0, 0.0, 1.0, 1.0];
+                    frame.quad(
+                        [rect[0], rect[1], rect[2], rect[3]],
+                        [-1.0, -1.0, -1.0, -1.0], // clip<=0 表示无裁剪
+                        color, radius, border,
+                    );
+                }
+                crate::inspector_overlay::OverlayPrim::Text { x, y, text: s, size, color } => {
+                    // 用 glyphon 直接 shape 一条 buffer（与 apply_frame 内同源），
+                    // 坐标乘 scale 映射物理像素；字号保持逻辑值，scale 让栅格化清晰。
+                    let mut buf = Buffer::new(&mut self.font_system, Metrics::new(size, size * 1.2));
+                    let attrs = Attrs::new().family(Family::Monospace)
+                        .weight(Weight::BOLD)
+                        .color(Color::rgba(color[0] as u8, color[1] as u8, color[2] as u8, color[3] as u8));
+                    buf.set_text(&mut self.font_system, &s, &attrs, Shaping::Advanced);
+                    let left = x * scale;
+                    let top = y * scale;
+                    let w_px = (size * s.chars().count() as f32 * 0.72 + 8.0) * scale;
+                    let h_px = (size * 1.5) * scale;
+                    text.specs.push(TextAreaSpec {
+                        buffer: std::sync::Arc::new(buf),
+                        left, top, scale,
+                        bounds: TextBounds {
+                            left: left as i32, top: top as i32,
+                            right: (left + w_px) as i32, bottom: (top + h_px) as i32,
+                        },
+                        color: Color::rgba(color[0] as u8, color[1] as u8, color[2] as u8, color[3] as u8),
+                    });
+                }
+            }
         }
     }
 
@@ -1141,7 +1264,7 @@ impl Renderer {
 
         // GpuFrame：GPU 形状纯数据（shadow/bg/渐变/纹理/描边/selection/滚动条），
         // 由 gx_gpu 的 GPU 管线执行；CPU 后端可接管同一份数据（打包期选型）。
-        let frame = self.build_gpu_frame(&src);
+        let mut frame = self.build_gpu_frame(&src);
 
         // 从当前 DisplayList + 按 ID 缓存的 buffers 组装文本规格（有无变化都要
         // 做，因为每帧消费）。所有权化（Arc<Buffer>），随帧入队给 present 线程。
@@ -1153,7 +1276,7 @@ impl Renderer {
         // 现在载荷随帧走，present 线程 render_frame_text 内严格原子配对。
         let phys_w = (self.logical.0 * self.scale).round().max(1.0) as i32;
         let phys_h = (self.logical.1 * self.scale).round().max(1.0) as i32;
-        let text = FrameText {
+        let mut text = FrameText {
             specs: Self::build_text_specs(
                 &self.glyph_cache,
                 &self.display.texts,
@@ -1162,6 +1285,10 @@ impl Renderer {
                 self.scale,
             ),
         };
+        // Inspector 蒙层：在场景图元之后追加暗化环/描边/角标/标签，保证盖在最上层。
+        // 需 &mut self 以 shape 标签 buffer；此时 src 已 clone、frame/text 为局部变量，
+        // 不存在与 scene/display 借用冲突。
+        self.apply_inspector_overlay(&mut frame, &mut text);
         Some((frame, text))
     }
 
@@ -1383,6 +1510,8 @@ impl Renderer {
     pub fn debug_boxes_json(&self) -> String {
         #[derive(serde::Serialize)]
         struct BoxJson {
+            /// 节点整数 id（inspector 联动时传给 gx_window_inspector_set）。
+            nid: u64,
             label: String,
             testid: String,
             kind: String,
@@ -1449,6 +1578,7 @@ impl Renderer {
             .filter_map(|&(x, y, w, h, nid)| {
                 let node = scene.and_then(|sc| find(sc, nid));
                 node.map(|n| BoxJson {
+                    nid,
                     label: label_of(n),
                     testid: n.props.get("testid").cloned().unwrap_or_default(),
                     kind: if n.kind.is_empty() {

@@ -863,6 +863,32 @@ func (w *Window) DebugAllBoxes() []map[string]any {
 	return info.Boxes
 }
 
+// SetInspector 让 Rust 渲染层高亮指定节点（inspector 联动调试）。
+// nodeID 可为十进制 nid 字符串或旧字符串 id；未找到/窗口未开返回 false。
+// 蒙层盖在场景图元最上层，坐标取运行时显示盒，天然对齐 DPI/缩放。
+func (w *Window) SetInspector(nodeID string) bool {
+	w.mu.Lock()
+	handle := w.handle
+	opened := handle != nil && w.pumped
+	w.mu.Unlock()
+	if !opened {
+		return false
+	}
+	return cInspectorSet(handle, nodeID) == 0
+}
+
+// ClearInspector 清除 inspector 蒙层。inspector 连接断开时调用，蒙层下一帧消失。
+func (w *Window) ClearInspector() bool {
+	w.mu.Lock()
+	handle := w.handle
+	opened := handle != nil && w.pumped
+	w.mu.Unlock()
+	if !opened {
+		return false
+	}
+	return cInspectorClear(handle) == 0
+}
+
 // RequestClose 请求 Rust 事件循环退出（线程安全、非阻塞）。下一轮 Poll 返回
 // Exit → ShouldClose=true，Host 主循环随即 CloseWindow。供后台 goroutine
 // （定时自动关窗、外部信号）调用：与 Close 的区别：不等待、不销毁——只请求。

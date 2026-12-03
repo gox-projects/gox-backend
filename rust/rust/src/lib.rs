@@ -26,6 +26,7 @@ mod binprotocol;
 mod canvas;
 mod canvas_bitmap;
 mod image;
+mod inspector_overlay;
 mod layout;
 mod paint;
 mod passthrough;
@@ -1720,6 +1721,57 @@ pub unsafe extern "C" fn gx_window_debug_free(ptr: *mut c_char) {ffi_guard!({
     }
 })}
 
+// ---- Inspector 蒙层 C ABI（gxinspect 联动调试）----
+//
+// 仅当应用显式启用 inspector 调试服务时才由 Go 侧调用；普通打包路径零调用、
+// 零开销。set 传节点 id（十进制 nid 字符串或旧字符串 id）；clear 撤销蒙层。
+// 两者都在设置成功后 request_redraw，使蒙层在下一帧可见/消失。
+
+/// 设置要高亮的节点。返回 0=成功，1=参数无效，2=renderer 未就绪或节点未找到。
+#[no_mangle]
+#[cfg(not(target_os = "android"))]
+pub extern "C" fn gx_window_inspector_set(handle: *mut c_void, node_id: *const c_char) -> c_int {ffi_guard!(-1, {
+    if handle.is_null() || node_id.is_null() {
+        return 1;
+    }
+    let id = unsafe { std::ffi::CStr::from_ptr(node_id) }.to_string_lossy().into_owned();
+    let backend = unsafe { &*(handle as *const Backend) };
+    let ok = match backend.renderer.lock() {
+        Ok(mut slot) => match slot.as_mut() {
+            Some(r) => {
+                let hit = r.set_inspector(&id);
+                if hit { r.request_redraw(); }
+                hit
+            }
+            None => false,
+        },
+        Err(_) => false,
+    };
+    if ok { 0 } else { 2 }
+})}
+
+/// 清除 inspector 蒙层。返回 0=成功（含本就无蒙层），2=renderer 未就绪。
+#[no_mangle]
+#[cfg(not(target_os = "android"))]
+pub extern "C" fn gx_window_inspector_clear(handle: *mut c_void) -> c_int {ffi_guard!(-1, {
+    if handle.is_null() {
+        return 1;
+    }
+    let backend = unsafe { &*(handle as *const Backend) };
+    match backend.renderer.lock() {
+        Ok(mut slot) => match slot.as_mut() {
+            Some(r) => {
+                if r.clear_inspector() {
+                    r.request_redraw();
+                }
+                0
+            }
+            None => 2,
+        },
+        Err(_) => 2,
+    }
+})}
+
 // ---- 剪贴板 C ABI（阶段 4 输入面：翻译层 Ctrl+C/V/X 消费）----
 //
 // arboard 进程级实例惰性创建（首次读写才建，开销可忽略）；feature 关闭时
@@ -2032,6 +2084,46 @@ pub extern "C" fn gx_offscreen_render_scene(
     0
 })}
 
+/// Inspector 蒙层离屏渲染验证：与 gx_offscreen_render_scene 同源，但在 prepare
+/// 前对指定节点 set_inspector，输出带蒙层的 RGBA8888。供 e2e 像素断言
+/// （暗化环 / 选中区透亮 / 描边 / 角标 / 标签）使用，不依赖真实窗口/compositor。
+/// node_id 为空串时等价于普通离屏渲染（无蒙层）。
+#[no_mangle]
+pub extern "C" fn gx_offscreen_render_inspector(
+    buf: *const c_uchar, len: c_int,
+    w: c_int, h: c_int, dpr: f32,
+    node_id: *const c_char,
+    out: *mut c_uchar, cap: c_int,
+) -> c_int {ffi_guard!(-1, {
+    if buf.is_null() || out.is_null() || len <= 0 || w <= 0 || h <= 0 {
+        return 1;
+    }
+    let (w, h) = (w as u32, h as u32);
+    let frame_bytes = unsafe { std::slice::from_raw_parts(buf, len as usize) };
+    if gx_offscreen_available() == 0 {
+        eprintln!("[gx_offscreen] no GPU adapter for inspector offscreen render");
+        return 2;
+    }
+    let provider = std::sync::Arc::new(crate::render::OffscreenProvider::new(w, h, dpr));
+    let mut renderer = pollster::block_on(crate::render::Renderer::new(provider));
+    if !renderer.apply_frame(frame_bytes) {
+        return 3;
+    }
+    if !node_id.is_null() {
+        let id = unsafe { std::ffi::CStr::from_ptr(node_id) }.to_string_lossy();
+        if !id.is_empty() && !renderer.set_inspector(&id) {
+            return 4; // 节点未找到
+        }
+    }
+    let Some((frame, text)) = renderer.prepare() else { return 3 };
+    let Ok(rgba) = renderer.render_offscreen_rgba(&frame, &text) else { return -2; };
+    if (cap as usize) < rgba.len() {
+        return -1;
+    }
+    unsafe { std::ptr::copy_nonoverlapping(rgba.as_ptr(), out, rgba.len()) };
+    0
+})}
+
 /// GPU 离屏导出全节点布局盒（probe 位置断言用）。
 ///
 /// 与 gx_offscreen_render_scene 同源：new Renderer → apply_frame → prepare，
@@ -2216,6 +2308,12 @@ pub static GX_KEEPALIVE_OFFSCREEN_RENDER_SCENE: extern "C" fn(
     buf: *const c_uchar, len: c_int, w: c_int, h: c_int, dpr: f32,
     out: *mut c_uchar, cap: c_int,
 ) -> c_int = gx_offscreen_render_scene;
+
+#[used]
+pub static GX_KEEPALIVE_OFFSCREEN_RENDER_INSPECTOR: extern "C" fn(
+    buf: *const c_uchar, len: c_int, w: c_int, h: c_int, dpr: f32,
+    node_id: *const c_char, out: *mut c_uchar, cap: c_int,
+) -> c_int = gx_offscreen_render_inspector;
 
 #[used]
 pub static GX_KEEPALIVE_OFFSCREEN_NODE_BOXES: extern "C" fn(

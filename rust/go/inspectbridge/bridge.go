@@ -1,0 +1,269 @@
+// Package inspectbridge 提供运行中的应用与 gxinspect 检查器之间的本地调试桥。
+//
+// 设计原则（按需启用）：
+//   - 普通打包/发布路径**零开销**：本包不被引用时没有任何监听、goroutine 或端口。
+//   - 只有应用显式调用 Start（例如检测到 GX_INSPECT=1，或专用调试 demo）才启动。
+//   - inspector 主动连接；连接断开即自动清除蒙层——"检查器关掉，蒙层消失"。
+//
+// 协议（TCP，127.0.0.1，JSON 行，每条以 \n 结尾）：
+//
+//	客户端 → 服务端：
+//	  {"cmd":"ping"}                 探活
+//	  {"cmd":"boxes"}                取全部节点盒（含 nid/x/y/w/h/kind/label）
+//	  {"cmd":"select","node":"123"}  高亮节点（nid 字符串或旧 id）
+//	  {"cmd":"clear"}                清除蒙层
+//	服务端 → 客户端：
+//	  {"ok":true,...} / {"ok":false,"error":"..."}
+//
+// 发现机制：监听地址写入一个文件，gxinspect 通过 --agent <文件> 或默认扫描
+// $XDG_RUNTIME_DIR/gox-inspect-*.addr / ~/.gox/inspect-*.addr 找到实例。
+package inspectbridge
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+
+	rb "github.com/gox-projects/gox-backend/rust/go"
+)
+
+// Options 控制调试桥行为。
+type Options struct {
+	// Addr 监听地址，默认 "127.0.0.1:0"（随机端口）。
+	Addr string
+	// AddrFile 发现文件路径；为空则自动选择（XDG_RUNTIME_DIR 或 ~/.gox）。
+	AddrFile string
+	// AutoClearOnDisconnect 连接断开时清除该连接设过的蒙层，默认 true。
+	AutoClearOnDisconnect bool
+}
+
+// Server 是运行中的调试桥实例。
+type Server struct {
+	ln       net.Listener
+	addrFile string
+	win      *rb.Window
+	opts     Options
+
+	mu       sync.Mutex
+	closed   bool
+	wg       sync.WaitGroup
+	owner    net.Conn // 当前持有选择权的连接（后来者抢占）
+}
+
+// Start 在指定窗口上启动调试桥。返回 Server 与监听地址。
+// 调用方应在应用退出前调用 Close。
+func Start(win *rb.Window, opts Options) (*Server, string, error) {
+	if win == nil {
+		return nil, "", fmt.Errorf("inspectbridge: window 为空")
+	}
+	if opts.Addr == "" {
+		opts.Addr = "127.0.0.1:0"
+	}
+	// 默认开启断连自动清蒙层（inspector 关掉→蒙层消失）。
+	// 注意 bool 零值是 false，必须显式置 true，否则该语义失效。
+	opts.AutoClearOnDisconnect = true
+	if opts.AddrFile == "" {
+		p, err := defaultAddrFile()
+		if err != nil {
+			return nil, "", err
+		}
+		opts.AddrFile = p
+	}
+	ln, err := net.Listen("tcp", opts.Addr)
+	if err != nil {
+		return nil, "", fmt.Errorf("inspectbridge: 监听失败: %w", err)
+	}
+	addr := ln.Addr().String()
+	if err := writeAddrFile(opts.AddrFile, addr); err != nil {
+		ln.Close()
+		return nil, "", err
+	}
+	s := &Server{ln: ln, addrFile: opts.AddrFile, win: win, opts: opts}
+	s.wg.Add(1)
+	go s.acceptLoop()
+	return s, addr, nil
+}
+
+func (s *Server) acceptLoop() {
+	defer s.wg.Done()
+	for {
+		conn, err := s.ln.Accept()
+		if err != nil {
+			s.mu.Lock()
+			closed := s.closed
+			s.mu.Unlock()
+			if closed {
+				return
+			}
+			continue
+		}
+		s.wg.Add(1)
+		go s.serveConn(conn)
+	}
+}
+
+func (s *Server) serveConn(conn net.Conn) {
+	defer s.wg.Done()
+	defer conn.Close()
+	scanner := bufio.NewScanner(conn)
+	selected := false
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		var req struct {
+			Cmd  string `json:"cmd"`
+			Node string `json:"node"`
+		}
+		if err := json.Unmarshal([]byte(line), &req); err != nil {
+			s.reply(conn, map[string]any{"ok": false, "error": "bad json: " + err.Error()})
+			continue
+		}
+		switch req.Cmd {
+		case "ping":
+			s.mu.Lock()
+			s.owner = conn
+			s.mu.Unlock()
+			s.reply(conn, map[string]any{"ok": true, "backend": "rust", "version": rb.Version()})
+
+		case "boxes":
+			s.mu.Lock()
+			s.owner = conn
+			s.mu.Unlock()
+			s.reply(conn, map[string]any{"ok": true, "boxes": s.win.DebugAllBoxes()})
+
+		case "select":
+			if req.Node == "" {
+				s.reply(conn, map[string]any{"ok": false, "error": "node 为空"})
+				continue
+			}
+			s.mu.Lock()
+			s.owner = conn
+			s.mu.Unlock()
+			ok := s.win.SetInspector(req.Node)
+			selected = ok
+				s.reply(conn, map[string]any{"ok": ok, "node": req.Node})
+
+		case "clear":
+			s.win.ClearInspector()
+			selected = false
+			s.reply(conn, map[string]any{"ok": true})
+
+		default:
+			s.reply(conn, map[string]any{"ok": false, "error": "unknown cmd: " + req.Cmd})
+		}
+	}
+	// 连接断开：若本连接设过蒙层则清除（检查器关掉→蒙层消失）。
+	if selected && s.opts.AutoClearOnDisconnect {
+		s.mu.Lock()
+		isOwner := s.owner == conn
+		s.mu.Unlock()
+		if isOwner {
+			s.win.ClearInspector()
+		}
+	}
+}
+
+func (s *Server) reply(conn net.Conn, v map[string]any) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return
+	}
+	conn.Write(append(b, '\n'))
+}
+
+// Close 停止调试桥、删除发现文件、清除蒙层。
+func (s *Server) Close() error {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil
+	}
+	s.closed = true
+	s.mu.Unlock()
+	s.win.ClearInspector()
+	_ = os.Remove(s.addrFile)
+	err := s.ln.Close()
+	s.wg.Wait()
+	return err
+}
+
+// AddrFile 返回发现文件路径，供 inspector 读取。
+func (s *Server) AddrFile() string { return s.addrFile }
+
+// defaultAddrFile 生成默认发现文件路径。
+func defaultAddrFile() (string, error) {
+	pid := strconv.Itoa(os.Getpid())
+	if d := os.Getenv("XDG_RUNTIME_DIR"); d != "" {
+		return filepath.Join(d, fmt.Sprintf("gox-inspect-%s.addr", pid)), nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("inspectbridge: 无法定位用户目录: %w", err)
+	}
+	d := filepath.Join(home, ".gox")
+	if err := os.MkdirAll(d, 0o700); err != nil {
+		return "", fmt.Errorf("inspectbridge: 创建 %s 失败: %w", d, err)
+	}
+	return filepath.Join(d, fmt.Sprintf("inspect-%s.addr", pid)), nil
+}
+
+func writeAddrFile(path, addr string) error {
+	if err := os.WriteFile(path, []byte(addr+"\n"), 0o600); err != nil {
+		return fmt.Errorf("inspectbridge: 写发现文件失败: %w", err)
+	}
+	return nil
+}
+
+// Discover 扫描默认位置，返回所有可用实例的 (pid, addr)。供 gxinspect 发现。
+func Discover() []Discovered {
+	var out []Discovered
+	scan := func(d string) {
+		entries, err := os.ReadDir(d)
+		if err != nil {
+			return
+		}
+		for _, e := range entries {
+			name := e.Name()
+			if !strings.HasPrefix(name, "gox-inspect-") && !strings.HasPrefix(name, "inspect-") {
+				continue
+			}
+			if !strings.HasSuffix(name, ".addr") {
+				continue
+			}
+			b, err := os.ReadFile(filepath.Join(d, name))
+			if err != nil {
+				continue
+			}
+			addr := strings.TrimSpace(string(b))
+			if addr == "" {
+				continue
+			}
+			pidStr := strings.TrimSuffix(strings.TrimPrefix(name, "gox-inspect-"), ".addr")
+			pidStr = strings.TrimSuffix(strings.TrimPrefix(pidStr, "inspect-"), ".addr")
+			pid, _ := strconv.Atoi(pidStr)
+			out = append(out, Discovered{PID: pid, Addr: addr, File: filepath.Join(d, name)})
+		}
+	}
+	if d := os.Getenv("XDG_RUNTIME_DIR"); d != "" {
+		scan(d)
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		scan(filepath.Join(home, ".gox"))
+	}
+	return out
+}
+
+// Discovered 描述一个被发现的运行实例。
+type Discovered struct {
+	PID  int
+	Addr string
+	File string
+}
