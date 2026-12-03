@@ -1130,17 +1130,20 @@ impl Renderer {
             // 每帧自增，导致 canvas content key 逐帧变化，GPU 纹理逐帧全量重传。
             self.rebuild_gen = self.rebuild_gen.wrapping_add(1);
             // —— 有变化 / 动画中：全量重算布局、GPU 帧数据、文本整形 ——
-            let mut styled = self.animator.apply(scene);
-            // 伪状态样式：按当前 hover/focus/active 命中把对应子表覆盖进
-            // 临时树（不改常驻镜像树）。disabled 由节点自身属性判定、优先级最高。
-            // 直接在 Animator::apply 产出的临时树上原地覆盖——那棵树用完即弃，
-            // 再整棵 clone 一次是高刷帧的纯浪费（基准约 117us/帧）。
+            // 伪状态样式：按当前 hover/focus/active 命中把对应子表覆盖进临时树。
+            // 顺序很关键：必须先覆盖伪状态、再交 Animator 采样，这样 Animator 才能
+            // 把 hover/active 的 bg/border 当作「动画目标值」逐帧插值，得到平滑渐变；
+            // 旧实现先 apply 再覆盖伪状态，目标值绕过动画直接跳变（hover 生硬根因）。
+            // 用一棵一次性临时树承接伪状态覆盖（不改常驻镜像树），Animator 再从它
+            // 读 target 并产出自己的插值副本。disabled 由节点自身属性判定、优先级最高。
+            let mut pseudo_tree = scene.clone();
             crate::style::apply_pseudo_state_inplace(
-                &mut styled,
+                &mut pseudo_tree,
                 self.hovered_id.as_deref(),
                 self.active_id.as_deref(),
                 self.focused_id.as_deref(),
             );
+            let mut styled = self.animator.apply(&pseudo_tree);
             // CSS opacity 组语义：祖先 opacity 作用于整棵子树（对齐 Skia/Web）。
             // 在临时树（含动画/伪状态结果）上把有效 alpha 累积写回每个节点，
             // 使 router 包装节点的 fade 能作用于子树页面；不污染常驻镜像树。

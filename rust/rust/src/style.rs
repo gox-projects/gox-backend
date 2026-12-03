@@ -2057,6 +2057,49 @@ mod tests {
         assert_eq!(out.props["bg"], "#ffffffff", "结束为白");
     }
 
+    /// 伪状态覆盖必须先于 Animator 采样，hover 的 bg 才会走 transition 渐变。
+    /// 回归：旧渲染顺序先 apply 再覆盖伪状态，hover 色直接写进最终树、绕过动画
+    /// 导致瞬变。此测试复现 render.rs 的新顺序（伪状态 inplace → animator.apply）：
+    /// 鼠标移入时 bg 从 base 平滑插值到 hover，而非第一帧就跳到 hover 色。
+    #[test]
+    fn pseudo_hover_bg_animates_via_transition() {
+        let mut a = Animator::new();
+        let mut n = node(&[
+            ("transition", "bg 200ms linear"),
+            ("bg", "#000000"),
+            ("&:hover", "{\"bg\":\"#ffffff\"}"),
+        ]);
+        n.id = "btn".into();
+        a.set_now(0);
+        // 未 hover：起点黑
+        let mut tree = n.clone();
+        apply_pseudo_state_inplace(&mut tree, None, None, None);
+        let out = a.apply(&tree);
+        assert_eq!(out.props["bg"], "#000000ff");
+
+        // 鼠标移入：伪状态覆盖成白色目标值，Animator 应逐帧插值
+        a.set_now(1000);
+        let mut tree = n.clone();
+        apply_pseudo_state_inplace(&mut tree, Some("btn"), None, None);
+        assert_eq!(tree.props["bg"], "#ffffff", "伪状态应先把 bg 覆盖为 hover 目标");
+        a.apply(&tree); // 启动动画（t=0 停起点）
+        a.set_now(1100);
+        let out = a.apply(&tree);
+        assert_eq!(out.props["bg"], "#808080ff", "中点应为中灰（渐变而非跳变）");
+        a.set_now(1200);
+        let out = a.apply(&tree);
+        assert_eq!(out.props["bg"], "#ffffffff", "结束为 hover 白");
+
+        // 鼠标移出：目标回黑色，渐变回去
+        a.set_now(2000);
+        let mut tree = n.clone();
+        apply_pseudo_state_inplace(&mut tree, None, None, None);
+        a.apply(&tree);
+        a.set_now(2100);
+        let out = a.apply(&tree);
+        assert_eq!(out.props["bg"], "#808080ff", "移出中点应回到中灰");
+    }
+
     #[test]
     fn animator_interpolates_color_alpha() {
         let mut a = Animator::new();
