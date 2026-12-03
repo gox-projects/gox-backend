@@ -173,6 +173,8 @@ func main() {
 	win.BindApp(app)
 
 	win.SetDispatcher(func(ev rb.InputEvent) {
+		// 真实鼠标移入/移出 → onMouseEnter/onMouseLeave（Tooltip 等 hover 组件依赖）。
+		rb.DispatchHoverEvent(app.Instance().Root(), ev)
 		switch ev.Kind {
 		case "ime_commit":
 			// 走预制 Input 的受控通道：把字符派发到当前焦点输入框的 onInput。

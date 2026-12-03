@@ -10,6 +10,7 @@ import (
 
 	"github.com/robertpanvip/gox-core/runtime/canvas"
 	scene "github.com/robertpanvip/gox-core/runtime/scene"
+	"github.com/robertpanvip/gox-core/runtime/signal"
 	widgets "github.com/robertpanvip/gox-core/widgets"
 )
 
@@ -46,10 +47,17 @@ func TestWidgetsSceneAcrossRustMirror(t *testing.T) {
 		"width": "400", "gap": "8",
 		"children": func() any {
 			return []any{
-				widgets.Card(scene.Props{"title": "统计", "tone": "cyan", "children": func() any {
-					return widgets.Text(scene.Props{"value": "hello"})
-				}}),
-				widgets.Button(scene.Props{"label": "提交", "variant": "primary"}),
+				widgets.Card(widgets.CardProps{
+					Title: signal.New("统计"), Tone: signal.New("cyan"),
+					Width: signal.New(""), Children: widgets.Text(widgets.TextProps{
+						Value: signal.New("hello"), Tone: signal.New(""), Size: signal.New(""),
+						Weight: signal.New(""), Align: signal.New(""),
+					}),
+				}),
+				widgets.Button(widgets.ButtonProps{
+					Label: signal.New("提交"), Variant: signal.New("primary"),
+					Width: signal.New(""), Height: signal.New(""), Icon: signal.New(""),
+				}),
 				widgets.Img(scene.Props{"src": "data:image/png;base64,AAAA", "width": "100", "height": "60", "object-fit": "cover"}),
 				widgets.Canvas(scene.Props{
 					"width": "200", "height": "80",

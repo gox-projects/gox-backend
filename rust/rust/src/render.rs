@@ -490,6 +490,12 @@ impl Renderer {
     }
 
     /// 设置 hover 节点；返回 true 表示发生了变化（调用方据此决定 request_redraw）。
+    /// 当前 hover 节点 ID。lib.rs 在 CursorMoved 里据此回投 mouse_leave/mouse_enter
+    /// （Tooltip 的 onMouseEnter/onMouseLeave 依赖它，伪状态 hover 只重绘不派发事件）。
+    pub fn hovered_id(&self) -> Option<String> {
+        self.hovered_id.clone()
+    }
+
     pub fn set_hover(&mut self, id: Option<String>) -> bool {
         if self.hovered_id == id {
             false

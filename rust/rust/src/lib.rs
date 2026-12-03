@@ -1188,14 +1188,36 @@ impl winit::application::ApplicationHandler<GxEvent> for WinitApp {
                 );
                 // 伪状态 hover：命中节点变化时才 request_redraw（边沿检测，避免每帧重绘）。
                 let hit = renderer.hit_node_id(x, y);
+                // 读取旧 hover 节点，命中变化时回投 mouse_leave/mouse_enter 事件，
+                // 让 Tooltip 等依赖 onMouseEnter/onMouseLeave 的组件被真实鼠标触发。
+                // 伪状态（&:hover）只负责重绘，不派发业务事件，两者互补。
+                let prev_hover = renderer.hovered_id();
                 // hover 消费 CSS cursor 属性切系统光标（边沿：形状变化才 set）。
                 // 先取形状再交出 hit 所有权（set_hover 需要 Option<String> 值）。
                 let shape = hit
                     .as_deref()
                     .and_then(|id| renderer.node_cursor(id))
                     .unwrap_or_default();
-                if renderer.set_hover(hit) {
+                if renderer.set_hover(hit.clone()) {
                     renderer.request_redraw();
+                    // 离开旧节点 → onMouseLeave；进入新节点 → onMouseEnter。
+                    // event 字段填 on* 原名（Go 接入层直接取用），node_id 带命中节点。
+                    if let Some(old) = prev_hover.as_deref() {
+                        if Some(old) != hit.as_deref() {
+                            fire(
+                                &self.cb,
+                                &self.cb_ctx,
+                                &input_json("mouse_leave", old, "onMouseLeave", "", x, y, &mods),
+                            );
+                        }
+                    }
+                    if let Some(new) = hit.as_deref() {
+                        fire(
+                            &self.cb,
+                            &self.cb_ctx,
+                            &input_json("mouse_enter", new, "onMouseEnter", "", x, y, &mods),
+                        );
+                    }
                 }
                 if let Some(w) = &self.window {
                     if shape != self.hover_cursor {
@@ -1291,8 +1313,17 @@ impl winit::application::ApplicationHandler<GxEvent> for WinitApp {
             }
             WindowEvent::CursorLeft { .. } => {
                 // 光标离开窗口：退出 hover（否则会停在最后的 hover 态）+ 恢复默认箭头。
+                // 同时回投 mouse_leave，关闭仍在显示的 Tooltip。
+                let prev_hover = renderer.hovered_id();
                 if renderer.set_hover(None) {
                     renderer.request_redraw();
+                    if let Some(old) = prev_hover.as_deref() {
+                        fire(
+                            &self.cb,
+                            &self.cb_ctx,
+                            &input_json("mouse_leave", old, "onMouseLeave", "", 0.0, 0.0, ""),
+                        );
+                    }
                 }
                 if let Some(w) = &self.window {
                     self.hover_cursor = String::new();
