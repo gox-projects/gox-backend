@@ -1,20 +1,25 @@
-# gxbackend_rust 静态库三平台预编译发布。
+# gxbackend_rust 静态库多平台预编译发布（桌面三平台 + Android 双架构）。
 #
 # 背景：libgxbackend_rust 由 Rust crate（依赖 wgpu/glyphon/cosmic-text）
-# 编译成 C 静态库（crate-type = staticlib），Go 侧 rust/go 通过
-#   #cgo ... -L${SRCDIR}/../rust/target/release -lgxbackend_rust
-# 消费。此前各平台（尤其 Windows CI / 本地）都要自己 cargo build，
-# Windows 上 wgpu 的 windows-gnu 编译成本极高。
+# 编译成 C 静态库（crate-type = staticlib），Go 侧通过 cgo 消费：
+#   - 桌面（rust/go）：-L${SRCDIR}/../rust/target/release -lgxbackend_rust
+#   - Android（rust/android）：-L${SRCDIR}/../rust/target/<triple>/release
+# 此前各平台（尤其 Windows CI / 本地）都要自己 cargo build，
+# Windows 上 wgpu 的 windows-gnu 编译成本极高；Android 侧交叉编译同样
+# 需要 NDK + linker 配置，且 fat LTO 产出的 .llvmbc/.llvmcmd section 会被
+# Go 1.24+ 的 cgo 安全检查拒绝——本工作流统一处理。
 #
-# 本工作流把三平台的静态库预编译并发布到 GitHub Release（rolling tag
-# rust-prebuilt），消费方只需：
-#   curl -L <release asset> | tar xz -C <gox-backend checkout>
-# 解包后按 rust/rust/target/release/libgxbackend_rust.a 原路径落位，
-# #cgo 配置零改动即可链接。
+# 本工作流把各平台静态库预编译并发布到 GitHub Release（rolling tag
+# rust-prebuilt），消费方只需下载对应 asset 解包到 gox-backend 检出目录：
+#   - 桌面：rust/rust/target/release/libgxbackend_rust.a
+#   - Android arm64：rust/rust/target/aarch64-linux-android/release/libgxbackend_rust.a
+#   - Android x86_64：rust/rust/target/x86_64-linux-android/release/libgxbackend_rust.a
+# 落位后 #cgo 配置零改动即可链接（gomobile 打包无需现场 cargo build）。
 #
 # 触发：手动 workflow_dispatch（滚动更新 rust-prebuilt release）或推
 # rust-v* tag（正式版本发布）。Windows 用 x86_64-pc-windows-gnu 目标
 # （rustup 自带 rust-mingw 链接组件），产物与 cgo/mingw 完美兼容。
+# Android 用 ubuntu runner + NDK r27c 交叉编译（API 24）。
 name: Release gxbackend_rust 静态库
 
 on:
@@ -36,12 +41,25 @@ jobs:
           - os: ubuntu-latest
             platform: linux-x86_64
             target: x86_64-unknown-linux-gnu
+            android: false
           - os: windows-latest
             platform: windows-x86_64
             target: x86_64-pc-windows-gnu
+            android: false
           - os: macos-latest
             platform: macos-aarch64
             target: aarch64-apple-darwin
+            android: false
+          # Android 双架构：NDK 交叉编译，产物落位到 target/<triple>/release，
+          # 与 rust/android/renderer.go 的 #cgo LDFLAGS 路径一致。
+          - os: ubuntu-latest
+            platform: android-arm64
+            target: aarch64-linux-android
+            android: true
+          - os: ubuntu-latest
+            platform: android-x86_64
+            target: x86_64-linux-android
+            android: true
 
     steps:
       - uses: actions/checkout@v4
@@ -49,6 +67,33 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
+
+      # Android 交叉编译需要 NDK 提供 libc++/linker。用 ntt360/android-ndk 风格
+      # 的 setup-android，再把 <triple>-clang 设为对应 target 的 linker。
+      - name: 安装 Android NDK（仅 Android）
+        if: matrix.android
+        uses: android-actions/setup-android@v3
+
+      - name: 安装 NDK 27c（仅 Android）
+        if: matrix.android
+        shell: bash
+        run: sdkmanager "ndk;27.2.12479018"
+
+      - name: 配置 Android 交叉编译链接器（仅 Android）
+        if: matrix.android
+        shell: bash
+        run: |
+          set -euo pipefail
+          NDK="$ANDROID_HOME/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          if [ "${{ matrix.target }}" = "aarch64-linux-android" ]; then
+            echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$NDK/aarch64-linux-android24-clang" >> "$GITHUB_ENV"
+            echo "CC_aarch64_linux_android=$NDK/aarch64-linux-android24-clang" >> "$GITHUB_ENV"
+          else
+            echo "CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER=$NDK/x86_64-linux-android24-clang" >> "$GITHUB_ENV"
+            echo "CC_x86_64_linux_android=$NDK/x86_64-linux-android24-clang" >> "$GITHUB_ENV"
+          fi
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          echo "Android linker 已配置: ${{ matrix.target }}"
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -58,14 +103,45 @@ jobs:
         run: cargo build --release --target ${{ matrix.target }}
         working-directory: rust/rust
 
-      # 产物统一按 rust/rust/target/release/libgxbackend_rust.a 落位打包，
-      # 消费方解包到 gox-backend 检出目录顶层即可（tar 自带相对路径）。
+      # fat LTO 会在 .a 里嵌入 .llvmbc/.llvmcmd，Go 1.24+ 的 cgo 安全检查
+      # 会拒绝带这些 section 的静态库（报 "disallowed LTO section"）。
+      # 桌面历史产物未剥但一直由消费方本地 build.sh 处理；这里对所有平台
+      # 统一剥离（机器码不受影响），尤其 Android 要直接喂给 gomobile。
+      - name: 剥离 LTO section（Go cgo 兼容）
+        shell: bash
+        run: |
+          set -euo pipefail
+          LIBDIR="rust/rust/target/${{ matrix.target }}/release"
+          # 跨平台找 objcopy/objdump：linux 自带；Windows gnu 用 rust-mingw 的；
+          # macOS 可能只有 llvm-objcopy。找不到就跳过（桌面消费方 build.sh 兜底），
+          # Android（ubuntu）必有，且是 gomobile 链接的硬要求。
+          OBJCOPY="$(command -v objcopy || command -v llvm-objcopy || true)"
+          OBJDUMP="$(command -v objdump || command -v llvm-objdump || true)"
+          if [ -z "$OBJCOPY" ] || [ -z "$OBJDUMP" ]; then
+            echo "WARN: 找不到 objcopy/objdump，跳过 LTO 剥离（${{ matrix.platform }}）"
+            exit 0
+          fi
+          for lib in "$LIBDIR/libgxbackend_rust.a" "$LIBDIR/deps"/libgxbackend_rust-*.a "$LIBDIR/deps"/libgx_gpu-*.a; do
+            [ -f "$lib" ] || continue
+            if "$OBJDUMP" -h "$lib" 2>/dev/null | grep -qE '\.llvmbc|\.llvmcmd'; then
+              echo "strip LTO: $lib"
+              "$OBJCOPY" --remove-section=.llvmbc --remove-section=.llvmcmd "$lib"
+            fi
+          done
+          # 收尾校验：主库不得残留 LTO section
+          if "$OBJDUMP" -h "$LIBDIR/libgxbackend_rust.a" 2>/dev/null | grep -qE '\.llvmbc|\.llvmcmd'; then
+            echo "ERROR: 主库仍带 LTO section" >&2; exit 1
+          fi
+
+      # 产物按各自 target 的 release 目录打包，tar 自带相对路径。
+      # 消费方解包到 gox-backend 检出目录顶层即可，#cgo 路径零改动。
       - name: 打包
         shell: bash
         run: |
           LIBDIR="rust/rust/target/${{ matrix.target }}/release"
           ls -la "$LIBDIR" | grep gxbackend
           tar czf "gxbackend-rust-${{ matrix.platform }}.tar.gz" -C "$LIBDIR" libgxbackend_rust.a
+          echo "asset: gxbackend-rust-${{ matrix.platform }}.tar.gz (内容: libgxbackend_rust.a → $LIBDIR/)"
           ls -la gxbackend-rust-*.tar.gz
 
       - name: 上传构建产物
@@ -79,7 +155,7 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
-      - name: 下载三平台产物
+      - name: 下载全平台产物
         uses: actions/download-artifact@v4
         with:
           path: dist
@@ -92,12 +168,12 @@ jobs:
           set -e
           if [[ "$GITHUB_REF" == refs/tags/rust-v* ]]; then
             TAG="${GITHUB_REF#refs/tags/}"
-            gh release create "$TAG" dist/* --title "$TAG" --notes "gxbackend_rust 三平台预编译静态库（${TAG}）" --repo "$GITHUB_REPOSITORY"
+            gh release create "$TAG" dist/* --title "$TAG" --notes "gxbackend_rust 多平台预编译静态库（${TAG}）：桌面三平台 + Android arm64/x86_64" --repo "$GITHUB_REPOSITORY"
           else
             # 手动触发：滚动更新 rust-prebuilt，旧资源 --clobber 覆盖
             gh release view rust-prebuilt --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
               || gh release create rust-prebuilt --title "gxbackend_rust 预编译静态库（滚动更新）" \
-                   --notes "三平台 libgxbackend_rust 静态库。解包：tar xz -C <gox-backend 检出目录>，按 rust/rust/target/release/ 原路径落位。" \
+                   --notes "桌面三平台 + Android arm64/x86_64 的 libgxbackend_rust 静态库。解包：tar xz -C <gox-backend 检出目录>。桌面落位 rust/rust/target/release/；Android 落位 rust/rust/target/<triple>/release/（aarch64-linux-android 或 x86_64-linux-android）。已剥离 LTO section，可直接被 Go cgo 链接。" \
                    --repo "$GITHUB_REPOSITORY"
             gh release upload rust-prebuilt dist/* --clobber --repo "$GITHUB_REPOSITORY"
           fi
