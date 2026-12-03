@@ -7,6 +7,11 @@
 //	goxinspect --live                          # 另一个终端：连应用、点元素画蒙层
 //	# 关掉 gxinspect → 应用侧蒙层自动消失
 //
+// 可选演示开关（仅 GX_INSPECT=1 时有效）：
+//
+//	GX_DEMO_PANIC=1  触发一次 panic，Console 看堆栈
+//	GX_DEMO_ANIM=1   卡片 B 持续 blink，性能面板有帧可采
+//
 // 不设 GX_INSPECT 时是普通应用：零调试开销、无端口、无 goroutine。
 package main
 
@@ -23,10 +28,15 @@ import (
 )
 
 // appendBlock 内联一个色块节点到 Ops 流（gx-name 便于 inspector 树里辨认）。
-func appendBlock(ops []scene.Op, name, bg, label string) []scene.Op {
-	return append(ops,
+// anim=true 时给色块加无限 blink 动画，驱动持续重绘（供性能面板采样）。
+func appendBlock(ops []scene.Op, name, bg, label string, anim bool) []scene.Op {
+	ops = append(ops,
 		scene.Op{Code: scene.OpElem, Arg: "div"},
-		scene.Op{Code: scene.OpAttr, Key: "gx-name", Arg: name},
+		scene.Op{Code: scene.OpAttr, Key: "gx-name", Arg: name})
+	if anim {
+		ops = append(ops, scene.Op{Code: scene.OpAttr, Key: "animation", Arg: "blink 1000ms infinite"})
+	}
+	return append(ops,
 		scene.Op{Code: scene.OpAttr, Key: "width", Arg: "180"},
 		scene.Op{Code: scene.OpAttr, Key: "height", Arg: "90"},
 		scene.Op{Code: scene.OpAttr, Key: "bg", Arg: bg},
@@ -49,7 +59,7 @@ type demoOrder struct {
 	Active bool     `json:"active"`
 }
 
-func build() *scene.Instance {
+func build(anim bool) *scene.Instance {
 	ops := []scene.Op{
 		{Code: scene.OpElem, Arg: "div"},
 		{Code: scene.OpAttr, Key: "width", Arg: "640"},
@@ -68,15 +78,15 @@ func build() *scene.Instance {
 		{Code: scene.OpAttr, Key: "flex-direction", Arg: "row"},
 		{Code: scene.OpAttr, Key: "gap", Arg: "20"},
 	}
-	ops = appendBlock(ops, "card-red", "#f43f5e", "卡片 A")
-	ops = appendBlock(ops, "card-green", "#22c55e", "卡片 B")
+	ops = appendBlock(ops, "card-red", "#f43f5e", "卡片 A", false)
+	ops = appendBlock(ops, "card-green", "#22c55e", "卡片 B", anim)
 	ops = append(ops,
 		scene.Op{Code: scene.OpClose}, // 关第一行
 		scene.Op{Code: scene.OpElem, Arg: "div"},
 		scene.Op{Code: scene.OpAttr, Key: "flex-direction", Arg: "row"},
 		scene.Op{Code: scene.OpAttr, Key: "gap", Arg: "20"},
 	)
-	ops = appendBlock(ops, "card-amber", "#eab308", "卡片 C")
+	ops = appendBlock(ops, "card-amber", "#eab308", "卡片 C", false)
 	ops = append(ops,
 		scene.Op{Code: scene.OpClose}, // 关第二行
 		scene.Op{Code: scene.OpClose}, // 关根
@@ -87,7 +97,10 @@ func build() *scene.Instance {
 func main() {
 	backend := rb.NewBackend()
 	handle := app.Use(backend)
-	a, err := handle.Render(func() any { return build() },
+	// GX_DEMO_ANIM=1 时给卡片 B 加无限 blink 动画，驱动持续重绘供性能面板采样。
+	// 普通运行（含常规 GX_INSPECT）零动画、静止停绘，无额外开销。
+	demoAnim := os.Getenv("GX_DEMO_ANIM") == "1"
+	a, err := handle.Render(func() any { return build(demoAnim) },
 		app.WindowConfig{Title: "Inspector Demo", Width: 640, Height: 480})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "打开窗口失败:", err)

@@ -32,6 +32,7 @@ extern int         gx_window_get_vsync(void* handle);
 extern const char* gx_window_version();
 extern char* gx_window_debug_info(void* handle);
 extern void gx_window_debug_free(char* ptr);
+extern char* gx_window_perf_info(void* handle, unsigned int limit);
 // Inspector 蒙层（gxinspect 联动调试）。
 extern int gx_window_inspector_set(void* handle, const char* node_id);
 extern int gx_window_inspector_clear(void* handle);
@@ -249,6 +250,14 @@ func cVersion() string {
 // handle 必传：Rust 侧按 Backend* 解引用，缺省传垃圾指针会 SIGSEGV。
 func cDebugInfo(handle unsafe.Pointer) string {
 	ptr := C.gx_window_debug_info(handle)
+	defer C.gx_window_debug_free(ptr)
+	return C.GoString(ptr)
+}
+
+// cPerfInfo 拉取 Inspector 性能采样 JSON（最近 limit 帧耗时/图元数/FPS 汇总）。
+// 仅 GX_INSPECT=1 时 Rust 侧采集；未启用返回 enabled:false。
+func cPerfInfo(handle unsafe.Pointer, limit uint32) string {
+	ptr := C.gx_window_perf_info(handle, C.uint(limit))
 	defer C.gx_window_debug_free(ptr)
 	return C.GoString(ptr)
 }

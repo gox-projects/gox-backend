@@ -13,6 +13,7 @@
 //	  {"cmd":"select","node":"123"}  高亮节点（nid 字符串或旧 id）
 //	  {"cmd":"clear"}                清除蒙层
 //	  {"cmd":"logs","since":N}       拉取 seq > N 的日志（增量）
+//	  {"cmd":"perf","limit":N}       拉取最近 N 帧性能采样（CPU 耗时/图元/FPS）
 //	服务端 → 客户端：
 //	  {"ok":true,...} / {"ok":false,"error":"..."}
 //
@@ -247,6 +248,7 @@ func (s *Server) serveConn(conn net.Conn) {
 			Cmd   string `json:"cmd"`
 			Node  string `json:"node"`
 			Since uint64 `json:"since"`
+			Limit uint32 `json:"limit"`
 		}
 		if err := json.Unmarshal([]byte(line), &req); err != nil {
 			s.reply(conn, map[string]any{"ok": false, "error": "bad json: " + err.Error()})
@@ -285,6 +287,25 @@ func (s *Server) serveConn(conn net.Conn) {
 		case "logs":
 			// 增量拉取日志，不改变 owner / 蒙层状态。
 			s.reply(conn, map[string]any{"ok": true, "logs": logsSince(req.Since)})
+
+		case "perf":
+			// 性能采样快照（不改变 owner / 蒙层）。limit 默认 120 帧。
+			// Rust 侧仅 GX_INSPECT=1 时采集，未启用时返回 enabled:false。
+			limit := req.Limit
+			if limit == 0 {
+				limit = 120
+			}
+			raw := s.win.DebugPerf(limit)
+			if raw == "" {
+				s.reply(conn, map[string]any{"ok": true, "enabled": false, "frames": []any{}})
+				continue
+			}
+			var perf map[string]any
+			if json.Unmarshal([]byte(raw), &perf) != nil {
+				s.reply(conn, map[string]any{"ok": false, "error": "bad perf json"})
+				continue
+			}
+			s.reply(conn, perf)
 
 		default:
 			s.reply(conn, map[string]any{"ok": false, "error": "unknown cmd: " + req.Cmd})

@@ -49,6 +49,10 @@ test-inspect-printfix:
 test-inspect-debug:
 	bash rust/tests/e2e_inspect_debug.sh
 
+## test-inspect-perf: 验证第二梯队性能面板（帧采样/FPS/图元/前端曲线）全链路
+test-inspect-perf:
+	bash rust/tests/e2e_inspect_perf.sh
+
 ## clean: 清理 Rust 构建产物
 clean:
 	rm -rf rust/rust/target gpu/target

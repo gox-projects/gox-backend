@@ -30,6 +30,7 @@ mod inspector_overlay;
 mod layout;
 mod paint;
 mod passthrough;
+mod perf;
 mod protocol;
 mod render;
 mod scene;
@@ -1743,12 +1744,34 @@ pub extern "C" fn gx_window_debug_info(handle: *mut c_void) -> *mut c_char {ffi_
     }
 })}
 
-/// 释放 gx_window_debug_info 返回的堆串。
+/// 释放 gx_window_debug_info / gx_window_perf_info 返回的堆串。
 #[no_mangle]
 #[cfg(not(target_os = "android"))]
 pub unsafe extern "C" fn gx_window_debug_free(ptr: *mut c_char) {ffi_guard!({
     if !ptr.is_null() {
         drop(CString::from_raw(ptr));
+    }
+})}
+
+/// Inspector 性能采样导出：最近帧的 CPU 耗时 / 图元数 / FPS 汇总（JSON）。
+/// 仅 GX_INSPECT=1 时采集；未启用返回 enabled:false。用 gx_window_debug_free 释放。
+#[no_mangle]
+#[cfg(not(target_os = "android"))]
+pub extern "C" fn gx_window_perf_info(handle: *mut c_void, limit: u32) -> *mut c_char {ffi_guard!(std::ptr::null_mut(), {
+    if handle.is_null() {
+        return CString::default().into_raw();
+    }
+    let backend = unsafe { &*(handle as *const Backend) };
+    let json = match backend.renderer.lock() {
+        Ok(slot) => match slot.as_ref() {
+            Some(r) => r.perf_json(limit as usize),
+            None => r#"{"enabled":false,"summary":{"samples":0,"fps":0,"cpu_avg_ms":0,"cpu_max_ms":0,"prims_avg":0},"frames":[]}"#.into(),
+        },
+        Err(_) => r#"{"enabled":false,"summary":{"samples":0,"fps":0,"cpu_avg_ms":0,"cpu_max_ms":0,"prims_avg":0},"frames":[]}"#.into(),
+    };
+    match CString::new(json) {
+        Ok(c) => c.into_raw(),
+        Err(_) => CString::default().into_raw(),
     }
 })}
 

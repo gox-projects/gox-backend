@@ -229,6 +229,9 @@ pub struct Renderer {
     /// 平台 Surface 提供者（见 SurfaceProvider）。必须声明在 surface 之后：
     /// drop 时 surface 先销毁，raw handle 来源最后销毁（安全契约）。
     provider: std::sync::Arc<dyn SurfaceProvider>,
+    /// Inspector 性能采样器。仅 GX_INSPECT=1 时 Some；发布路径 None（热路径只
+    /// 判一次 is_none，~1ns）。采样只读帧数据，不触碰场景树/不触发重绘。
+    perf: Option<crate::perf::Recorder>,
 }
 
 impl Renderer {
@@ -429,6 +432,7 @@ impl Renderer {
             focused_id: None,
             inspector_node: None,
             provider,
+            perf: crate::perf::Recorder::from_env(),
         }
     }
 
@@ -1079,6 +1083,10 @@ impl Renderer {
         let Some(scene) = self.scene.as_ref() else {
             return None;
         };
+        // Inspector 性能采样：start 放在确认有场景之后、一切 CPU 工作之前。
+        // perf=None 时 now() 仍调用一次（~20ns），但这是唯一开销；后续 record
+        // 是 is_none 判断，发布路径近乎零成本。
+        let perf_start = std::time::Instant::now();
         // transition：按当前时间推进动画。动画进行中必须逐帧重算（插值值在变）。
         let now_ms = self.anim_origin.elapsed().as_millis();
         self.animator.set_now(now_ms);
@@ -1301,7 +1309,47 @@ impl Renderer {
         // 需 &mut self 以 shape 标签 buffer；此时 src 已 clone、frame/text 为局部变量，
         // 不存在与 scene/display 借用冲突。
         self.apply_inspector_overlay(&mut frame, &mut text);
+        // Inspector 性能采样（旁路）：记录本帧 CPU 耗时 / 图元数 / 文本数 / 是否重建。
+        // 全部为只读数据，record 内部仅写环形缓冲，不触碰 scene、不请求重绘。
+        if let Some(perf) = self.perf.as_mut() {
+            perf.record(
+                perf_start,
+                frame.prims.len() as u32,
+                text.specs.len() as u32,
+                need_rebuild,
+            );
+        }
         Some((frame, text))
+    }
+
+    /// 导出 Inspector 性能采样（最近 limit 帧 + 汇总）。未启用时返回空帧数组。
+    /// 只读环形缓冲，不触碰场景树、不请求重绘。
+    pub fn perf_json(&self, limit: usize) -> String {
+        let Some(perf) = self.perf.as_ref() else {
+            return r#"{"enabled":false,"summary":{"samples":0,"fps":0,"cpu_avg_ms":0,"cpu_max_ms":0,"prims_avg":0},"frames":[]}"#.into();
+        };
+        let frames: Vec<serde_json::Value> = perf.latest(limit).iter().map(|s| {
+            serde_json::json!({
+                "seq": s.seq,
+                "cpu_ms": (s.cpu_ms * 100.0).round() / 100.0,
+                "interval_ms": (s.interval_ms * 100.0).round() / 100.0,
+                "prims": s.prims,
+                "texts": s.texts,
+                "rebuilt": s.rebuilt,
+            })
+        }).collect();
+        let sum = perf.summary();
+        serde_json::json!({
+            "enabled": true,
+            "summary": {
+                "samples": sum.samples,
+                "fps": (sum.fps * 10.0).round() / 10.0,
+                "cpu_avg_ms": (sum.cpu_avg_ms * 100.0).round() / 100.0,
+                "cpu_max_ms": sum.cpu_max_ms,
+                "prims_avg": (sum.prims_avg * 10.0).round() / 10.0,
+            },
+            "frames": frames,
+        }).to_string()
     }
 
     /// present 侧文本渲染：glyphon prepare → render → trim 背靠背原子配对。

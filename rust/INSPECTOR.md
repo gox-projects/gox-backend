@@ -137,6 +137,35 @@ gxprintfix -w ./dist          # 改写产物里的打印，源码保持纯净
 
 > 三项能力均可在 `inspectbridge.Options` 用 `NoWatchEvents` / `NoWatchPanics` 单独关闭（如事件太多要降噪）。
 
+## 调试能力（第二梯队 · 性能面板）
+
+Inspector 第三个 tab「性能」实时展示帧数据：大号 FPS、CPU 帧耗时（均值/峰值）、
+图元数、帧间隔、逐帧明细表 + 双曲线图（CPU ms / 帧间隔 ms）。
+
+**零开销设计**（实测数据见下）：
+- 采样器 `perf::Recorder` 仅 `GX_INSPECT=1` 时构造（`from_env`）；发布路径为
+  `None`，`prepare()` 热路径只多一次 `is_none()` 判断（~1ns）。
+- **旁路采样**：只在 `Renderer::prepare()` 末尾读帧数据（CPU 耗时 / 图元数 /
+  文本数 / 是否重建），写环形缓冲（120 帧，写满覆盖最旧），不碰场景树、
+  不触发重绘——静止窗口依旧「无脏停绘」，采样绝不制造帧。
+- 前端按需拉取：性能 tab 激活时每 700ms 走 `/api/perf` 增量读，不开启 tab 不渲染曲线。
+
+**采集指标**：
+| 指标 | 来源 | 说明 |
+|---|---|---|
+| CPU 帧耗时 | `prepare()` 首尾 `Instant` | 布局 + GpuFrame 构建 + 文本整形 |
+| 帧间隔 / FPS | 相邻帧 `prepare()` 入口时间差 | 1000/间隔；静止帧不计入均值 |
+| 绘制图元数 | `GpuFrame.prims.len()` | 近似 draw call |
+| 文本数 | `FrameText.specs.len()` | 本帧文本 buffer 数 |
+| 是否重建 | `need_rebuild` | false = 静止帧沿用上一帧 |
+
+**怎么用**：`GX_INSPECT=1 GX_DEMO_ANIM=1 go run ./cmd/inspectdemo`
+（demo 卡片 B 持续 blink 驱动重绘，否则静止窗口无帧可采），`gxinspect --live`
+打开后点「性能」tab。协议新增 `{"cmd":"perf","limit":N}` 与 HTTP `/api/perf?limit=N`。
+
+> 真实采样参考（demo 简单场景）：FPS 57、CPU 均值 0.14ms / 峰值 0.23ms、
+> 4 图元 / 4 文本、帧序号连续。性能面板本身开销 < 0.001%（每帧两次 Instant ~50ns）。
+
 ## 改动点
 
 | 层 | 文件 | 作用 |
@@ -149,13 +178,15 @@ gxprintfix -w ./dist          # 改写产物里的打印，源码保持纯净
 | 盒模型采集 | `rust/src/paint.rs`、`rust/src/render.rs` | `node_box_models` 并行采集 padding/border/margin；`debug_boxes_json` 导出 |
 | 事件钩子 | `go/window.go` | `Window.SetEventHook`，`postEvent` 入口非阻塞观察 |
 | panic 钩子 | `go/ffi.go`、`gox-core/runtime/app/host.go` | cgo 回调就地 recover + 全局 fault hook，`Fault` 带 Stack |
-| 前端 | `gox-capture/rust/web/inspector.html` | 盒模型 Computed 色块、`event` 过滤、多行堆栈显示 |
+| 性能采样 | `rust/src/perf.rs`、`rust/src/render.rs`、`rust/src/lib.rs` | 环形缓冲采样器；`prepare()` 旁路打点；`gx_window_perf_info` C ABI |
+| 性能桥接 | `go/ffi.go`、`go/window.go`、`go/inspectbridge/bridge.go` | `DebugPerf()` + `perf` TCP 命令 |
+| 前端 | `gox-capture/rust/web/inspector.html` | 盒模型 Computed 色块、`event` 过滤、多行堆栈、性能 tab + 双曲线 |
 | 示例 / 验证 | `go/cmd/inspectdemo`、`go/cmd/inspectverify`、`tests/e2e_inspector.sh` | 可运行示例 + 像素验证 + 端到端 |
 
 ## 协议（本地 TCP，JSON 行）
 
-客户端 → 应用：`ping` / `boxes`（取全部节点盒含 nid+坐标+padding/border/margin 四边）/ `select {node}` / `clear` / `logs {since}`（增量日志）。
-应用 → 客户端：`{"ok":true,...}`。断连即清蒙层。
+客户端 → 应用：`ping` / `boxes`（取全部节点盒含 nid+坐标+padding/border/margin 四边）/ `select {node}` / `clear` / `logs {since}`（增量日志）/ `perf {limit}`（最近 N 帧性能采样）。
+应用 → 客户端：`{"ok":true,...}`；perf 返回 `{"enabled":bool,"summary":{fps,cpu_avg_ms,...},"frames":[{seq,cpu_ms,interval_ms,prims,texts,rebuilt}]}`。断连即清蒙层。
 
 日志条目 `LogEntry`：`seq / level / msg / src / time`。level 取值 `log|info|warn|error|event|debug`；src 取值 `stdout|stderr|app|event|panic|inspect`。
 
@@ -166,3 +197,6 @@ bash tests/e2e_inspector.sh
 ```
 
 一键跑通三段：① 离屏渲染像素断言（选中区透亮、其余压暗、橙角标）；② Xvfb 真实窗口下 inspectdemo + gxinspect --live，点选后画面出蒙层（像素 diff）；③ 关掉 inspector 后蒙层自动消失（像素 diff）。
+
+第一梯队（盒模型/事件流/panic）：`make test-inspect-debug` → `bash tests/e2e_inspect_debug.sh`。
+第二梯队（性能面板）：`make test-inspect-perf` → `bash tests/e2e_inspect_perf.sh`，验证 TCP `perf` 命令 / HTTP `/api/perf` / 帧序号连续 / 前端三要素。
