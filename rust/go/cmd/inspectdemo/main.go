@@ -40,6 +40,14 @@ func appendBlock(ops []scene.Op, name, bg, label string) []scene.Op {
 	)
 }
 
+// demoOrder 演示"print 对象 → Console 直接展开"。
+type demoOrder struct {
+	ID     int      `json:"id"`
+	Name   string   `json:"name"`
+	Tags   []string `json:"tags"`
+	Active bool     `json:"active"`
+}
+
 func build() *scene.Instance {
 	ops := []scene.Op{
 		{Code: scene.OpElem, Arg: "div"},
@@ -102,6 +110,11 @@ func main() {
 			// 应用照常 fmt.Println —— stdout 已被调试桥接管，自动进 inspector Console。
 			// 业务代码无需改成 inspectbridge.Log()，这就是零改用的日志体验。
 			fmt.Println("inspectdemo 启动完成，调试桥就绪")
+
+			// print 对象：用 inspectbridge.Print，对象独占一行输出 JSON，Console 里可直接展开。
+			fmt.Println("当前订单：")
+			inspectbridge.Print(demoOrder{ID: 1001, Name: "MacBook Pro", Tags: []string{"数码", "热销"}, Active: true})
+
 			go func() {
 				msgs := []string{
 					"render frame #120 · 6 nodes, 0 dirty",
@@ -113,7 +126,12 @@ func main() {
 				defer t.Stop()
 				i := 0
 				for range t.C {
-					fmt.Println(msgs[i%len(msgs)]) // 直接打印即可
+					if i%3 == 2 {
+						// 周期性打印一个结构化对象，Console 里可展开对比。
+						inspectbridge.Print(map[string]any{"frame": 120 + i, "fps": 60, "dirty": false})
+					} else {
+						fmt.Println(msgs[i%len(msgs)]) // 普通文本直接打印
+					}
 					i++
 				}
 			}()
