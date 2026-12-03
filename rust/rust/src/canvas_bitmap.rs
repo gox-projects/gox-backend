@@ -95,6 +95,14 @@ struct BitmapSurface {
     cursor: usize,
     /// 命令流前缀指纹（用于检测画布被重置/尺寸变化——此时清空重画）。
     signature: u64,
+    /// 位图代数：仅在真正执行了新命令（cursor 前进）或重置时自增。
+    /// 渲染层用它作为纹理 content key 的成分——静止帧代数不变 ⇒ 内容键不变 ⇒
+    /// GPU 端 (id,key) 去重生效，零纹理上传。P1-2：旧实现用逐帧递增的 rebuild_gen，
+    /// 导致即使一像素没变也每帧全量重传。
+    revision: u64,
+    /// 上次导出的像素 Arc 缓存：cursor 未前进时直接复用，避免每帧 O(W×H) 的
+    /// to_vec() 堆拷贝（P1-2 性能项）。像素只在 revision 自增时重建。
+    cached_px: Option<Arc<Vec<u8>>>,
 }
 
 /// 所有 canvas 节点的持久位图，按 node_id 索引。
@@ -107,6 +115,24 @@ fn bitmaps() -> &'static Mutex<HashMap<String, BitmapSurface>> {
 }
 
 use std::sync::Mutex;
+
+/// P2-6：释放单个节点的持久位图（页面切走 / canvas 节点 unmount 时调用）。
+/// 返回是否确实移除了一块位图。
+pub fn release(node_id: &str) -> bool {
+    match bitmaps().lock() {
+        Ok(mut map) => map.remove(node_id).is_some(),
+        Err(_) => false, // 锁 poison：不 panic，交给后续 retain 清理
+    }
+}
+
+/// P2-6：淘汰本帧不再引用的位图。渲染层每帧传入活跃 canvas_id 集合，
+/// 已销毁/切走的节点其 Pixmap 常驻内存会被回收。只淘汰不在 active 中的项，
+/// 活跃节点零开销（一次 HashMap retain）。
+pub fn retain_active(active: &std::collections::HashSet<String>) {
+    if let Ok(mut map) = bitmaps().lock() {
+        map.retain(|id, _| active.contains(id));
+    }
+}
 
 /// 计算命令流的前置签名：取前几条命令的 op+几何，用于检测画布重置。
 /// 只取前 4 条足够识别「命令流从头开始且内容不同」的情况，成本低。
@@ -128,13 +154,22 @@ fn stream_signature(cmds: &[BitmapCmd]) -> u64 {
 /// 确保指定节点有一块 w×h 的位图；尺寸变化或签名变化时重置。
 fn ensure_surface(id: &str, w: u32, h: u32, sig: u64) -> Option<()> {
     let mut map = bitmaps().lock().ok()?;
-    let need_reset = match map.get(id) {
-        None => true,
-        Some(s) => s.pixmap.width() != w || s.pixmap.height() != h || s.signature != sig,
+    let (need_reset, old_revision) = match map.get(id) {
+        None => (true, 0),
+        Some(s) => (
+            s.pixmap.width() != w || s.pixmap.height() != h || s.signature != sig,
+            s.revision,
+        ),
     };
     if need_reset {
         let pixmap = tiny_skia::Pixmap::new(w, h)?;
-        map.insert(id.to_string(), BitmapSurface { pixmap, cursor: 0, signature: sig });
+        // revision 跨重置单调递增：签名变化（含命令追加进入前 4 条）导致画布
+        // 全量重画时，content key 必须随之变化，否则 GPU (id,key) 去重会误判
+        // 「内容未变」而跳过上传，画面停留在旧像素。旧实现 revision 从 0 重来
+        // 会与更早的代数碰撞。
+        map.insert(id.to_string(), BitmapSurface {
+            pixmap, cursor: 0, signature: sig, revision: old_revision, cached_px: None,
+        });
     }
     Some(())
 }
@@ -319,13 +354,18 @@ fn exec_cmd(pm: &mut tiny_skia::Pixmap, c: &BitmapCmd) {
 }
 
 /// 获取节点的位图 RGBA 数据（渲染管线把它当纹理上传）。
-/// 返回 (宽, 高, Arc<Vec<u8>>)。失败返回 None（render.rs 回退 v1）。
+/// 返回 (宽, 高, Arc<Vec<u8>>, 位图代数 revision)。失败返回 None（render.rs 回退 v1）。
+///
+/// P1-2 性能契约：命令游标未前进且缓存存在时，直接复用上次导出的 Arc，
+/// 既不重新执行绘制，也不做 O(W×H) 的 to_vec()/hash；revision 保持不变，
+/// 渲染层据此复用同一纹理 content key，GPU 端零上传。只有真正画了新像素
+/// （新命令 / 画布重置）才 revision+=1 并刷新缓存。
 pub fn surface_pixels(
     node_id: &str,
     cmds: &[BitmapCmd],
     w: u32,
     h: u32,
-) -> Option<(u32, u32, Arc<Vec<u8>>)> {
+) -> Option<(u32, u32, Arc<Vec<u8>>, u64)> {
     if cmds.is_empty() || w == 0 || h == 0 {
         return None;
     }
@@ -336,12 +376,18 @@ pub fn surface_pixels(
     let surf = map.get_mut(node_id)?;
     // 增量执行：只画游标之后的新命令；命令流缩短（画布重置）时从头重画。
     let start = if cmds.len() >= surf.cursor { surf.cursor } else { 0 };
-    for c in &cmds[start..] {
-        exec_cmd(&mut surf.pixmap, c);
+    let has_new = start < cmds.len() || surf.cached_px.is_none();
+    if has_new {
+        for c in &cmds[start..] {
+            exec_cmd(&mut surf.pixmap, c);
+        }
+        surf.cursor = cmds.len();
+        surf.revision = surf.revision.wrapping_add(1);
+        surf.cached_px = Some(Arc::new(surf.pixmap.data().to_vec()));
     }
-    surf.cursor = cmds.len();
-
-    Some((w, h, Arc::new(surf.pixmap.data().to_vec())))
+    // 静止帧：has_new=false，直接 clone 缓存 Arc（O(1)），revision 不变。
+    let px = surf.cached_px.clone()?;
+    Some((w, h, px, surf.revision))
 }
 
 #[cfg(test)]
@@ -396,13 +442,13 @@ mod tests {
         };
         // 帧1：红块在 x=0。
         let f1 = vec![c("fillRect", 0.0, "#f00")];
-        let (_, _, p1) = surface_pixels(id, &f1, 20, 10).unwrap();
+        let (_, _, p1, _) = surface_pixels(id, &f1, 20, 10).unwrap();
         assert!(p1[(2 * 20 + 2) * 4 + 3] > 0, "帧1 红块应落在 (2,2)");
 
         // 帧2：追加绿块在 x=10，红块仍在。
         let mut f2 = f1.clone();
         f2.push(c("fillRect", 10.0, "#0f0"));
-        let (_, _, p2) = surface_pixels(id, &f2, 20, 10).unwrap();
+        let (_, _, p2, _) = surface_pixels(id, &f2, 20, 10).unwrap();
         assert!(p2[(2 * 20 + 2) * 4 + 3] > 0, "帧2 红块应保留（跨帧持久）");
         assert!(p2[(2 * 20 + 12) * 4 + 3] > 0, "帧2 绿块应出现在 (12,2)");
 
@@ -411,7 +457,7 @@ mod tests {
         f3.push(decode(
             r##"[{"op":"clearRect","m":{"a":1,"d":1},"alpha":1,"x":0,"y":0,"w":6,"h":6}]"##,
         )[0].clone());
-        let (_, _, p3) = surface_pixels(id, &f3, 20, 10).unwrap();
+        let (_, _, p3, _) = surface_pixels(id, &f3, 20, 10).unwrap();
         assert_eq!(p3[(2 * 20 + 2) * 4 + 3], 0, "帧3 左侧红块应被 clearRect 擦除");
         assert!(p3[(2 * 20 + 12) * 4 + 3] > 0, "帧3 右侧绿块应保留（局部擦除不误伤）");
     }
@@ -425,5 +471,55 @@ mod tests {
         exec_cmd(&mut pm, &a[0]);
         exec_cmd(&mut pm, &b[0]);
         assert!(pm.data().iter().any(|&x| x != 0));
+    }
+
+    /// P2-6 回归：release 与 retain_active 必须回收节点位图，不常驻内存。
+    #[test]
+    fn release_and_retain_evict_bitmaps() {
+        let id = "test_evict_unique_node";
+        let f = decode(r##"[{"op":"fillRect","m":{"a":1,"d":1},"alpha":1,"x":0,"y":0,"w":5,"h":5,"fill":"#f00"}]"##);
+        assert!(surface_pixels(id, &f, 20, 10).is_some(), "应先建立位图");
+        assert!(bitmaps().lock().unwrap().contains_key(id), "位图应已登记");
+
+        // retain_active 不含该节点 → 淘汰。
+        let active: std::collections::HashSet<String> = std::collections::HashSet::new();
+        retain_active(&active);
+        assert!(!bitmaps().lock().unwrap().contains_key(id), "未被活跃引用的位图应被回收");
+    }
+
+    #[test]
+    fn release_single_node() {
+        let id = "test_release_single_node";
+        let f = decode(r##"[{"op":"fillRect","m":{"a":1,"d":1},"alpha":1,"x":0,"y":0,"w":5,"h":5,"fill":"#0f0"}]"##);
+        assert!(surface_pixels(id, &f, 20, 10).is_some());
+        assert!(release(id), "release 应报告确实移除了位图");
+        assert!(!release(id), "重复 release 应返回 false");
+    }
+
+    /// P1-2 回归：静止帧（命令无新增）必须 revision 不变 + Arc 指针复用，
+    /// 使渲染层 content key 稳定、GPU 零重传；新增命令才推进代数。
+    #[test]
+    fn idle_frames_reuse_revision_and_arc() {
+        let id = "test_idle_revision_unique_node";
+        let f1 = decode(r##"[{"op":"fillRect","m":{"a":1,"d":1},"alpha":1,"x":0,"y":0,"w":5,"h":5,"fill":"#f00"}]"##);
+        let (_, _, p1, rev1) = surface_pixels(id, &f1, 20, 10).unwrap();
+
+        // 同一命令流重复取 5 次（模拟静止帧）：revision 与 Arc 指针都不变。
+        for _ in 0..5 {
+            let (_, _, p_idle, rev_idle) = surface_pixels(id, &f1, 20, 10).unwrap();
+            assert_eq!(rev_idle, rev1, "静止帧 revision 不应变化");
+            assert!(
+                Arc::ptr_eq(&p_idle, &p1),
+                "静止帧应复用同一 Arc（零 to_vec 拷贝）"
+            );
+        }
+
+        // 追加新命令 → revision 递增、像素缓冲换新。
+        let mut f2 = f1.clone();
+        f2.push(decode(
+            r##"[{"op":"fillRect","m":{"a":1,"d":1},"alpha":1,"x":10,"y":0,"w":5,"h":5,"fill":"#0f0"}]"##,
+        )[0].clone());
+        let (_, _, _, rev2) = surface_pixels(id, &f2, 20, 10).unwrap();
+        assert_eq!(rev2, rev1 + 1, "新增命令后 revision 应 +1");
     }
 }

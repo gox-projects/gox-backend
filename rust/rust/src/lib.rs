@@ -10,8 +10,9 @@
 //! 线程模型（P4 目标态）：事件循环在 gx_window_new 创建、由 gx_window_pump 在
 //! Host 主循环 goroutine 上逐轮非阻塞泵（winit pump_events 嵌入宿主 API）；
 //! 创建与泵同线程（Handle.Render → Handle.Run 串行约定保证）。不再有自驱
-//! gx_window_run 阻塞循环；多窗口 = 多窗口各持一个事件循环实例，由同一 Host
-//! 主循环交替泵（单一 UI Loop 不变量在 Go 侧 Host 实现）。
+//! gx_window_pump 非阻塞拉模式（无 gx_window_run 阻塞循环）；多窗口 = 多窗口
+//! 各持一个事件循环实例，由同一 Host 主循环交替泵（单一 UI Loop 不变量在 Go
+//! 侧 Host 实现）。全部 C ABI 导出经 ffi_guard! 包裹，panic 转安全错误码。
 //!
 //! 帧传输与生命周期（评审 P0）：
 //!   - draw() 把帧 push 进 FIFO 队列并通过 EventLoopProxy 唤醒事件循环；事件循环
@@ -69,6 +70,32 @@ use winit::{
     platform::pump_events::EventLoopExtPumpEvents,
     window::Window,
 };
+
+/// P2-4：C ABI panic 兜底。Rust 1.81+ 起 extern "C" 内 unwind 会直接 abort
+/// 整个宿主进程；此宏把函数体包进 catch_unwind，panic 时返回一个类型匹配的
+/// 安全默认值（错误码 / null / 0），绝不跨 FFI 边界 unwind。
+///
+/// 用法：`ffi_guard!(-1, { ...原函数体... })`；body 内的 `return x;` 从闭包返回，
+/// 语义等价。`gx_window_pump` 有自己的 catch_unwind（需保留 el_slot 恢复逻辑），
+/// 不套此宏。
+macro_rules! ffi_guard {
+    ($default:expr, $body:block) => {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| $body)) {
+            Ok(v) => v,
+            Err(_) => {
+                eprintln!("[rust-backend] FFI panic caught, returning safe default");
+                $default
+            }
+        }
+    };
+    // void 返回：吞掉 panic，仅记日志。
+    ($body:block) => {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| $body)) {
+            Ok(()) => {}
+            Err(_) => eprintln!("[rust-backend] FFI panic caught in void export"),
+        }
+    };
+}
 
 #[cfg(not(target_os = "android"))]
 /// winit 平台适配层（BACKEND_ARCHITECTURE_V2 §七）：把 winit Window 适配成
@@ -324,15 +351,24 @@ impl PresentHub {
 
     /// 节流门：渲染线程仍有未完成帧时等待其上屏（最多 100ms，异常兜底）。
     fn wait_present_idle(&self) {
-        if !self.busy.load(std::sync::atomic::Ordering::Relaxed) {
+        if !self.busy.load(std::sync::atomic::Ordering::Acquire) {
             return;
         }
         let g = self.idle_mu.lock().unwrap();
         let _ = self.idle.wait_timeout_while(
             g,
             std::time::Duration::from_millis(100),
-            |_| self.busy.load(std::sync::atomic::Ordering::Relaxed),
+            |_| self.busy.load(std::sync::atomic::Ordering::Acquire),
         );
+    }
+
+    /// P2-5：present 完成后置 idle 并通知等待方。必须在持有 idle_mu 时
+    /// notify_all——否则等待方在「释放锁→实际挂起」之间会漏掉通知，只能等
+    /// 满 100ms 超时（60/120fps 下 6~12 帧的可见抖动）。持锁通知消除丢唤醒。
+    fn mark_idle(&self) {
+        let _g = self.idle_mu.lock().unwrap();
+        self.busy.store(false, std::sync::atomic::Ordering::Release);
+        self.idle.notify_all();
     }
 
     /// 提交一帧给渲染线程（prepare 完成后调用）。
@@ -340,7 +376,7 @@ impl PresentHub {
         // busy 在 submit 时即置位（而非 present 线程 recv 后）：gx_window_draw
         // 的节流门从 submit 起就拦住下一帧，覆盖 submit→recv 的空窗——
         // 旧实现该窗口内 busy=false，节流门放行导致通道积压多帧。
-        self.busy.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.busy.store(true, std::sync::atomic::Ordering::Release);
         if let Some(tx) = self.tx.lock().unwrap().as_ref() {
             let _ = tx.send(PresentMsg::Frame(frame, text));
         }
@@ -461,9 +497,7 @@ fn present_loop(
                             s.configure(&g.device, &cfg);
                         }
                     }
-                    hub.busy
-                        .store(false, std::sync::atomic::Ordering::Relaxed);
-                    hub.idle.notify_all();
+                    hub.mark_idle();
                     continue;
                 };
                 let view = tex.texture.create_view(&Default::default());
@@ -508,9 +542,7 @@ fn present_loop(
                     }
                 }
                 tex.present();
-                hub.busy
-                    .store(false, std::sync::atomic::Ordering::Relaxed);
-                hub.idle.notify_all();
+                hub.mark_idle();
             }
         }
     }
@@ -559,6 +591,13 @@ struct Backend {
     /// 鼠标穿透模式（MousePassthrough）：0=关 1=整窗 2=区域级。窗口未创建时先
     /// 缓存，resumed 应用整窗级；区域级由每帧 RedrawRequested 用内容矩形应用。
     passthrough: Arc<std::sync::atomic::AtomicU8>,
+    /// IME 允许标志（0=关 1=开）：默认关，只在文本输入节点获焦时由
+    /// gx_window_set_ime_allowed 打开。旧实现建窗即无条件 set_ime_allowed(true)，
+    /// 导致画布/按钮焦点也吞键（P1-3）。窗口未创建时先缓存，resumed 应用。
+    ime_allowed: Arc<std::sync::atomic::AtomicU8>,
+    /// IME 候选框锚点（物理像素 x,y,w,h）：Go 侧在输入框 focus 时下发 caret
+    /// 矩形。窗口未创建时先缓存，resumed / ABI 调用时应用到 winit。
+    ime_cursor: Arc<Mutex<(f32, f32, f32, f32)>>,
     /// winit 窗口共享槽：resumed 创建后填充；pump Exit 清空（与 renderer 槽同契约）。
     #[cfg(not(target_os = "android"))]
     window: Arc<Mutex<Option<Arc<Window>>>>,
@@ -578,9 +617,9 @@ unsafe impl Sync for Backend {}
 
 #[cfg(not(target_os = "android"))]
 #[no_mangle]
-pub extern "C" fn gx_window_new(width: c_int, height: c_int, title: *const c_char) -> *mut c_void {
+pub extern "C" fn gx_window_new(width: c_int, height: c_int, title: *const c_char) -> *mut c_void {ffi_guard!(std::ptr::null_mut(), {
     gx_window_new_ex(width, height, title, -1, 0, 0, 0.0)
-}
+})}
 
 unsafe fn cstr(s: *const c_char) -> String {
     if s.is_null() {
@@ -601,7 +640,7 @@ pub extern "C" fn gx_window_new_ex(
     transparent: c_int,
     always_on_top: c_int,
     opacity: f32,
-) -> *mut c_void {
+) -> *mut c_void {ffi_guard!(std::ptr::null_mut(), {
     let title_str = unsafe { cstr(title) };
     // 事件循环在创建时建立（P4 目标态：gx_window_new 创建、gx_window_pump 泵），
     // proxy 注入提前到创建期——draw/close 从第一帧起即可跨线程唤醒。
@@ -612,6 +651,8 @@ pub extern "C" fn gx_window_new_ex(
         hub: PresentHub::new(),
         vsync: Arc::new(std::sync::atomic::AtomicU8::new(0)),
         passthrough: Arc::new(std::sync::atomic::AtomicU8::new(0)),
+        ime_allowed: Arc::new(std::sync::atomic::AtomicU8::new(0)),
+        ime_cursor: Arc::new(Mutex::new((0.0, 0.0, 0.0, 0.0))),
         window: Arc::new(Mutex::new(None)),
         queue: Arc::new(Mutex::new(FrameQueue::new())),
         cb: Arc::new(Mutex::new(None)),
@@ -639,7 +680,7 @@ pub extern "C" fn gx_window_new_ex(
     // Arc::into_raw：handle 是一份强引用的原始指针。pump 期间借用（不改计数），
     // destroy 时 Arc::from_raw 释放。close 不释放，避免 pump 仍在使用时 UAF。
     Arc::into_raw(Arc::new(backend)) as *mut c_void
-}
+})}
 
 /// 传入二进制帧。一次 memcpy 入 FIFO 队列，并唤醒事件循环请求重绘。
 /// 返回 0=ok, 1=参数错, 2=窗口已请求关闭（调用方应停止提交）。
@@ -647,7 +688,7 @@ pub extern "C" fn gx_window_new_ex(
 /// 队列保序（评审 P0）：每帧都入队，redraw 时 drain 全部按序 apply。这样即便
 /// Go Host 连续提交多个增量帧、事件循环尚未消费，也不会因单槽覆盖丢失中间帧。
 #[no_mangle]
-pub extern "C" fn gx_window_draw(handle: *mut c_void, buf: *const c_uchar, len: c_int) -> c_int {
+pub extern "C" fn gx_window_draw(handle: *mut c_void, buf: *const c_uchar, len: c_int) -> c_int {ffi_guard!(-1, {
     if handle.is_null() || buf.is_null() || len <= 0 {
         return 1;
     }
@@ -666,13 +707,13 @@ pub extern "C" fn gx_window_draw(handle: *mut c_void, buf: *const c_uchar, len: 
     q.enqueue(owned);
     q.wake(GxEvent::Wake); // 合并 wake，避免高频帧堆积
     0
-}
+})}
 
 /// 帧队列诊断指标（评审 P1）：写入 out[0..5] =
 /// [submitted, applied, peak_pending, overload_events, max_latency_ms]。
 /// out 必须指向至少 5 个 u64 的可写内存。返回 0 表示成功。
 #[no_mangle]
-pub extern "C" fn gx_window_frame_stats(handle: *mut c_void, out: *mut u64) -> c_int {
+pub extern "C" fn gx_window_frame_stats(handle: *mut c_void, out: *mut u64) -> c_int {ffi_guard!(-1, {
     if handle.is_null() || out.is_null() {
         return 1;
     }
@@ -685,13 +726,13 @@ pub extern "C" fn gx_window_frame_stats(handle: *mut c_void, out: *mut u64) -> c
         }
     }
     0
-}
+})}
 
 /// 过载恢复查询（BACKEND_ARCHITECTURE_V2 §六.2）：队列过载背压丢弃未消费帧后
 /// 返回 1（读后清零），Go Host 收到 1 后下一帧必须以 FullSync（全量 Root）重建
 /// Rust 镜像。无过载返回 0。
 #[no_mangle]
-pub extern "C" fn gx_window_take_fullsync(handle: *mut c_void) -> c_int {
+pub extern "C" fn gx_window_take_fullsync(handle: *mut c_void) -> c_int {ffi_guard!(-1, {
     if handle.is_null() {
         return -1;
     }
@@ -702,17 +743,17 @@ pub extern "C" fn gx_window_take_fullsync(handle: *mut c_void) -> c_int {
     } else {
         0
     }
-}
+})}
 
 #[no_mangle]
-pub extern "C" fn gx_window_set_event_cb(handle: *mut c_void, cb: EventCallback, ctx: *mut c_void) {
+pub extern "C" fn gx_window_set_event_cb(handle: *mut c_void, cb: EventCallback, ctx: *mut c_void) {ffi_guard!({
     if handle.is_null() {
         return;
     }
     let backend = unsafe { &*(handle as *const Backend) };
     *backend.cb.lock().unwrap() = cb;
     *backend.cb_ctx.lock().unwrap() = ctx;
-}
+})}
 
 #[cfg(not(target_os = "android"))]
 /// 构造 winit 应用状态（跨 pump 持久；首次 pump 时创建）。
@@ -738,6 +779,8 @@ fn winit_app_for(backend: &Backend) -> WinitApp {
         hover_cursor: String::new(),
         vsync: backend.vsync.clone(),
         passthrough: backend.passthrough.clone(),
+        ime_allowed: backend.ime_allowed.clone(),
+        ime_cursor: backend.ime_cursor.clone(),
         win_slot: backend.window.clone(),
     }
 }
@@ -846,6 +889,9 @@ struct WinitApp {
     vsync: Arc<std::sync::atomic::AtomicU8>,
     /// 鼠标穿透模式（MousePassthrough）：0=关 1=整窗 2=区域级（帧后应用）。
     passthrough: Arc<std::sync::atomic::AtomicU8>,
+    /// IME 允许标志与候选框锚点（与 Backend 共享）：resumed 创建窗口后应用。
+    ime_allowed: Arc<std::sync::atomic::AtomicU8>,
+    ime_cursor: Arc<Mutex<(f32, f32, f32, f32)>>,
     /// Backend 的窗口共享槽（Arc 克隆）：resumed 填充、Exit 清空，供 C ABI 访问。
     win_slot: Arc<Mutex<Option<Arc<Window>>>>,
 }
@@ -876,7 +922,19 @@ impl winit::application::ApplicationHandler<GxEvent> for WinitApp {
             attrs = attrs.with_window_level(winit::window::WindowLevel::AlwaysOnTop);
         }
         let window = Arc::new(el.create_window(attrs).expect("create window"));
-        window.set_ime_allowed(true);
+        // P1-3：不再建窗即无条件开 IME。默认关，只有文本输入节点获焦、
+        // Go 侧经 gx_window_set_ime_allowed(1) 才开启，避免画布/按钮焦点吞键。
+        let ime_on = self.ime_allowed.load(std::sync::atomic::Ordering::Relaxed) != 0;
+        window.set_ime_allowed(ime_on);
+        if ime_on {
+            let (x, y, w, h) = *self.ime_cursor.lock().unwrap();
+            if w > 0.0 && h > 0.0 {
+                window.set_ime_cursor_area(
+                    winit::dpi::PhysicalPosition::new(x as f64, y as f64),
+                    winit::dpi::PhysicalSize::new(w as f64, h as f64),
+                );
+            }
+        }
         self.window = Some(window.clone());
         // opacity: winit 0.30 无跨平台窗口级 opacity API（各平台扩展不一），
         // 透明效果请用 with_transparent + 场景节点的半透明 bg；此处不设置。
@@ -1242,7 +1300,9 @@ impl winit::application::ApplicationHandler<GxEvent> for WinitApp {
             }
             WindowEvent::Ime(ime) => match ime {
                 Ime::Enabled => fire(&self.cb, &self.cb_ctx, ev_json("ime_enabled")),
-                Ime::Disabled => {}
+                // P1-3：IME 被系统关闭也回报上层，避免 Go 侧焦点状态与 winit
+                // 实际状态脱节（上层可据此重置 caret / 重新申请）。
+                Ime::Disabled => fire(&self.cb, &self.cb_ctx, ev_json("ime_disabled")),
                 Ime::Preedit(s, _) => {
                     let ev = protocol::InputEvent {
                         kind: "ime_preedit".into(),
@@ -1423,7 +1483,7 @@ fn fire(cb: &Arc<Mutex<EventCallback>>, ctx: &Arc<Mutex<*mut c_void>>, json: &st
 /// 宿主观测到 gx_window_pump 返回 0 后调用 gx_window_destroy 释放。
 #[cfg(not(target_os = "android"))]
 #[no_mangle]
-pub extern "C" fn gx_window_close(handle: *mut c_void) {
+pub extern "C" fn gx_window_close(handle: *mut c_void) {ffi_guard!({
     if handle.is_null() {
         return;
     }
@@ -1433,7 +1493,7 @@ pub extern "C" fn gx_window_close(handle: *mut c_void) {
         q.shutdown = true;
         q.wake(GxEvent::Close);
     }
-}
+})}
 
 /// 真正释放 Backend（Arc::from_raw 归还调用方持有的那份强引用）。
 /// Go 侧必须在 gx_window_pump 返回 0（事件循环已退出）之后调用。
@@ -1441,7 +1501,7 @@ pub extern "C" fn gx_window_close(handle: *mut c_void) {
 /// Backend 析构（pump Exit 路径已清，这里覆盖「未泵即 destroy」的短生命周期）。
 #[cfg(not(target_os = "android"))]
 #[no_mangle]
-pub extern "C" fn gx_window_destroy(handle: *mut c_void) {
+pub extern "C" fn gx_window_destroy(handle: *mut c_void) {ffi_guard!({
     if !handle.is_null() {
         unsafe {
             let backend = Arc::from_raw(handle as *const Backend);
@@ -1458,7 +1518,7 @@ pub extern "C" fn gx_window_destroy(handle: *mut c_void) {
             drop(backend);
         }
     }
-}
+})}
 
 /// VSync 模式码 ↔ wgpu PresentMode（P4.5 VSyncControl）：
 /// 0=Fifo（默认，帧节奏对齐屏幕刷新率——真高刷路径）
@@ -1477,7 +1537,7 @@ fn vsync_mode(code: u8) -> wgpu::PresentMode {
 /// 返回 0=成功；1=surface 不支持该模式（保持原值，请求仍记录）；2=参数/句柄无效。
 #[cfg(not(target_os = "android"))]
 #[no_mangle]
-pub extern "C" fn gx_window_set_vsync(handle: *mut c_void, mode: c_int) -> c_int {
+pub extern "C" fn gx_window_set_vsync(handle: *mut c_void, mode: c_int) -> c_int {ffi_guard!(-1, {
     if handle.is_null() || !(0..=2).contains(&mode) {
         return 2;
     }
@@ -1497,18 +1557,18 @@ pub extern "C" fn gx_window_set_vsync(handle: *mut c_void, mode: c_int) -> c_int
     }
     backend.hub.apply_present_mode(m);
     0
-}
+})}
 
 /// 读取当前请求的 vsync 模式码（0/1/2；句柄无效返回 -1）。诊断用。
 #[no_mangle]
 #[cfg(not(target_os = "android"))]
-pub extern "C" fn gx_window_get_vsync(handle: *mut c_void) -> c_int {
+pub extern "C" fn gx_window_get_vsync(handle: *mut c_void) -> c_int {ffi_guard!(-1, {
     if handle.is_null() {
         return -1;
     }
     let backend = unsafe { &*(handle as *const Backend) };
     backend.vsync.load(std::sync::atomic::Ordering::Relaxed) as c_int
-}
+})}
 
 /// 鼠标穿透开关（MousePassthrough，整窗级）。enabled!=0 = 整窗穿透（点击落到
 /// 下层窗口）；0 = 恢复正常接收。
@@ -1518,7 +1578,7 @@ pub extern "C" fn gx_window_get_vsync(handle: *mut c_void) -> c_int {
 /// gx_window_set_vsync 的创建期语义一致，Go 侧可在 openEntry 装配段直接调用。
 #[no_mangle]
 #[cfg(not(target_os = "android"))]
-pub extern "C" fn gx_window_set_mouse_passthrough(handle: *mut c_void, mode: c_int) -> c_int {
+pub extern "C" fn gx_window_set_mouse_passthrough(handle: *mut c_void, mode: c_int) -> c_int {ffi_guard!(-1, {
     if handle.is_null() {
         return 1;
     }
@@ -1568,13 +1628,72 @@ pub extern "C" fn gx_window_set_mouse_passthrough(handle: *mut c_void, mode: c_i
             0
         }
     }
-}
+})}
+
+/// P1-3：按焦点开关 IME。Go 侧仅在文本输入节点获焦时传 on=1，失焦传 0。
+/// 窗口未创建时先缓存状态，resumed 建窗后应用。返回 0=ok，1=handle 空。
+#[cfg(not(target_os = "android"))]
+#[no_mangle]
+pub extern "C" fn gx_window_set_ime_allowed(handle: *mut c_void, on: c_int) -> c_int {ffi_guard!(-1, {
+    if handle.is_null() {
+        return 1;
+    }
+    let backend = unsafe { &*(handle as *const Backend) };
+    let allowed = if on != 0 { 1 } else { 0 };
+    backend
+        .ime_allowed
+        .store(allowed, std::sync::atomic::Ordering::Relaxed);
+    let win = backend.window.lock().unwrap().clone();
+    if let Some(w) = win {
+        w.set_ime_allowed(allowed != 0);
+        if allowed != 0 {
+            let (x, y, ww, hh) = *backend.ime_cursor.lock().unwrap();
+            if ww > 0.0 && hh > 0.0 {
+                w.set_ime_cursor_area(
+                    winit::dpi::PhysicalPosition::new(x as f64, y as f64),
+                    winit::dpi::PhysicalSize::new(ww as f64, hh as f64),
+                );
+            }
+        }
+    }
+    0
+})}
+
+/// P1-3：下发 IME 候选框锚点（caret 物理像素矩形 x,y,w,h）。
+/// Go 侧在输入框 focus / caret 移动时调用，winit 据此定位系统输入法候选窗，
+/// 修复「候选窗固定飘在窗口左上角」问题。返回 0=ok，1=handle 空。
+#[cfg(not(target_os = "android"))]
+#[no_mangle]
+pub extern "C" fn gx_window_set_ime_cursor_area(
+    handle: *mut c_void,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+) -> c_int {ffi_guard!(-1, {
+    if handle.is_null() {
+        return 1;
+    }
+    let backend = unsafe { &*(handle as *const Backend) };
+    *backend.ime_cursor.lock().unwrap() = (x, y, w, h);
+    let allowed = backend.ime_allowed.load(std::sync::atomic::Ordering::Relaxed) != 0;
+    let win = backend.window.lock().unwrap().clone();
+    if let (true, Some(win)) = (allowed, win) {
+        if w > 0.0 && h > 0.0 {
+            win.set_ime_cursor_area(
+                winit::dpi::PhysicalPosition::new(x as f64, y as f64),
+                winit::dpi::PhysicalSize::new(w as f64, h as f64),
+            );
+        }
+    }
+    0
+})}
 
 /// E2E 调试导出：{"win_w":..,"win_h":..,"boxes":[{label,testid,kind,x,y,w,h},...]}。
 /// 返回堆上 C 字符串，调用方用 gx_window_debug_free 释放；空场景返回 "boxes":[]。
 #[no_mangle]
 #[cfg(not(target_os = "android"))]
-pub extern "C" fn gx_window_debug_info(handle: *mut c_void) -> *mut c_char {
+pub extern "C" fn gx_window_debug_info(handle: *mut c_void) -> *mut c_char {ffi_guard!(std::ptr::null_mut(), {
     if handle.is_null() {
         return CString::default().into_raw();
     }
@@ -1590,16 +1709,16 @@ pub extern "C" fn gx_window_debug_info(handle: *mut c_void) -> *mut c_char {
         Ok(c) => c.into_raw(),
         Err(_) => CString::default().into_raw(),
     }
-}
+})}
 
 /// 释放 gx_window_debug_info 返回的堆串。
 #[no_mangle]
 #[cfg(not(target_os = "android"))]
-pub unsafe extern "C" fn gx_window_debug_free(ptr: *mut c_char) {
+pub unsafe extern "C" fn gx_window_debug_free(ptr: *mut c_char) {ffi_guard!({
     if !ptr.is_null() {
         drop(CString::from_raw(ptr));
     }
-}
+})}
 
 // ---- 剪贴板 C ABI（阶段 4 输入面：翻译层 Ctrl+C/V/X 消费）----
 //
@@ -1621,7 +1740,7 @@ fn clipboard() -> Option<&'static Mutex<arboard::Clipboard>> {
 /// 调用方必须用 gx_clipboard_free 释放（非借用，避免栈帧生命周期纠缠）。
 #[cfg(not(target_os = "android"))]
 #[no_mangle]
-pub extern "C" fn gx_clipboard_get() -> *mut c_char {
+pub extern "C" fn gx_clipboard_get() -> *mut c_char {ffi_guard!(std::ptr::null_mut(), {
     let text: String = {
         #[cfg(feature = "clipboard")]
         {
@@ -1637,21 +1756,21 @@ pub extern "C" fn gx_clipboard_get() -> *mut c_char {
         Ok(c) => c.into_raw(),
         Err(_) => CString::default().into_raw(),
     }
-}
+})}
 
 /// 释放 gx_clipboard_get 返回的堆串。
 #[no_mangle]
 #[cfg(not(target_os = "android"))]
-pub unsafe extern "C" fn gx_clipboard_free(ptr: *mut c_char) {
+pub unsafe extern "C" fn gx_clipboard_free(ptr: *mut c_char) {ffi_guard!({
     if !ptr.is_null() {
         drop(CString::from_raw(ptr));
     }
-}
+})}
 
 /// 写剪贴板文本（UTF-8，NUL 结尾）。返回 0 成功 / -1 失败（feature 关闭恒 -1）。
 #[cfg(not(target_os = "android"))]
 #[no_mangle]
-pub extern "C" fn gx_clipboard_set(text: *const c_char) -> i32 {
+pub extern "C" fn gx_clipboard_set(text: *const c_char) -> i32 {ffi_guard!(-1, {
     if text.is_null() {
         return -1;
     }
@@ -1675,12 +1794,12 @@ pub extern "C" fn gx_clipboard_set(text: *const c_char) -> i32 {
         let _ = text;
         -1
     }
-}
+})}
 
 #[no_mangle]
-pub extern "C" fn gx_window_version() -> *const c_char {
+pub extern "C" fn gx_window_version() -> *const c_char {ffi_guard!(std::ptr::null(), {
     b"gxbackend-rust 0.3.0 (GRX3 binary protocol)\0".as_ptr() as *const c_char
-}
+})}
 
 /// 编辑器字符 advance 实测（Go 侧 MeasureEditorAdvances 的底层）。
 /// family 是 CSS font-family 栈文本（如 "Consolas, monospace"），size 是字号 px。
@@ -1693,7 +1812,7 @@ pub extern "C" fn gx_measure_text_advances(
     size: c_int,
     narrow: *mut f32,
     wide: *mut f32,
-) -> c_int {
+) -> c_int {ffi_guard!(-1, {
     if narrow.is_null() || wide.is_null() {
         return 1;
     }
@@ -1704,7 +1823,7 @@ pub extern "C" fn gx_measure_text_advances(
         *wide = w;
     }
     0
-}
+})}
 
 /// 纯 CPU 管线基准：buf 是 GRX1 帧，重复 iters 次「解析→建树→Taffy 布局→指令生成」。
 /// 返回累计纳秒；解析失败返回 0。不含任何 GPU/窗口工作，供 cross-backend benchmark 调用。
@@ -1715,13 +1834,13 @@ pub extern "C" fn gx_bench_frame(
     width: f32,
     height: f32,
     iters: c_int,
-) -> u64 {
+) -> u64 {ffi_guard!(0, {
     if buf.is_null() || len <= 0 || iters <= 0 {
         return 0;
     }
     let slice = unsafe { std::slice::from_raw_parts(buf, len as usize) };
     render::bench_frame(slice, width, height, iters as u32).unwrap_or(0)
-}
+})}
 
 /// 缓存命中路径基准：同一棵树重复提交（签名不变 → 布局复用，只跑 emit）。
 /// 与 gx_bench_frame 的比值 = 纯绘制属性变化帧相对全量帧的加速比
@@ -1733,13 +1852,13 @@ pub extern "C" fn gx_bench_frame_cached(
     width: f32,
     height: f32,
     iters: c_int,
-) -> u64 {
+) -> u64 {ffi_guard!(0, {
     if buf.is_null() || len <= 0 || iters <= 0 {
         return 0;
     }
     let slice = unsafe { std::slice::from_raw_parts(buf, len as usize) };
     render::bench_frame_cached(slice, width, height, iters as u32).unwrap_or(0)
-}
+})}
 
 // ---- 镜像一致性探针（纯 CPU，不依赖窗口/GPU）----
 //
@@ -1767,17 +1886,17 @@ fn mirror() -> &'static Mutex<MirrorSession> {
 
 /// 重置镜像会话（清空基线树与计数）。
 #[no_mangle]
-pub extern "C" fn gx_mirror_reset() {
+pub extern "C" fn gx_mirror_reset() {ffi_guard!({
     let mut m = mirror().lock().unwrap();
     m.scene = None;
     m.applied = 0;
     m.failed = 0;
-}
+})}
 
 /// 喂一帧到镜像：GRX1 全量重建，GRX2 增量打补丁（与 Renderer::apply_frame 同源）。
 /// 返回 0=成功应用，1=无基线时收到增量，2=无法解析。
 #[no_mangle]
-pub extern "C" fn gx_mirror_apply(buf: *const c_uchar, len: c_int) -> c_int {
+pub extern "C" fn gx_mirror_apply(buf: *const c_uchar, len: c_int) -> c_int {ffi_guard!(-1, {
     if buf.is_null() || len <= 0 {
         return 2;
     }
@@ -1804,22 +1923,22 @@ pub extern "C" fn gx_mirror_apply(buf: *const c_uchar, len: c_int) -> c_int {
     }
     m.failed += 1;
     2
-}
+})}
 
 /// 返回镜像节点总数（含 root）。无镜像返回 0。
 #[no_mangle]
-pub extern "C" fn gx_mirror_node_count() -> c_int {
+pub extern "C" fn gx_mirror_node_count() -> c_int {ffi_guard!(-1, {
     fn count(n: &crate::scene::SceneNode) -> i32 {
         1 + n.children.iter().map(count).sum::<i32>()
     }
     let m = mirror().lock().unwrap();
     m.scene.as_ref().map(count).unwrap_or(0)
-}
+})}
 
 /// 把镜像扁平化为 "id:text\n..." 写入调用方缓冲，返回写入字节数（不含结尾 0）。
 /// 缓冲不足时返回 -1。供 Go 侧做内容级一致性断言。
 #[no_mangle]
-pub extern "C" fn gx_mirror_dump(out: *mut c_char, cap: c_int) -> c_int {
+pub extern "C" fn gx_mirror_dump(out: *mut c_char, cap: c_int) -> c_int {ffi_guard!(-1, {
     if out.is_null() || cap <= 0 {
         return -1;
     }
@@ -1851,14 +1970,14 @@ pub extern "C" fn gx_mirror_dump(out: *mut c_char, cap: c_int) -> c_int {
         *out.add(bytes.len()) = 0;
     }
     bytes.len() as c_int
-}
+})}
 
 /// 返回成功/失败应用次数（编码为 applied<<32 | failed），供测试断言恢复路径。
 #[no_mangle]
-pub extern "C" fn gx_mirror_counts() -> u64 {
+pub extern "C" fn gx_mirror_counts() -> u64 {ffi_guard!(0, {
     let m = mirror().lock().unwrap();
     ((m.applied as u64) << 32) | (m.failed & 0xFFFF_FFFF)
-}
+})}
 
 // ---------- GPU Offscreen：真实场景树 → 真实 GPU 离屏渲染 → 像素回读 ----------
 //
@@ -1877,7 +1996,7 @@ pub extern "C" fn gx_offscreen_render_scene(
     buf: *const c_uchar, len: c_int,
     w: c_int, h: c_int, dpr: f32,
     out: *mut c_uchar, cap: c_int,
-) -> c_int {
+) -> c_int {ffi_guard!(-1, {
     if buf.is_null() || out.is_null() || len <= 0 || w <= 0 || h <= 0 {
         return 1;
     }
@@ -1911,7 +2030,7 @@ pub extern "C" fn gx_offscreen_render_scene(
     }
     unsafe { std::ptr::copy_nonoverlapping(rgba.as_ptr(), out, rgba.len()) };
     0
-}
+})}
 
 /// GPU 离屏导出全节点布局盒（probe 位置断言用）。
 ///
@@ -1928,7 +2047,7 @@ pub extern "C" fn gx_offscreen_render_scene(
 pub extern "C" fn gx_offscreen_node_boxes(
     buf: *const c_uchar, len: c_int,
     w: c_int, h: c_int, dpr: f32,
-) -> *mut c_char {
+) -> *mut c_char {ffi_guard!(std::ptr::null_mut(), {
     if buf.is_null() || len <= 0 || w <= 0 || h <= 0 {
         return CString::default().into_raw();
     }
@@ -1962,7 +2081,7 @@ pub extern "C" fn gx_offscreen_node_boxes(
         Ok(s) => CString::new(s).unwrap_or_default().into_raw(),
         Err(_) => CString::default().into_raw(),
     }
-}
+})}
 
 // Android 上 probe 离屏导出不参与主渲染链路，但 Go 侧 ffi.go 无条件引用这两个符号。
 // 若在 Android 静态库中缺失，libgoandroid.so 会留下 undefined 符号导致 dlopen 失败
@@ -1973,27 +2092,27 @@ pub extern "C" fn gx_offscreen_node_boxes(
 pub extern "C" fn gx_offscreen_node_boxes(
     _buf: *const c_uchar, _len: c_int,
     _w: c_int, _h: c_int, _dpr: f32,
-) -> *mut c_char {
+) -> *mut c_char {ffi_guard!(std::ptr::null_mut(), {
     CString::default().into_raw()
-}
+})}
 
 /// 释放 gx_offscreen_node_boxes 返回的堆串。
 #[no_mangle]
 #[cfg(not(target_os = "android"))]
-pub unsafe extern "C" fn gx_offscreen_boxes_free(ptr: *mut c_char) {
+pub unsafe extern "C" fn gx_offscreen_boxes_free(ptr: *mut c_char) {ffi_guard!({
     if !ptr.is_null() {
         drop(CString::from_raw(ptr));
     }
-}
+})}
 
 // Android 存根：与上面的空 node_boxes 配对，正确释放其返回的空 C 串。
 #[no_mangle]
 #[cfg(target_os = "android")]
-pub unsafe extern "C" fn gx_offscreen_boxes_free(ptr: *mut c_char) {
+pub unsafe extern "C" fn gx_offscreen_boxes_free(ptr: *mut c_char) {ffi_guard!({
     if !ptr.is_null() {
         drop(CString::from_raw(ptr));
     }
-}
+})}
 
 /// L4 原生输入链路：用真实 Renderer 命中测试把「物理坐标」翻译成 InputEvent。
 ///
@@ -2013,7 +2132,7 @@ pub extern "C" fn gx_native_hit(
     buf: *const c_uchar, len: c_int,
     w: c_int, h: c_int, dpr: f32,
     kind: *const c_char, x: f32, y: f32, value: *const c_char,
-) -> *mut c_char {
+) -> *mut c_char {ffi_guard!(std::ptr::null_mut(), {
     if buf.is_null() || len <= 0 || w <= 0 || h <= 0 || kind.is_null() {
         return CString::default().into_raw();
     }
@@ -2053,7 +2172,7 @@ pub extern "C" fn gx_native_hit(
         Ok(s) => CString::new(s).unwrap_or_default().into_raw(),
         Err(_) => CString::default().into_raw(),
     }
-}
+})}
 
 // Android 存根：仅满足 Go 侧 ffi.go 链接，probe 原生输入只在桌面跑。
 #[no_mangle]
@@ -2062,27 +2181,27 @@ pub extern "C" fn gx_native_hit(
     _buf: *const c_uchar, _len: c_int,
     _w: c_int, _h: c_int, _dpr: f32,
     _kind: *const c_char, _x: f32, _y: f32, _value: *const c_char,
-) -> *mut c_char {
+) -> *mut c_char {ffi_guard!(std::ptr::null_mut(), {
     CString::default().into_raw()
-}
+})}
 
 /// 释放 gx_native_hit 返回的堆串。
 #[no_mangle]
-pub unsafe extern "C" fn gx_native_event_free(ptr: *mut c_char) {
+pub unsafe extern "C" fn gx_native_event_free(ptr: *mut c_char) {ffi_guard!({
     if !ptr.is_null() {
         drop(CString::from_raw(ptr));
     }
-}
+})}
 
 /// 探测本构建是否具备 GPU 离屏能力（无需渲染）。返回 1=可用，0=无 adapter。
 #[no_mangle]
-pub extern "C" fn gx_offscreen_available() -> c_int {
+pub extern "C" fn gx_offscreen_available() -> c_int {ffi_guard!(-1, {
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
     match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) {
         Ok(_) => 1,
         Err(_) => 0,
     }
-}
+})}
 
 // ---------- 防 fat-LTO 死代码消除（实测踩坑） ----------
 //
@@ -2320,5 +2439,46 @@ mod input_tests {
         let t = std::time::Instant::now();
         hub.wait_present_idle();
         assert!(t.elapsed() < std::time::Duration::from_millis(50));
+    }
+}
+
+#[cfg(test)]
+mod ffi_guard_tests {
+    // P2-4 回归：ffi_guard 必须把 panic 转成安全默认值，绝不跨 FFI 边界 unwind。
+    #[test]
+    fn panic_returns_default() {
+        let v: i32 = ffi_guard!(-1, {
+            panic!("simulated FFI panic");
+        });
+        assert_eq!(v, -1, "panic 后应返回默认值 -1，而非 abort/unwind");
+    }
+
+    #[test]
+    fn normal_path_returns_value() {
+        let v: i32 = ffi_guard!(-1, {
+            let x = 2 + 3;
+            x
+        });
+        assert_eq!(v, 5, "正常路径应返回函数体值");
+    }
+
+    #[test]
+    fn early_return_inside_body() {
+        // body 内 return 从闭包返回，语义等价。
+        let v: i32 = ffi_guard!(-1, {
+            if true {
+                return 42;
+            }
+            0
+        });
+        assert_eq!(v, 42);
+    }
+
+    #[test]
+    fn void_guard_swallows_panic() {
+        ffi_guard!({
+            panic!("simulated void FFI panic");
+        });
+        // 不 panic 即通过。
     }
 }

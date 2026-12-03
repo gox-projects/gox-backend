@@ -296,6 +296,20 @@ impl QuadGpu {
                 (tex, bind, up.key, up.w.max(1) as f32, up.h.max(1) as f32, if up.premul { 1.0 } else { 0.0 }),
             );
         }
+        // P3-7：淘汰本帧不再引用的纹理，避免 canvas 换 id / 视频切源 / 图片
+        // 列表滚动时旧纹理永久占显存。活跃集 = 本帧 uploads ∪ prims 中 Tex.id
+        // ——后者必须包含：跨帧复用的纹理本帧不在 uploads 里（见 textures 字段注释），
+        // 但仍被 prim 引用、实例构造要从缓存取尺寸/premul。
+        // 安全性：sync_textures 在每帧 draw 开头调用，此时上一帧已 present 完成、
+        // 本帧尚未使用任何纹理，drop 未被本帧引用的纹理不会影响在途 bind group。
+        let mut active: std::collections::HashSet<u32> =
+            frame.uploads.iter().map(|u| u.id).collect();
+        for p in &frame.prims {
+            if let Prim::Tex(t) = p {
+                active.insert(t.id);
+            }
+        }
+        self.textures.retain(|id, _| active.contains(id));
     }
 
     /// 把一帧 quad/纹理图元渲染进给定 render pass（pass 已 Clear 为清屏色）。
@@ -1482,5 +1496,32 @@ mod tests {
              full {:.2} us/frame, cached {:.2} us/frame, {:.2}x",
             full_us, cached_us, full_us / cached_us
         );
+    }
+
+    /// P3-7 回归：纹理表必须淘汰不再引用的 id（canvas 换 id / 视频切源）。
+    #[test]
+    fn textures_evict_unused_ids() {
+        let Some((device, queue)) = pollster::block_on(device_or_skip()) else { return };
+        let mut gpu = QuadGpu::new(device.clone(), queue.clone(), wgpu::TextureFormat::Rgba8Unorm);
+
+        // 帧1：上传并引用 id=1、id=2 两张纹理。
+        let mut f1 = GpuFrame::new(64, 64, [0.0, 0.0, 0.0, 255.0]);
+        for id in [1u32, 2u32] {
+            f1.uploads.push(TexUpload {
+                id, key: id as u64, w: 2, h: 2,
+                data: std::sync::Arc::new(vec![255u8; 2 * 2 * 4]),
+                premul: true,
+            });
+            f1.tex([0.0, 0.0, 4.0, 4.0], [0.0, 0.0, 0.0, 0.0], id, [0.0, 0.0, 2.0, 2.0], 0.0, 1.0);
+        }
+        gpu.sync_textures(&f1);
+        assert_eq!(gpu.textures.len(), 2, "帧1 应注册两张纹理");
+
+        // 帧2：只剩 id=2 被 prim 引用（id=1 不再上传也不再引用）。
+        let mut f2 = GpuFrame::new(64, 64, [0.0, 0.0, 0.0, 255.0]);
+        f2.tex([0.0, 0.0, 4.0, 4.0], [0.0, 0.0, 0.0, 0.0], 2, [0.0, 0.0, 2.0, 2.0], 0.0, 1.0);
+        gpu.sync_textures(&f2);
+        assert_eq!(gpu.textures.len(), 1, "帧2 应淘汰未引用的 id=1");
+        assert!(gpu.textures.contains_key(&2), "帧2 仍引用的 id=2 应保留（跨帧复用不在 uploads）");
     }
 }

@@ -15,6 +15,22 @@ use wgpu::{
     PresentMode, RequestAdapterOptions, SurfaceConfiguration, TextureFormat, TextureUsages,
 };
 
+/// 滚动条淡出目标 alpha（纯函数，便于单测覆盖淡出时序契约）。
+/// 滚动后 ~1.2s 保持不透明，1.2~1.7s 线性淡出，之后归零（滚动条消失）。
+/// 无滚动条时恒为 0。注意调用方需在 idle 推进时每帧重算并置 need_rebuild，
+/// 否则 alpha 会卡在旧值——这是 P1-1「滚动条永不淡出」的根因。
+pub(crate) fn scrollbar_target_alpha(idle_ms: u128, has_bar: bool) -> f32 {
+    if !has_bar {
+        0.0
+    } else if idle_ms < 1200 {
+        1.0
+    } else if idle_ms < 1700 {
+        1.0 - (idle_ms - 1200) as f32 / 500.0
+    } else {
+        0.0
+    }
+}
+
 /// 平台无关 Surface 提供者（BACKEND_ARCHITECTURE_V2 §七）：
 /// "Renderer 可以跨平台，Surface 必须平台原生化"。渲染内核不 import 任何
 /// 窗口库——winit / Android NDK / iOS CAMetalLayer / 嵌入式宿主各自实现本
@@ -571,6 +587,8 @@ impl Renderer {
             [self.bg.0 as f32, self.bg.1 as f32, self.bg.2 as f32, 255.0],
         );
         let mut used_keys: Vec<u64> = Vec::new();
+        // P2-6：本帧活跃 canvas 节点集合，末尾据此淘汰已销毁节点的持久位图。
+        let mut active_canvases: std::collections::HashSet<String> = std::collections::HashSet::new();
         for s in &dl.shapes {
             if s.w <= 0.0 || s.h <= 0.0 {
                 continue;
@@ -755,13 +773,16 @@ impl Renderer {
             let chh = rh.max(1.0) as u32;
             let mut drawn = false;
             if let Some(cmds) = &s.canvas_cmds {
+                active_canvases.insert(s.canvas_id.clone());
                 // v2：增量执行到持久位图，拿像素当纹理上传。
-                if let Some((bw, bh, pixels)) = crate::canvas_bitmap::surface_pixels(
+                // P1-2：content key 用 canvas_bitmap 的位图代数 revision——只有真正
+                // 画了新命令才变。静止帧 revision 不变 ⇒ content key 稳定 ⇒ GPU
+                // (id,key) 去重跳过上传；且不再每帧 O(W×H) hash 整幅像素。
+                if let Some((bw, bh, pixels, revision)) = crate::canvas_bitmap::surface_pixels(
                     &s.canvas_id, cmds, cw, chh,
                 ) {
                     let logical = crate::util::canvas_bitmap_logical_key(&s.canvas_id);
-                    let content = crate::util::bitmap_pixels_key(&pixels)
-                        ^ self.rebuild_gen.rotate_left(32);
+                    let content = logical ^ revision.rotate_left(32);
                     let id = self.ensure_tex(
                         &mut f, logical, content, bw, bh, true, pixels.clone(), false,
                     );
@@ -871,6 +892,9 @@ impl Renderer {
         let used: std::collections::HashSet<u64> = used_keys.into_iter().collect();
         self.tex_cache
             .retain(|k, e| e.persistent || used.contains(k));
+        // P2-6：淘汰已从场景树移除的 canvas 节点的持久 Pixmap，避免内存常驻。
+        // 静止帧 src=上一帧 display，仍含全部 canvas 节点，不会误淘汰活跃项。
+        crate::canvas_bitmap::retain_active(&active_canvases);
         // 逻辑坐标 → 物理像素（hiDPI）。GpuFrame.w/h 保持物理尺寸供 cull/scissor。
         f.scale(self.scale);
         f
@@ -898,18 +922,18 @@ impl Renderer {
         if crate::video::has_active() {
             return true;
         }
-        // 滚动条淡入淡出过渡期（滚动后 1.2s~1.7s）；alpha 为 0 或 1 时静止。
+        // 滚动条淡出窗口（滚动后 0~1.7s）：prepare 每帧基于时间推进 alpha，
+        // alpha 变化时置 need_rebuild 真正重绘（后 0.5s 淡出段有画面变化）。
+        // 无外部定时器可用，前 1.2s 延迟段需靠此自驱动唤醒才能在 1.2s 时启动淡出；
+        // 1.7s 后 alpha=0、条件转 false，停止重绘，不再永久空转。
         let has_bar = !self.display.scrollbars.is_empty();
-        if has_bar {
-            let a = self.scrollbar_alpha;
-            if (a > 0.0 && a < 1.0)
-                || std::time::Instant::now()
-                    .duration_since(self.scrollbar_last_activity)
-                    .as_millis()
-                    < 1700
-            {
-                return true;
-            }
+        if has_bar
+            && std::time::Instant::now()
+                .duration_since(self.scrollbar_last_activity)
+                .as_millis()
+                < 1700
+        {
+            return true;
         }
         false
     }
@@ -935,8 +959,31 @@ impl Renderer {
             self.video_frame_seq = vseq;
             self.frame_dirty = true;
         }
-        let need_rebuild = self.frame_dirty || animating || self.cached_areas_dirty;
-        self.rebuild_gen = self.rebuild_gen.wrapping_add(1);
+        // 滚动条淡入淡出：在 need_rebuild 判断之前基于当前时间推进 alpha。
+        // 位置信号取上一帧 display 的首个滚动条（静止帧即最新滚动位置）。
+        // 旧实现把整段计算放在 need_rebuild 分支内，滚动停手后 need_rebuild=false，
+        // alpha 永远停在 1.0，淡出（idle 1200~1700ms）从不执行 → 滚动条永不淡出；
+        // 同时 needs_continuous_redraw 仍按 idle<1700 请求重绘，形成纯空转。
+        let bar_pos = self
+            .display
+            .scrollbars
+            .first()
+            .map(|b| b.thumb_y)
+            .unwrap_or(0.0);
+        let has_bar = !self.display.scrollbars.is_empty();
+        let now = std::time::Instant::now();
+        if has_bar && (bar_pos - self.scrollbar_last_top).abs() > 0.1 {
+            self.scrollbar_last_top = bar_pos;
+            self.scrollbar_last_activity = now;
+        }
+        let idle_ms = now.duration_since(self.scrollbar_last_activity).as_millis();
+        let target_alpha = scrollbar_target_alpha(idle_ms, has_bar);
+        // alpha 变化必须触发帧重建，否则 GpuFrame 的滚动条 quad 沿用旧 alpha。
+        let alpha_changed = (target_alpha - self.scrollbar_alpha).abs() > 0.001;
+        self.scrollbar_alpha = target_alpha;
+
+        let need_rebuild =
+            self.frame_dirty || animating || self.cached_areas_dirty || alpha_changed;
 
         self.viewport.update(
             &self.queue,
@@ -950,6 +997,9 @@ impl Renderer {
         // （纯数据构建，成本低；GPU 端 (id,key) 去重保证零纹理上传）。
         let src: DisplayList;
         if need_rebuild {
+            // P1-2：重建代数只在真正重建帧时自增。旧实现放在 need_rebuild 之外
+            // 每帧自增，导致 canvas content key 逐帧变化，GPU 纹理逐帧全量重传。
+            self.rebuild_gen = self.rebuild_gen.wrapping_add(1);
             // —— 有变化 / 动画中：全量重算布局、GPU 帧数据、文本整形 ——
             let mut styled = self.animator.apply(scene);
             // 伪状态样式：按当前 hover/focus/active 命中把对应子表覆盖进
@@ -975,30 +1025,8 @@ impl Renderer {
                 &mut self.layout_cache,
             );
 
-            // 滚动条淡入淡出：以首个滚动条的 thumb_y 作为滚动位置信号。
-            // 位置变化（或首次出现）视为活动 → alpha 拉满并刷新时间戳。
-            // 注意：无变化帧跳过 Pixmap 重绘，因此淡出要借助"仍在重绘的帧"（如动画）
-            // 才会推进；纯静止时滚动条保持在最后状态（详见文档诚实边界）。
-            let bar_pos = dl.scrollbars.first().map(|b| b.thumb_y).unwrap_or(0.0);
-            let has_bar = !dl.scrollbars.is_empty();
-            let now = std::time::Instant::now();
-            if has_bar && (bar_pos - self.scrollbar_last_top).abs() > 0.1 {
-                self.scrollbar_last_top = bar_pos;
-                self.scrollbar_last_activity = now;
-            }
-            let idle_ms = now.duration_since(self.scrollbar_last_activity).as_millis();
-            // 滚动后 ~1.2s 开始淡出，再 ~0.5s 淡到 0。
-            let target_alpha = if !has_bar {
-                0.0
-            } else if idle_ms < 1200 {
-                1.0
-            } else if idle_ms < 1700 {
-                1.0 - (idle_ms - 1200) as f32 / 500.0
-            } else {
-                0.0
-            };
-            self.scrollbar_alpha = target_alpha;
-
+            // 滚动条 alpha 已在 need_rebuild 判断之前统一推进（含淡出帧），
+            // 这里只提交新帧数据；build_gpu_frame 读取 self.scrollbar_alpha 绘制。
             self.display = dl.clone();
             // 导出本帧实测尺寸供回流（无变化帧沿用上一帧，PublishMeasured 会去重）。
             self.pending_measured = dl.measured.clone();
@@ -3056,6 +3084,32 @@ mod border_alpha_tests {
         // opacity 越界不得放大描边 alpha。
         assert_eq!(Renderer::border_draw_alpha(200, 1.5), 200.0);
         assert_eq!(Renderer::border_draw_alpha(200, -0.3), 0.0);
+    }
+}
+
+#[cfg(test)]
+mod scrollbar_fade_tests {
+    use super::scrollbar_target_alpha;
+
+    /// P1-1 回归：滚动条必须在 idle 1.2~1.7s 淡出，1.7s 后归零。
+    /// 旧实现把 alpha 计算关在 need_rebuild 内，静止帧永不重算 → 永远停在 1.0。
+    #[test]
+    fn fades_out_after_idle_and_reaches_zero() {
+        assert_eq!(scrollbar_target_alpha(0, true), 1.0);
+        assert_eq!(scrollbar_target_alpha(1199, true), 1.0);
+        // 淡出段严格递减。
+        let mid = scrollbar_target_alpha(1450, true);
+        assert!(mid > 0.0 && mid < 1.0, "淡出中段应介于 0 与 1：{}", mid);
+        assert!(scrollbar_target_alpha(1600, true) < mid, "淡出应单调递减");
+        // 1.7s 后归零——这是旧实现永远到不了的状态。
+        assert_eq!(scrollbar_target_alpha(1700, true), 0.0);
+        assert_eq!(scrollbar_target_alpha(5000, true), 0.0);
+    }
+
+    #[test]
+    fn no_bar_always_zero() {
+        assert_eq!(scrollbar_target_alpha(0, false), 0.0);
+        assert_eq!(scrollbar_target_alpha(1000, false), 0.0);
     }
 }
 

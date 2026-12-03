@@ -545,6 +545,28 @@ func (w *Window) Focus(id gxscene.NodeID) {
 	w.postEvent(inputEvent{Kind: "focus", NodeID: id.String()})
 }
 
+// SetIMEAllowed 按焦点开关 IME（P1-3）：应用只在文本输入节点获焦时传 true，
+// 失焦传 false。旧版建窗即全窗口开启 IME，画布/按钮焦点也吞键、候选窗乱飘。
+// 这是命令式下发（Go→Rust），与 IME 事件回投（Rust→Go）是两个方向。
+// 零值 Window（测试）安全 no-op。
+func (w *Window) SetIMEAllowed(on bool) {
+	if w.handle == nil {
+		return
+	}
+	_ = cWindowSetIMEAllowed(w.handle, on)
+}
+
+// SetIMECursorArea 下发 IME 候选框锚点（P1-3）：caret 的物理像素矩形
+// (x, y, w, h)。应用应在输入框 focus / 光标移动时用输入节点的屏幕盒换算下发，
+// winit 据此把系统输入法候选窗定位到光标处（修复候选窗固定在左上角）。
+// 零值 Window（测试）安全 no-op。
+func (w *Window) SetIMECursorArea(x, y, width, height float32) {
+	if w.handle == nil {
+		return
+	}
+	_ = cWindowSetIMECursorArea(w.handle, x, y, width, height)
+}
+
 // InputEvent 是导出给业务的事件类型。
 type InputEvent struct {
 	Kind       string // "click" / "pointer_down" / "pointer_up" / "pointer_move" / "wheel" / "key" / "ime_preedit" / "ime_commit" / "focus" / "backspace" / "ime_enabled" / "scroll" / "submit" / "input" / "resize"

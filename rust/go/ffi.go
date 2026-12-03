@@ -26,6 +26,8 @@ extern void        gx_window_close(void* handle);
 extern void        gx_window_destroy(void* handle);
 extern int         gx_window_set_vsync(void* handle, int mode);
 extern int         gx_window_set_mouse_passthrough(void* handle, int enabled);
+extern int         gx_window_set_ime_allowed(void* handle, int on);
+extern int         gx_window_set_ime_cursor_area(void* handle, float x, float y, float w, float h);
 extern int         gx_window_get_vsync(void* handle);
 extern const char* gx_window_version();
 extern char* gx_window_debug_info(void* handle);
@@ -185,6 +187,23 @@ func cWindowSetMousePassthrough(handle unsafe.Pointer, mode int) int {
 // cWindowGetVSync 读取当前请求的 vsync 模式码（0/1/2；句柄无效 -1）。
 func cWindowGetVSync(handle unsafe.Pointer) int {
 	return int(C.gx_window_get_vsync(handle))
+}
+
+// cWindowSetIMEAllowed 按焦点开关 IME（P1-3）：仅文本输入节点获焦时 on=true。
+// 返回 0=成功；1=空句柄。
+func cWindowSetIMEAllowed(handle unsafe.Pointer, on bool) int {
+	v := 0
+	if on {
+		v = 1
+	}
+	return int(C.gx_window_set_ime_allowed(handle, C.int(v)))
+}
+
+// cWindowSetIMECursorArea 下发 IME 候选框锚点（P1-3）：caret 的物理像素矩形。
+// 窗口/输入法据此定位候选窗，修复候选窗固定飘在左上角的问题。
+// 返回 0=成功；1=空句柄。
+func cWindowSetIMECursorArea(handle unsafe.Pointer, x, y, w, h float32) int {
+	return int(C.gx_window_set_ime_cursor_area(handle, C.float(x), C.float(y), C.float(w), C.float(h)))
 }
 
 // cWindowClose 只请求 Rust 事件循环退出，不释放 handle 内存（评审 P0 生命周期）。

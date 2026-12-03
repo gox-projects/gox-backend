@@ -35,7 +35,8 @@ android-native-activity = ["winit/android-native-activity"]
 android-game-activity = ["winit/android-game-activity"]
 
 # 静态库体积优化：LTO + 去符号 + 单代码单元 + 体积优先优化。
-# 注意：不能用 panic="abort"，因为 gx_window_run 依赖 catch_unwind 把 panic 转成 rc=2。
+# 注意：不能用 panic="abort"，因为全部 C ABI 导出（gx_window_pump 等）依赖
+# catch_unwind 把 panic 转成安全错误码（ffi_guard! / pump 自带），绝不 abort 宿主。
 [profile.release]
 opt-level = "z"       # 体积优先
 lto = "fat"           # 全量链接期优化，跨 crate 内联 + 死代码消除
