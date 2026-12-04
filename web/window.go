@@ -74,6 +74,7 @@ type mirrorNode struct {
 	node           *scene.Node               // 最新场景节点指针（结构变化后刷新，供事件回投）
 	firstElem      ElemID                      // 透明节点(#frag)第一个真实 DOM 子元素；作为 before 锚点时用
 	attrs          map[string]string           // 最近一次下传的普通属性/样式（含空串=已移除）
+	canvasV2       bool                        // 该 canvas 走 v2 位图命令流（命令式 getContext）；true 时忽略 v1 ops
 	richHTML       string                      // 最近一次下传的富文本 HTML（rich-text 属性）
 	selection      scene.SelectionStyle      // 最近一次下传的 &::selection 子表（富文本选区配色）
 	selectionRange scene.SelectionRange      // 最近一次下传的 selection-range（rune 区间）
@@ -615,7 +616,12 @@ func (w *Window) buildLocked(n *scene.Node, parent ElemID, before ElemID) ElemID
 		ev := string(scene.NormalizeEventName(name))
 		w.attachHandlerLocked(m, ev, name)
 	}
-	if ops, ok := n.Props["canvas-ops"].(string); ok {
+	// canvas 分流：命令式 getContext() 同时写 v1 ops + v2 cmds，优先走 v2
+	// 增量位图；静态矢量组件（icon/select/media）只写 v1，保持全量重放。
+	if cmds, ok := n.Props["canvas-cmds"].(string); ok {
+		m.canvasV2 = true
+		w.driver.CanvasCmds(e, cmds)
+	} else if ops, ok := n.Props["canvas-ops"].(string); ok {
 		w.driver.CanvasOps(e, ops)
 	}
 	w.driver.InsertBefore(parent, e, before)
@@ -694,6 +700,15 @@ func (w *Window) beforeElemLocked(id scene.NodeID) ElemID {
 // applyChangesLocked 按 Change 序列打增量补丁。结构指令按 ChildID 定位元素，
 // 属性/文本/事件按 NodeID 定位。遇到无法定位的 ID 安全跳过（等下帧 FullSync）。
 func (w *Window) applyChangesLocked(changes []scene.Change, root *scene.Node) {
+	// 预扫描本批里的 v2 命令节点：命令式 canvas 每帧同时 record v1 ops + v2 cmds，
+	// 且 ops 在前。先记住哪些节点有 cmds，处理 ops 时才能跳过 v1 全量重放，
+	// 避免覆盖 v2 持久画布。
+	v2Nodes := map[scene.NodeID]bool{}
+	for _, c := range changes {
+		if c.Kind == scene.ChangeSetAttr && c.Key == "canvas-cmds" {
+			v2Nodes[scene.ParseNodeID(c.NodeID)] = true
+		}
+	}
 	for _, c := range changes {
 		id := scene.ParseNodeID(c.NodeID)
 		m := w.nodes[id]
@@ -744,7 +759,12 @@ func (w *Window) applyChangesLocked(changes []scene.Change, root *scene.Node) {
 			s := scalarString(c.Value)
 			w.driver.SetAttr(m.elem, c.Key, s)
 			m.attrs[c.Key] = s
-			if c.Key == "canvas-ops" {
+			// canvas 分流：v2 命令优先；命令式 canvas 的 v1 ops 双写被忽略，
+			// 静态矢量组件（无 cmds）仍走 v1。
+			if c.Key == "canvas-cmds" {
+				m.canvasV2 = true
+				w.driver.CanvasCmds(m.elem, s)
+			} else if c.Key == "canvas-ops" && !m.canvasV2 && !v2Nodes[id] {
 				w.driver.CanvasOps(m.elem, s)
 			}
 		case scene.ChangeSetText:

@@ -27,8 +27,9 @@ type memElem struct {
 	text     string
 	attrs    map[string]string
 	styles   map[string]string
-	canvas   []string // canvas 指令 JSON 历史
-	richHTML string   // 最近一次 innerHTML 写入的富文本片段（测试断言用）
+	canvas    []string // v1 canvas 指令 JSON 历史
+	canvasCmd []string // v2 位图命令流 JSON 历史（每次 CanvasCmds 追加）
+	richHTML  string   // 最近一次 innerHTML 写入的富文本片段（测试断言用）
 	// animation / animation-keyframes 顺序不定，缓存后统一重算 CSS animation。
 	animValue  string
 	animFrames string
@@ -332,6 +333,14 @@ func (d *memDriver) CanvasOps(e ElemID, opsJSON string) {
 	}
 }
 
+func (d *memDriver) CanvasCmds(e ElemID, cmdsJSON string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if el := d.elements[e]; el != nil {
+		el.canvasCmd = append(el.canvasCmd, cmdsJSON)
+	}
+}
+
 // ---- 观测面（测试断言用） ----
 
 // Fire 模拟浏览器触发一次事件：定位元素 → 调用其监听 → 记录。
@@ -368,6 +377,7 @@ func (d *memDriver) Element(e ElemID) *memElem {
 	for k, v := range el.styles { cp.styles[k] = v }
 	cp.children = append([]ElemID(nil), el.children...)
 	cp.canvas = append([]string(nil), el.canvas...)
+	cp.canvasCmd = append([]string(nil), el.canvasCmd...)
 	cp.listeners = nil
 	return &cp
 }

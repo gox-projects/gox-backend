@@ -45,6 +45,8 @@ type jsElem struct {
 	kind      string
 	listeners map[string]js.Func
 	canvasCtx js.Value
+	canvasV2  canvasV2Surface    // v2 位图命令流执行状态（持久画布 + 游标）
+	canvasSink *jsCanvasSink     // v2 绘制器（实现 CanvasSink，持有 ctx 与路径状态）
 	// animation 与 animation-keyframes 分别到达、顺序不定；缓存两者，任一变化时
 	// 统一重算 CSS animation，保证自定义关键帧与简写串正确组合。
 	animValue  string
@@ -968,6 +970,111 @@ func drawOp(ctx js.Value, op canvas.Op) {
 		// 后续指令继续绘制——与 ctx.clearRect 立即模式语义一致。
 		ctx.Call("clearRect", op.X, op.Y, op.W, op.H)
 	}
+}
+
+// ---- v2 位图命令流（命令式 getContext）----
+
+// jsCanvasSink 把 CanvasSink 的绘制原语落到真实 2D context。
+// 与 v2Sink（测试）实现同一接口，共享 applyCanvasV2 的游标/变换/擦除逻辑。
+type jsCanvasSink struct {
+	ctx js.Value
+}
+
+func (s *jsCanvasSink) SetTransform(a, b, c, d, e, f float32) {
+	s.ctx.Call("setTransform", a, b, c, d, e, f)
+}
+func (s *jsCanvasSink) SetAlpha(a float32) {
+	s.ctx.Set("globalAlpha", a)
+}
+func (s *jsCanvasSink) SetComposite(mode string) {
+	if mode == "" {
+		mode = "source-over"
+	}
+	s.ctx.Set("globalCompositeOperation", mode)
+}
+func (s *jsCanvasSink) ClearRect(x, y, w, h float32) {
+	s.ctx.Call("clearRect", x, y, w, h)
+}
+func (s *jsCanvasSink) FillRect(x, y, w, h, radius float32, fill string) {
+	if fill == "" {
+		return
+	}
+	s.ctx.Set("fillStyle", fill)
+	if radius > 0 {
+		roundRect(s.ctx, x, y, w, h, radius)
+		s.ctx.Call("fill")
+	} else {
+		s.ctx.Call("fillRect", x, y, w, h)
+	}
+}
+func (s *jsCanvasSink) StrokeRect(x, y, w, h, radius float32, stroke string, lineWidth float32) {
+	if stroke == "" {
+		return
+	}
+	s.ctx.Set("strokeStyle", stroke)
+	s.ctx.Set("lineWidth", lineWidth)
+	if radius > 0 {
+		roundRect(s.ctx, x, y, w, h, radius)
+		s.ctx.Call("stroke")
+	} else {
+		s.ctx.Call("strokeRect", x, y, w, h)
+	}
+}
+func (s *jsCanvasSink) FillPath(d, fill string) {
+	s.ctx.Call("beginPath")
+	applyPath(s.ctx, d)
+	if fill != "" {
+		s.ctx.Set("fillStyle", fill)
+		s.ctx.Call("fill")
+	}
+}
+func (s *jsCanvasSink) StrokePath(d, stroke string, lineWidth float32) {
+	s.ctx.Call("beginPath")
+	applyPath(s.ctx, d)
+	if stroke != "" {
+		s.ctx.Set("strokeStyle", stroke)
+		s.ctx.Set("lineWidth", lineWidth)
+		s.ctx.Call("stroke")
+	}
+}
+
+// CanvasCmds 接收 v2 位图命令流（JSON），在持久画布上按游标增量执行。
+// 与 CanvasOps（v1 全量重放）互斥：命令式 canvas 走这里，静态矢量走 CanvasOps。
+func (d *jsDriver) CanvasCmds(e ElemID, cmdsJSON string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	el := d.elements[e]
+	if el == nil {
+		return
+	}
+	if !el.canvasCtx.Truthy() {
+		el.canvasCtx = el.v.Call("getContext", "2d")
+	}
+	ctx := el.canvasCtx
+	if !ctx.Truthy() {
+		return
+	}
+	cmds := canvas.DecodeBitmap(cmdsJSON)
+	// 设置画布尺寸（设置 width/height 会清屏，仅在尺寸变化时做，避免误清持久像素）。
+	w := el.v.Get("clientWidth").Float()
+	h := el.v.Get("clientHeight").Float()
+	if w <= 0 || h <= 0 {
+		w = cssPixel(el.v.Get("style").Get("width").String())
+		h = cssPixel(el.v.Get("style").Get("height").String())
+	}
+	wi, hi := int(w), int(h)
+	if wi > 0 && hi > 0 && (wi != int(el.v.Get("width").Float()) || hi != int(el.v.Get("height").Float())) {
+		el.v.Set("width", wi)
+		el.v.Set("height", hi)
+	}
+	if el.canvasSink == nil {
+		el.canvasSink = &jsCanvasSink{ctx: ctx}
+	}
+	applyCanvasV2(&el.canvasV2, cmds, wi, hi, el.canvasSink)
+	// 每条命令自带状态快照；绘制完复位到默认状态，避免影响 v1 静态绘制或后续 DOM。
+	ctx.Call("setTransform", 1, 0, 0, 1, 0, 0)
+	ctx.Set("globalAlpha", 1)
+	ctx.Set("globalCompositeOperation", "source-over")
 }
 
 func roundRect(ctx js.Value, x, y, w, h, r float32) {

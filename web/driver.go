@@ -51,9 +51,12 @@ type Driver interface {
 	// ComputedStyle 读取元素的计算样式（含默认/inherit/伪状态由 DOM 决定）。
 	// state 为空读基础态，否则为 "hover"/"focus"/"active"/"disabled"。
 	ComputedStyle(e ElemID, state string) map[string]string
-	// CanvasOps 把 canvas 绘制指令（JSON）交给驱动解释。mem 驱动记录指令供断言；
-	// js 驱动用 2D context 真实绘制。
+	// CanvasOps 把 v1 canvas 绘制指令（JSON）交给驱动解释（静态矢量图标等）。
+	// mem 驱动记录指令供断言；js 驱动用 2D context 全量重放。
 	CanvasOps(e ElemID, opsJSON string)
+	// CanvasCmds 把 v2 位图命令流（JSON）交给驱动解释（命令式 getContext）。
+	// js 驱动在持久画布上按游标增量执行；mem 驱动记录命令流供断言。
+	CanvasCmds(e ElemID, cmdsJSON string)
 }
 
 // FiredEvent 是浏览器事件回投到 Go 的统一载荷。字段与 scene.SyntheticEvent 对齐，
