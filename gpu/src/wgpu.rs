@@ -392,7 +392,7 @@ impl QuadGpu {
                         q.rect[0], q.rect[1], q.rect[2], q.rect[3],
                         q.color[0], q.color[1], q.color[2], q.color[3],
                         q.radius, q.border, dir.0, dir.1,
-                        gi as f32, sn, q.rotate, 0.0, // grad.z 传 rotate 度
+                        gi as f32, sn, q.rotate, q.corner_pow, // grad.z=rotate 度, grad.w=圆角指数(1.38=continuous)
                     ]);
                     b.count += 1;
                 }
@@ -423,7 +423,7 @@ impl QuadGpu {
                         t.rect[0], t.rect[1], t.rect[2], t.rect[3],
                         t.uv[0], t.uv[1], t.uv[2], t.uv[3],
                         t.radius, t.alpha, tw, th,
-                        premul, t.rotate, 0.0, 0.0, // flags.y 传 rotate 度
+                        premul, t.rotate, t.corner_pow, 0.0, // flags.y=rotate, flags.z=圆角指数
                     ]);
                     b.count += 1;
                 }
@@ -854,10 +854,20 @@ struct QuadOut {
   @location(4) grad: vec4f,   // grad_index, stop_count, ·, ·
 };
 
-fn sd_round_rect(p: vec2f, half: vec2f, r: f32) -> f32 {
+// 圆角矩形 SDF。pow=2.0 走原 quarter circle 公式（零回归）；
+// pow≈1.38 时在角部用 superellipse 距离近似 Apple continuous corner。
+fn sd_round_rect(p: vec2f, half: vec2f, r: f32, pow: f32) -> f32 {
   let rr = clamp(r, 0.0, min(half.x, half.y));
   let q = abs(p) - half + vec2f(rr);
-  return length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0) - rr;
+  if (pow <= 1.01 || pow >= 1.99) {
+    return length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0) - rr;
+  }
+  // 仅角部（q 两分量都为正）替换为 superellipse 距离；边部保持原公式，
+  // 保证直边覆盖率不变。superellipse: (|x|^n + |y|^n)^(1/n)。
+  let m = max(q, vec2f(0.0));
+  let inv = 1.0 / pow;
+  let d = pow(pow(m.x / max(rr, 0.001), pow) + pow(m.y / max(rr, 0.001), pow), inv) * rr;
+  return d + min(max(q.x, q.y), 0.0) - rr;
 }
 fn cov(d: f32) -> f32 { return clamp(0.5 - d, 0.0, 1.0); }
 
@@ -893,7 +903,7 @@ fn rot_center(rel: vec2f, deg: f32) -> vec2f {
 }
 
 @fragment fn quad_fs(in: QuadOut) -> @location(0) vec4f {
-  let d = sd_round_rect(in.local, in.half, in.misc.x);
+  let d = sd_round_rect(in.local, in.half, in.misc.x, in.grad.w);
   var a = cov(d);
   let bw = in.misc.y;
   if (bw > 0.0) {
@@ -970,7 +980,7 @@ struct TexOut {
 @group(0) @binding(2) var<uniform> screen_tex: vec4f;
 
 @fragment fn tex_fs(in: TexOut) -> @location(0) vec4f {
-  let d = sd_round_rect(in.local, in.half, in.misc.x);
+  let d = sd_round_rect(in.local, in.half, in.misc.x, in.flags.z);
   let mask = clamp(0.5 - d, 0.0, 1.0);
   let uv = in.uv / vec2f(max(in.misc.z, 1.0), max(in.misc.w, 1.0));
   let c = textureSample(tex_src, tex_smp, uv);

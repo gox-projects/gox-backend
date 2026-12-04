@@ -52,6 +52,10 @@ type jsElem struct {
 	// RN 拆分阴影：五个属性到达顺序不定，缓存后统一合成 box-shadow。
 	shColor, shOX, shOY, shOpacity, shRadius string
 	explicitShadow                          bool // 显式 box-shadow 优先，屏蔽拆分合成
+	// 连续圆角：corner-style 与 border-radius 到达顺序不定，缓存两者统一重算。
+	// radiusRaw 存未经 1.24× 放大的原始 border-radius 值。
+	cornerContinuous bool
+	radiusRaw        string
 }
 
 func newJSDriver(root js.Value) *jsDriver {
@@ -286,6 +290,26 @@ func (d *jsDriver) applyAnimationLocked(el *jsElem) {
 	}
 }
 
+// applyCornerShapeLocked 按 cornerContinuous 状态把缓存的 border-radius 写到元素：
+// continuous 时设 corner-shape: superellipse(1.38) 并把半径放大 1.24×（官方实测
+// 拟合 Apple 连续圆角）；否则移除 corner-shape、写回原半径。胶囊（百分比/≥999px）
+// 不放大也不加 corner-shape（官方：capsules stay round）。调用方须持 d.mu。
+func (d *jsDriver) applyCornerShapeLocked(el *jsElem) {
+	style := el.v.Get("style")
+	raw := strings.TrimSpace(el.radiusRaw)
+	if el.cornerContinuous && !isCapsuleRadius(raw) && raw != "" {
+		style.Call("setProperty", "corner-shape", "superellipse(1.38)")
+		style.Call("setProperty", "border-radius", scaleRadius(raw, 1.24))
+	} else {
+		style.Call("removeProperty", "corner-shape")
+		if raw == "" {
+			style.Call("removeProperty", "border-radius")
+		} else {
+			style.Call("setProperty", "border-radius", raw)
+		}
+	}
+}
+
 func (d *jsDriver) SetAttr(e ElemID, key, value string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -330,6 +354,23 @@ func (d *jsDriver) SetAttr(e ElemID, key, value string) {
 			style.Call("removeProperty", "background-clip")
 			style.Call("removeProperty", "color")
 		}
+		return
+	}
+	// corner-style=continuous 是 Apple 连续圆角（squircle）开关：Web 用 CSS
+	// corner-shape: superellipse(1.38) 渐进增强，并把 border-radius 放大 1.24×
+	// （官方实测拟合 Apple 曲线）。不支持 corner-shape 的浏览器忽略该声明、
+	// 仅保留 1.24× 的圆角——但按官方建议，应只在 @supports 下放大；这里做不到
+	// 内联 @supports，故用 style 属性直接写，退化时是略大的圆角而非破裂。
+	// 与 border-radius 到达顺序不定，缓存后统一重算。
+	if strings.EqualFold(key, "corner-style") {
+		el.cornerContinuous = strings.EqualFold(strings.TrimSpace(value), "continuous")
+		d.applyCornerShapeLocked(el)
+		return
+	}
+	// border-radius 缓存原值：continuous 时写 1.24×，普通时写原值。
+	if strings.EqualFold(key, "border-radius") {
+		el.radiusRaw = value
+		d.applyCornerShapeLocked(el)
 		return
 	}
 	// animation / animation-keyframes 是三端统一的声明式动画 prop：二者到达顺序

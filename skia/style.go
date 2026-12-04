@@ -68,6 +68,9 @@ const (
 	propPaddingVertical   = "padding-vertical"
 	propWeight            = "weight"
 	propRadius            = "border-radius"
+	// 连续圆角（Apple continuous corner / squircle）："continuous" 时用 superellipse
+	// 近似替代四分之一圆弧；缺省或其它值保持 quarter circle（零回归）。
+	propCornerStyle = "corner-style"
 	// 四角独立圆角（CSS/RN borderTopLeftRadius 等，统一 border-radius 作默认值）。
 	propBorderTopLeftRadius     = "border-top-left-radius"
 	propBorderTopRightRadius    = "border-top-right-radius"
@@ -280,8 +283,9 @@ type style struct {
 	opacity   float32 // 0..1
 
 	// 视觉修饰：圆角、描边、阴影
-	radius    float32
-	radiusPct float32 // 百分比圆角（0..100），NaN=未设置（CSS border-radius:50% 画圆头像）
+	radius      float32
+	radiusPct   float32 // 百分比圆角（0..100），NaN=未设置（CSS border-radius:50% 画圆头像）
+	continuous  bool    // corner-style=continuous：用 superellipse 近似连续圆角
 	// 四角独立圆角：索引 0..3 = top-left/top-right/bottom-right/bottom-left。
 	// 有任一逐角声明时 hasCorner=true；未声明的角由 cornerSet 掩码回退到统一 radius。
 	cornerR     [4]float32
@@ -540,6 +544,10 @@ func parseStyle(props map[string]any) style {
 		s.radiusPct = float32(v) // 百分比圆角：绘制时按盒子短边换算（CSS border-radius:50% 画圆）
 	} else if v, ok := propNum(props[propRadius]); ok && v >= 0 {
 		s.radius = float32(v)
+	}
+	// 连续圆角开关：仅 "continuous" 开启；缺省/其它值保持 quarter circle。
+	if v, ok := propString(props[propCornerStyle]); ok {
+		s.continuous = strings.EqualFold(strings.TrimSpace(v), "continuous")
 	}
 	// 四角独立圆角：逐角 prop 覆盖统一 radius 作为默认值。数字友好解析
 	// （propNum 容忍 "8"/"8px"）；百分比逐角暂不支持（统一 border-radius:50% 仍可用）。

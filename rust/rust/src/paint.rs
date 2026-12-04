@@ -498,6 +498,9 @@ pub(crate) struct ShapeDraw {
     /// 与文字渐变互斥：带 gradient-text 的 div 其渐变只裁剪到文字，不画背景。
     pub(crate) bg_gradient: Option<crate::text_effects::LinearGradient>,
     pub(crate) radius: f32,
+    /// corner-style=continuous：Apple 连续圆角（superellipse 指数 1.38）。
+    /// 绘制时经 GpuFrame::quad_ex 传 1.38；默认 false 保持 quarter circle。
+    pub(crate) continuous: bool,
     /// 四角独立圆角 [TL,TR,BR,BL]（CSS/RN borderTopLeftRadius 等）。
     /// Some 表示该节点声明了逐角圆角；绘制端当前以 max(四角) 作统一半径近似
     /// （gx_gpu SDF 只吃单 r），Web/Skia 端为原生逐角。保留字段供协议一致与单测断言。
@@ -559,6 +562,7 @@ fn strikethrough_shape(x: f32, baseline_y: f32, width: f32, font_size: f32, colo
         bg_present: true,
         bg_gradient: None,
         radius: 0.0,
+        continuous: false,
         corners: None,
         border: None,
         edges: None,
@@ -595,6 +599,7 @@ fn underline_shape(x: f32, baseline_y: f32, width: f32, font_size: f32, color: (
         bg_present: true,
         bg_gradient: None,
         radius: 0.0,
+        continuous: false,
         corners: None,
         border: None,
         edges: None,
@@ -2048,6 +2053,10 @@ impl DisplayList {
                     }
                 }
                 let corners = if has_corner { Some(corner_vals) } else { None };
+                // corner-style=continuous：Apple 连续圆角（superellipse），默认 quarter circle。
+                let continuous = p("corner-style")
+                    .map(|v| v.trim().eq_ignore_ascii_case("continuous"))
+                    .unwrap_or(false);
                 let border = p("border").map(|c| {
                     let bw = p("border-width").and_then(parse_px).unwrap_or(1.0);
                     // 与背景色同理：border 可能是半透明高光 token（#ffffff14 = 8% 白），
@@ -2163,6 +2172,7 @@ impl DisplayList {
                         bg_present: bg.is_some() && bg_gradient.is_none(),
                         bg_gradient,
                         radius,
+                        continuous,
                         corners,
                         border,
                         edges,

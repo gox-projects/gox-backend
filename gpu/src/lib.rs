@@ -117,6 +117,9 @@ pub struct Quad {
     pub grad: Option<Grad>,
     /// transform:rotate 角度（度）；shader 绕 rect 中心旋转。0=不旋转。
     pub rotate: f32,
+    /// 圆角指数：2.0=quarter circle（默认，零回归）；≈1.38=Apple continuous corner
+    /// （superellipse，经 grad.w spare 位传入 shader）。
+    pub corner_pow: f32,
 }
 
 /// 线性渐变。stops 的 pos 已归一化 0..1 且单调不减（上层归一化），
@@ -143,6 +146,8 @@ pub struct Tex {
     pub alpha: f32,
     /// transform:rotate 角度（度）；shader 绕 rect 中心旋转。0=不旋转。
     pub rotate: f32,
+    /// 圆角指数：2.0=quarter circle（默认）；≈1.38=Apple continuous corner。
+    pub corner_pow: f32,
 }
 
 impl GpuFrame {
@@ -205,8 +210,13 @@ impl GpuFrame {
 
     /// 追加一条纯色圆角矩形。
     pub fn quad(&mut self, rect: [f32; 4], clip: [f32; 4], color: [f32; 4], radius: f32, border: f32) {
+        self.quad_ex(rect, clip, color, radius, border, 2.0);
+    }
+
+    /// 同 quad，但可指定圆角指数（corner_pow）：1.38 时为 Apple continuous corner。
+    pub fn quad_ex(&mut self, rect: [f32; 4], clip: [f32; 4], color: [f32; 4], radius: f32, border: f32, corner_pow: f32) {
         let (rect, radius, border) = self.xform_rect(rect, radius, border);
-        self.prims.push(Prim::Quad(Quad { rect, clip, color, radius, border, grad: None, rotate: self.pending_rotate }));
+        self.prims.push(Prim::Quad(Quad { rect, clip, color, radius, border, grad: None, rotate: self.pending_rotate, corner_pow }));
     }
 
     /// 追加一条线性渐变圆角矩形。
@@ -223,6 +233,7 @@ impl GpuFrame {
             radius, border: 0.0,
             grad: Some(grad),
             rotate: self.pending_rotate,
+            corner_pow: 2.0,
         }));
     }
 
@@ -238,7 +249,7 @@ impl GpuFrame {
                 if my { uv = [uv[0], up.h as f32 - uv[3], uv[2], up.h as f32 - uv[1]]; }
             }
         }
-        self.prims.push(Prim::Tex(Tex { rect, clip, id, uv, radius, alpha, rotate: self.pending_rotate }));
+        self.prims.push(Prim::Tex(Tex { rect, clip, id, uv, radius, alpha, rotate: self.pending_rotate, corner_pow: 2.0 }));
     }
 }
 

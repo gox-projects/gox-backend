@@ -1106,9 +1106,68 @@ func cornerPath(rect sk.Rect, radii [4]float32) sk.Path {
 	return p
 }
 
+// continuousPath 用三次贝塞尔近似 Apple continuous corner（superellipse）。
+// 相比 quarter circle 的直线控制点，连续圆角把控制点向角顶点外推（曲率连续，
+// 无 quarter circle 在切点处的折点）。k 为 Apple 连续圆角的经验比例：
+// 控制点距切点 = r·k（k≈0.5523 是圆的三次近似；连续圆角取更大值让曲线更"方中带圆"）。
+// radii 顺序 [TL,TR,BR,BL]，r=0 的角退化为直角。
+func continuousPath(rect sk.Rect, radii [4]float32) sk.Path {
+	p := sk.NewPath()
+	x0, y0 := rect.X, rect.Y
+	x1, y1 := rect.X+rect.W, rect.Y+rect.H
+	w, h := rect.W, rect.H
+	// 相邻角半径收敛（同 cornerPath）。
+	sx, sy := float32(1), float32(1)
+	if radii[0]+radii[1] > w && w > 0 {
+		sx = w / (radii[0] + radii[1])
+	}
+	if radii[2]+radii[3] > w && w > 0 && w/(radii[2]+radii[3]) < sx {
+		sx = w / (radii[2] + radii[3])
+	}
+	if radii[0]+radii[3] > h && h > 0 {
+		sy = h / (radii[0] + radii[3])
+	}
+	if radii[1]+radii[2] > h && h > 0 && h/(radii[1]+radii[2]) < sy {
+		sy = h / (radii[1] + radii[2])
+	}
+	tl, tr, br, bl := radii[0]*sx*sy, radii[1]*sx*sy, radii[2]*sx*sy, radii[3]*sx*sy
+	const k = float32(0.65) // 连续圆角控制点比例（比圆的 0.5523 更饱满）
+	p.MoveToPoint(x0+tl, y0)
+	p.LineTo(x1-tr, y0)
+	if tr > 0 {
+		d := tr * k
+		p.CubicTo(x1-tr+d, y0, x1, y0+tr-d, x1, y0+tr)
+	}
+	p.LineTo(x1, y1-br)
+	if br > 0 {
+		d := br * k
+		p.CubicTo(x1, y1-br+d, x1-br+d, y1, x1-br, y1)
+	}
+	p.LineTo(x0+bl, y1)
+	if bl > 0 {
+		d := bl * k
+		p.CubicTo(x0+bl-d, y1, x0, y1-bl+d, x0, y1-bl)
+	}
+	p.LineTo(x0, y0+tl)
+	if tl > 0 {
+		d := tl * k
+		p.CubicTo(x0, y0+tl-d, x0+tl-d, y0, x0+tl, y0)
+	}
+	p.Close()
+	return p
+}
+
 // drawRoundRect 统一入口：无逐角声明走原生 DrawRoundRect（快路径），
-// 有逐角声明走 QuadTo path。fill=true 填充，false 描边。
+// 有逐角声明走 QuadTo path。corner-style=continuous 时走 cubic 连续圆角 path。
+// fill=true 填充，false 描边。
 func drawRoundRect(c sk.Canvas, rect sk.Rect, s style, paint sk.Paint, w, h float32) {
+	if s.continuous {
+		radii := resolveCorners(s, w, h)
+		path := continuousPath(rect, radii)
+		c.DrawPath(path, paint)
+		path.Delete()
+		return
+	}
 	if !s.hasCorner {
 		r := radiusClamp(resolveRadius(s, w, h), w, h)
 		if r > 0 {

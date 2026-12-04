@@ -632,3 +632,37 @@ func cssValue(key, v string) string {
 	}
 	return v + "px"
 }
+
+// isCapsuleRadius 判断是否为胶囊/圆形半径（百分比或大像素值），此类不放大。
+// Web 连续圆角辅助：与 dom_js.go（js&&wasm）解耦，便于非 wasm 单测覆盖。
+func isCapsuleRadius(v string) bool {
+	if v == "" {
+		return false
+	}
+	if strings.HasSuffix(v, "%") {
+		return true
+	}
+	f, err := strconv.ParseFloat(strings.TrimSuffix(strings.TrimSpace(v), "px"), 64)
+	return err == nil && f >= 999
+}
+
+// scaleRadius 把单个像素半径（"12" 或 "12px"）乘 scale，保留 px 后缀。
+// 多值/非数字回退原值（连续圆角主要用于单半径控件）。
+func scaleRadius(v string, scale float64) string {
+	s := strings.TrimSpace(v)
+	hasPx := strings.HasSuffix(s, "px")
+	num := strings.TrimSuffix(s, "px")
+	f, err := strconv.ParseFloat(num, 64)
+	if err != nil {
+		return v
+	}
+	out := strconv.FormatFloat(f*scale, 'f', 2, 64)
+	if strings.Contains(out, ".") {
+		out = strings.TrimRight(out, "0")  // 14.80 → 14.8
+		out = strings.TrimSuffix(out, ".") // 14.00 → 14
+	}
+	if hasPx {
+		out += "px"
+	}
+	return out
+}

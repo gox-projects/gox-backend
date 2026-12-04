@@ -860,6 +860,9 @@ impl Renderer {
             // 逐角圆角：gx_gpu SDF 只接受统一半径，当前以四角最大值作近似
             // （Web/Skia 端为原生逐角绘制）。corners=None 时与统一 s.radius 完全一致。
             let draw_radius = s.corners.map(|c| c.into_iter().fold(0.0f32, f32::max)).unwrap_or(s.radius);
+            // 连续圆角：corner-style=continuous 时用 superellipse 指数 1.38（对齐
+            // Web corner-shape: superellipse(1.38) 与 Skia cubic 近似）。默认 2.0。
+            let corner_pow = if s.continuous { 1.38 } else { 2.0 };
             // transform:translate/scale：仿射几何变换，quad/tex/gradient 构造时
             // 烘焙进 rect（scale 绕盒中心、translate 平移），C ABI/无 transform
             // 节点保持 [0,0,1,1] 单位变换。scaleX/scaleY 非等比分量与等比
@@ -911,12 +914,13 @@ impl Renderer {
                 // opacity 作用于元素整体：声明式 blink 动画采样后写进 st.opacity，
                 // 此处按 alpha 淡入淡出（对齐 Skia paintElement / Web CSS opacity）。
                 let a = (s.alpha.clamp(0.0, 1.0) * 255.0) as f32;
-                f.quad(
+                f.quad_ex(
                     [rx, ry, rw, rh],
                     clip,
                     [s.bg.0 as f32, s.bg.1 as f32, s.bg.2 as f32, a],
                     draw_radius,
                     0.0,
+                    corner_pow,
                 );
             }
             // 通用 linear-gradient 背景：与 Go 桌面端 paintGradientBackgroundShader
@@ -2909,6 +2913,35 @@ mod parity_tests {
     }
 
     #[test]
+    fn corner_style_continuous_parse() {
+        // corner-style=continuous 解析进 ShapeDraw.continuous；缺省为 false（零回归）。
+        let root = div(
+            "card",
+            &[
+                ("width", "100"), ("height", "100"),
+                ("border-radius", "12"), ("corner-style", "continuous"),
+            ],
+            vec![],
+        );
+        let dl =
+            DisplayList::from_scene(&root, 200.0, 200.0, &mut crate::layout::LayoutCache::new());
+        let cont = dl.shapes.iter().filter(|s| s.w > 0.0 && s.h > 0.0).find(|s| s.continuous);
+        assert!(cont.is_some(), "corner-style=continuous 应产生 continuous ShapeDraw");
+
+        let plain = div(
+            "card",
+            &[("width", "100"), ("height", "100"), ("border-radius", "12")],
+            vec![],
+        );
+        let dl =
+            DisplayList::from_scene(&plain, 200.0, 200.0, &mut crate::layout::LayoutCache::new());
+        assert!(
+            dl.shapes.iter().filter(|s| s.w > 0.0 && s.h > 0.0).all(|s| !s.continuous),
+            "未声明 corner-style 时 continuous 应为 false（零回归）"
+        );
+    }
+
+    #[test]
     fn border_corner_radii_absent() {
         // 无逐角声明：corners=None，绘制与统一 radius 完全一致（零回归）。
         let root = div(
@@ -3453,6 +3486,7 @@ mod region_tests {
             bg_present: true,
             bg_gradient: None,
             radius: 0.0,
+            continuous: false,
             corners: None,
             border: None,
             edges: None,
@@ -3480,6 +3514,7 @@ mod region_tests {
             bg_present: false,
             bg_gradient: None,
             radius: 0.0,
+            continuous: false,
             corners: None,
             border: None,
             edges: None,
@@ -3507,6 +3542,7 @@ mod region_tests {
             bg_present: true,
             bg_gradient: None,
             radius: 0.0,
+            continuous: false,
             corners: None,
             border: None,
             edges: None,

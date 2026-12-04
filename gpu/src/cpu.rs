@@ -80,7 +80,7 @@ impl CpuBackend {
         } else {
             Transform::identity()
         };
-        let Some(path) = round_rect_path(x, y, w, h, q.radius) else { return };
+        let Some(path) = round_rect_path_pow(x, y, w, h, q.radius, q.corner_pow) else { return };
         if let Some(g) = &q.grad {
             // GradientStop 字段是 pub(crate)：先按 pos 排序源数据再构造。
             let mut sorted = g.stops.iter().take(MAX_STOPS).collect::<Vec<_>>();
@@ -130,7 +130,7 @@ impl CpuBackend {
             let iy = y + bw;
             let iw = (w - 2.0 * bw).max(0.0);
             let ih = (h - 2.0 * bw).max(0.0);
-            let inner = round_rect_path(ix, iy, iw, ih, (q.radius - bw).max(0.0))
+            let inner = round_rect_path_pow(ix, iy, iw, ih, (q.radius - bw).max(0.0), q.corner_pow)
                 .unwrap_or_else(|| round_rect_path(ix, iy, iw, ih, 0.0).unwrap());
             let mut pb = tiny_skia::PathBuilder::new();
             pb.push_path(&path);
@@ -169,7 +169,7 @@ impl CpuBackend {
         dst.draw_pixmap(0, 0, win.as_ref(), &tiny_skia::PixmapPaint::default(),
             tiny_skia::Transform::from_row(sx, 0.0, 0.0, sy, 0.0, 0.0), None);
         if t.radius > 0.0 {
-            if let Some(path) = round_rect_path(0.0, 0.0, dw as f32, dh as f32, t.radius) {
+            if let Some(path) = round_rect_path_pow(0.0, 0.0, dw as f32, dh as f32, t.radius, t.corner_pow) {
                 let mut mask = tiny_skia::Mask::new(dw, dh).expect("mask alloc");
                 mask.fill_path(&path, tiny_skia::FillRule::Winding, true,
                     tiny_skia::Transform::identity());
@@ -227,18 +227,37 @@ fn scale_alpha(pm: &mut tiny_skia::Pixmap, a: f32) {
 /// 圆角矩形路径（二次贝塞尔角近似，与旧 CPU 管线逐字相同——保证布局/
 /// 视觉口径不变）。
 pub fn round_rect_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
+    round_rect_path_pow(x, y, w, h, r, 2.0)
+}
+
+/// 带圆角指数的圆角矩形路径。pow≈2 走原 quad_to（quarter circle，零回归）；
+/// pow≈1.38 时用 cubic bezier 近似 Apple continuous corner（superellipse）。
+/// cubic 控制点比例 k≈0.65（比圆的 0.5523 更饱满，逼近连续圆角曲线）。
+pub fn round_rect_path_pow(x: f32, y: f32, w: f32, h: f32, r: f32, pow: f32) -> Option<tiny_skia::Path> {
     use tiny_skia::PathBuilder;
     let r = r.min(w / 2.0).min(h / 2.0);
     let mut pb = PathBuilder::new();
     pb.move_to(x + r, y);
     pb.line_to(x + w - r, y);
-    pb.quad_to(x + w, y, x + w, y + r);
-    pb.line_to(x + w, y + h - r);
-    pb.quad_to(x + w, y + h, x + w - r, y + h);
-    pb.line_to(x + r, y + h);
-    pb.quad_to(x, y + h, x, y + h - r);
-    pb.line_to(x, y + r);
-    pb.quad_to(x, y, x + r, y);
+    let continuous = pow > 1.01 && pow < 1.99;
+    if continuous {
+        let d = r * 0.65;
+        pb.cubic_to(x + w - r + d, y, x + w, y + r - d, x + w, y + r);
+        pb.line_to(x + w, y + h - r);
+        pb.cubic_to(x + w, y + h - r + d, x + w - r + d, y + h, x + w - r, y + h);
+        pb.line_to(x + r, y + h);
+        pb.cubic_to(x + r - d, y + h, x, y + h - r + d, x, y + h - r);
+        pb.line_to(x, y + r);
+        pb.cubic_to(x, y + r - d, x + r - d, y, x + r, y);
+    } else {
+        pb.quad_to(x + w, y, x + w, y + r);
+        pb.line_to(x + w, y + h - r);
+        pb.quad_to(x + w, y + h, x + w - r, y + h);
+        pb.line_to(x + r, y + h);
+        pb.quad_to(x, y + h, x, y + h - r);
+        pb.line_to(x, y + r);
+        pb.quad_to(x, y, x + r, y);
+    }
     pb.close();
     pb.finish()
 }
@@ -247,6 +266,25 @@ pub fn round_rect_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_sk
 mod tests {
     use super::*;
     use crate::GpuFrame;
+
+    #[test]
+    fn continuous_corner_path_generated() {
+        // continuous（pow≈1.38）用 cubic 生成连续圆角 path；pow=2 走原 quad。
+        // 两者都应生成非空 path 且能正常光栅化，证明两条分支都走通。
+        let q = round_rect_path(0.0, 0.0, 40.0, 40.0, 10.0).unwrap();
+        let c = round_rect_path_pow(0.0, 0.0, 40.0, 40.0, 10.0, 1.38).unwrap();
+        assert!(!q.is_empty() && !c.is_empty());
+        let mut b = CpuBackend::new();
+        let mut fq = GpuFrame::new(40, 40, [0.0, 0.0, 0.0, 255.0]);
+        fq.quad([0.0, 0.0, 40.0, 40.0], [0.0; 4], [255.0, 255.0, 255.0, 255.0], 10.0, 0.0);
+        let mut fc = GpuFrame::new(40, 40, [0.0, 0.0, 0.0, 255.0]);
+        fc.quad_ex([0.0, 0.0, 40.0, 40.0], [0.0; 4], [255.0, 255.0, 255.0, 255.0], 10.0, 0.0, 1.38);
+        let pq = b.render(&fq);
+        let pc = b.render(&fc);
+        // 中心点两者都应为实心白。
+        assert_eq!(pq.pixel(20, 20).unwrap().alpha(), 255);
+        assert_eq!(pc.pixel(20, 20).unwrap().alpha(), 255);
+    }
 
     #[test]
     fn solid_quad_pixel() {

@@ -236,11 +236,12 @@ pub extern "C" fn gx_gpu_quad(dev: *mut GxGpuDev, q: *const CQuad) {
             radius: q.radius, border: q.border,
             grad: Some(crate::Grad { dx: q.dir[0], dy: q.dir[1], stops }),
             rotate: 0.0, // C ABI 消费者（Go CGO/Android）不发布 transform:rotate
+            corner_pow: 2.0, // C ABI 不发布连续圆角，恒为 quarter circle
         }));
     } else {
         dev.frame.prims.push(crate::Prim::Quad(crate::Quad {
             rect: q.rect, clip: q.clip, color: q.color,
-            radius: q.radius, border: q.border, grad: None, rotate: 0.0,
+            radius: q.radius, border: q.border, grad: None, rotate: 0.0, corner_pow: 2.0,
         }));
     }
 }
@@ -252,7 +253,7 @@ pub extern "C" fn gx_gpu_tex(dev: *mut GxGpuDev, t: *const CTex) {
     let Some(t) = (unsafe { t.as_ref() }) else { return };
     dev.frame.prims.push(crate::Prim::Tex(crate::Tex {
         rect: t.rect, clip: t.clip, id: t.id, uv: t.uv,
-        radius: t.radius, alpha: t.alpha, rotate: 0.0,
+        radius: t.radius, alpha: t.alpha, rotate: 0.0, corner_pow: 2.0,
     }));
 }
 
