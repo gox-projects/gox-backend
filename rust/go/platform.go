@@ -380,30 +380,43 @@ func (nativeEnv) IsDarkMode() bool { return isDarkMode() }
 
 // ---- 注册入口 ----
 
-var registerOnce sync.Once
+// 平台注册状态（评审 P1 可重入）：用带锁状态机替代 sync.Once——ShutdownPlatform
+// 会把 Shortcut/Tray 等置回 noop，若 Once 已消耗，同一进程内重建 Host 时能力
+// 无法重新注册。现在 Shutdown 时清零 registered，下次 RegisterPlatform 可重注册。
+var (
+	registerMu     sync.Mutex
+	platformIsRegd bool
+)
 
-// RegisterPlatform 注册所有本后端实现到 gox-core/platform。进程级幂等。
+// RegisterPlatform 注册所有本后端实现到 gox-core/platform。幂等且可重入。
 func RegisterPlatform() {
-	registerOnce.Do(func() {
-		installPlatformEventCb()
-		platform.Clipboard.Set(nativeClipboard{})
-		platform.Dialog.Set(nativeDialog{})
-		platform.WindowCtl.Set(nativeWindowCtl{})
-		platform.Screen.Set(nativeScreen{})
-		platform.Shortcut.Set(nativeShortcut{})
-		platform.Tray.Set(nativeTray{})
-		platform.Menu.Set(nativeMenu{})
-		platform.Env.Set(nativeEnv{})
-		platform.Notify.Set(nativeNotify{})
-		platform.Shell.Set(nativeShell{})
-		platform.Autostart.Set(nativeAutostart{})
-		platform.State.Set(nativeState{})
-		platform.Updater.Set(&nativeUpdater{})
-	})
+	registerMu.Lock()
+	defer registerMu.Unlock()
+	if platformIsRegd {
+		return
+	}
+	installPlatformEventCb()
+	platform.Clipboard.Set(nativeClipboard{})
+	platform.Dialog.Set(nativeDialog{})
+	platform.WindowCtl.Set(nativeWindowCtl{})
+	platform.Screen.Set(nativeScreen{})
+	platform.Shortcut.Set(nativeShortcut{})
+	platform.Tray.Set(nativeTray{})
+	platform.Menu.Set(nativeMenu{})
+	platform.Env.Set(nativeEnv{})
+	platform.Notify.Set(nativeNotify{})
+	platform.Shell.Set(nativeShell{})
+	platform.Autostart.Set(nativeAutostart{})
+	platform.State.Set(nativeState{})
+	platform.Updater.Set(&nativeUpdater{})
+	platformIsRegd = true
 }
 
-// ShutdownPlatform 进程退出时清理快捷键/托盘回调。
+// ShutdownPlatform 进程退出时清理快捷键/托盘回调，并允许下次重建 Host 时重注册。
 func ShutdownPlatform() {
+	registerMu.Lock()
+	platformIsRegd = false
+	registerMu.Unlock()
 	cHotkeyClear()
 	cTrayDestroy()
 	platform.Shortcut.Set(nil)

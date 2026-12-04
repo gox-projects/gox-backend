@@ -35,26 +35,45 @@ func (Backend) Name() string { return "rust" }
 // ---- 可选能力段（app.BackendInitializer / BackendDescriptor /
 // BackendCapabilities，Host 装配时探测注入）----
 
-// initOnce：进程级 Init 幂等保护（InitBackend 首次生效，重复调用零开销）。
-var initOnce sync.Once
+// Init 生命周期状态（评审 P1）：进程级幂等 + 失败可重试。
+//
+// 旧实现用 sync.Once + 局部 err：首次探测失败后 Once 被消耗，后续调用恒返回 nil，
+// 掩盖初始化失败。改为带锁状态机——只在成功后标记 done；失败保留 err 且不置 done，
+// 允许下一次调用重试。RegisterPlatform 自身幂等可重入（见 platform.go）。
+var (
+	initMu   sync.Mutex
+	initDone bool
+	initErr  error
+)
 
 // InitBackend 实现可选生命周期钩子：预探测 C ABI（静态库缺失 / 符号不符
 // 在首个窗口创建前尽早报错）。字体库等进程级资源由渲染端惰性加载。
 func (Backend) InitBackend() error {
-	var err error
-	initOnce.Do(func() {
-		if Version() == "" {
-			err = errors.New("rustbackend: C ABI 探测失败（静态库缺失或符号不符）")
-			return
-		}
-		// 注册桌面平台能力到 gox-core/platform（剪贴板/对话框/通知/窗口控制等）。
-		RegisterPlatform()
-	})
-	return err
+	initMu.Lock()
+	defer initMu.Unlock()
+	if initDone {
+		return initErr
+	}
+	if Version() == "" {
+		initErr = errors.New("rustbackend: C ABI 探测失败（静态库缺失或符号不符）")
+		return initErr
+	}
+	// 注册桌面平台能力到 gox-core/platform（剪贴板/对话框/通知/窗口控制等）。
+	RegisterPlatform()
+	initDone = true
+	initErr = nil
+	return nil
 }
 
-// ShutdownBackend 实现可选生命周期钩子：清理平台级回调（快捷键/托盘）。
-func (Backend) ShutdownBackend() { ShutdownPlatform() }
+// ShutdownBackend 实现可选生命周期钩子：清理平台级回调（快捷键/托盘），
+// 并重置 Init 状态，使同一进程内重建 Host 时能重新 Init + RegisterPlatform。
+func (Backend) ShutdownBackend() {
+	ShutdownPlatform()
+	initMu.Lock()
+	initDone = false
+	initErr = nil
+	initMu.Unlock()
+}
 
 // Describe 实现可选描述接口：版本串来自 C ABI gx_window_version，
 // 协议标识与渲染器为静态声明（与构建 feature 对应）。
