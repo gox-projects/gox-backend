@@ -30,6 +30,7 @@ mod inspector_overlay;
 mod layout;
 mod paint;
 mod passthrough;
+mod mem;
 mod perf;
 mod repaint;
 mod protocol;
@@ -1769,6 +1770,33 @@ pub extern "C" fn gx_window_perf_info(handle: *mut c_void, limit: u32) -> *mut c
             None => r#"{"enabled":false,"summary":{"samples":0,"fps":0,"cpu_avg_ms":0,"cpu_max_ms":0,"prims_avg":0},"frames":[]}"#.into(),
         },
         Err(_) => r#"{"enabled":false,"summary":{"samples":0,"fps":0,"cpu_avg_ms":0,"cpu_max_ms":0,"prims_avg":0},"frames":[]}"#.into(),
+    };
+    match CString::new(json) {
+        Ok(c) => c.into_raw(),
+        Err(_) => CString::default().into_raw(),
+    }
+})}
+
+/// Inspector 内存采样导出：最近样本的 RSS / 节点数（JSON）。
+/// 仅 GX_INSPECT=1 时采集；未启用返回 enabled:false。用 gx_window_debug_free 释放。
+#[no_mangle]
+#[cfg(not(target_os = "android"))]
+pub extern "C" fn gx_window_mem_info(handle: *mut c_void, limit: u32) -> *mut c_char {ffi_guard!(std::ptr::null_mut(), {
+    if handle.is_null() {
+        return CString::default().into_raw();
+    }
+    let backend = unsafe { &*(handle as *const Backend) };
+    let json = match backend.renderer.lock() {
+        Ok(mut slot) => match slot.as_mut() {
+            Some(r) => {
+                // 查询驱动补采：静止窗口 prepare 不跑，靠前端轮询触发采样。
+                // 每帧/每次查询都过 due() 节流，实际最多 500ms 一次。
+                r.sample_mem();
+                r.mem_json(limit as usize)
+            }
+            None => r#"{"enabled":false,"summary":{"samples":0},"samples":[]}"#.into(),
+        },
+        Err(_) => r#"{"enabled":false,"summary":{"samples":0},"samples":[]}"#.into(),
     };
     match CString::new(json) {
         Ok(c) => c.into_raw(),

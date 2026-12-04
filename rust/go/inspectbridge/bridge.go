@@ -14,6 +14,7 @@
 //	  {"cmd":"clear"}                清除蒙层
 //	  {"cmd":"logs","since":N}       拉取 seq > N 的日志（增量）
 //	  {"cmd":"perf","limit":N}       拉取最近 N 帧性能采样（CPU 耗时/图元/FPS）
+//	  {"cmd":"mem","limit":N}        拉取最近 N 个内存样本（RSS / 节点数 + Go 堆/GC）
 //	  {"cmd":"repaint","on":true}    开关重绘闪烁（变化节点闪绿淡出，仅 GX_INSPECT=1）
 //	  {"cmd":"props","node":"123"}   读节点生效属性（原始 + 编辑覆盖）
 //	  {"cmd":"setprop","node":"123","key":"bg","value":"#f00"}  实时编辑节点属性
@@ -42,6 +43,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -317,6 +319,29 @@ func (s *Server) serveConn(conn net.Conn) {
 			}
 			s.reply(conn, perf)
 
+		case "mem":
+			// 内存采样快照（不改变 owner / 蒙层）。limit 默认 120 样本。
+			// Rust 侧提供 RSS / 场景树节点数环形缓冲；Go 侧补 runtime.MemStats。
+			// 仅 GX_INSPECT=1 时 Rust 侧采样；Go MemStats 始终可读（查询时才 STW 一次）。
+			limit := req.Limit
+			if limit == 0 {
+				limit = 120
+			}
+			raw := s.win.DebugMem(limit)
+			if raw == "" {
+				s.reply(conn, map[string]any{"ok": true, "enabled": false, "samples": []any{}})
+				continue
+			}
+			var mem map[string]any
+			if json.Unmarshal([]byte(raw), &mem) != nil {
+				s.reply(conn, map[string]any{"ok": false, "error": "bad mem json"})
+				continue
+			}
+			// 合并 Go runtime 堆/GC 快照。ReadMemStats 会短暂 STW，但仅在 inspector
+			// 拉取内存面板时按查询触发（~1s 一次），发布路径零调用。
+			mem["go"] = goMemStats()
+			s.reply(conn, mem)
+
 		case "repaint":
 			// 重绘闪烁开关：不改变 owner / 蒙层；断开连接时自动关闭避免常驻重绘。
 			ok := s.win.SetRepaintFlash(req.On)
@@ -493,4 +518,27 @@ type Discovered struct {
 	PID  int
 	Addr string
 	File string
+}
+
+// goMemStats 读取 Go runtime 堆/GC 快照（单位 MB，按需查询才调用）。
+// 与 Rust 侧 RSS 互补：RSS 是进程常驻物理内存，Go heap 是 Go 托管堆。
+func goMemStats() map[string]any {
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	const mb = 1024.0 * 1024.0
+	return map[string]any{
+		"heap_alloc_mb": round2(float64(ms.HeapAlloc) / mb),
+		"heap_sys_mb":   round2(float64(ms.HeapSys) / mb),
+		"heap_idle_mb":  round2(float64(ms.HeapIdle) / mb),
+		"heap_inuse_mb": round2(float64(ms.HeapInuse) / mb),
+		"stack_mb":      round2(float64(ms.StackInuse) / mb),
+		"sys_mb":        round2(float64(ms.Sys) / mb),
+		"num_gc":        ms.NumGC,
+		"total_alloc_mb": round2(float64(ms.TotalAlloc) / mb),
+		"goroutines":    runtime.NumGoroutine(),
+	}
+}
+
+func round2(v float64) float64 {
+	return float64(int64(v*100+0.5)) / 100.0
 }

@@ -111,6 +111,11 @@ impl SceneNode {
         None
     }
 
+    /// 统计子树节点数（含自身）。Inspector 内存面板节流采样用。
+    pub fn count_nodes(&self) -> u32 {
+        1 + self.children.iter().map(|c| c.count_nodes()).sum::<u32>()
+    }
+
     pub fn find_mut(&mut self, id: &str) -> Option<&mut SceneNode> {
         if self.matches(id) {
             return Some(self);
@@ -958,6 +963,13 @@ mod tests {
             }
         }
         assert_ne!(DELTA_MAGIC, DELTA_MAGIC_V3, "GRX2/GRX3 delta magic 必须不同");
+    }
+
+    #[test]
+    fn count_nodes_includes_self_and_descendants() {
+        let root = base_tree();
+        assert_eq!(root.count_nodes(), 4, "root + 3 个文本子节点");
+        assert_eq!(root.children[0].count_nodes(), 1, "叶子节点为 1");
     }
 
     #[test]

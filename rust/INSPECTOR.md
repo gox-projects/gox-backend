@@ -212,6 +212,29 @@ Paint flashing。
 `{"cmd":"clearprop",...}` / `{"cmd":"clearallprops"}`；HTTP 对应 `/api/props?node=` /
 `/api/setprop?node=&key=&value=` / `/api/clearprop` / `/api/clearallprops`。
 
+## 调试能力（内存面板）
+
+「内存」tab 展示**进程 RSS 趋势 + 场景树节点数 + Go 堆快照**，定位内存增长/泄漏：
+- 顶部大号 RSS（MB）+ 窗口内峰值 / 增量 / 采样点数
+- 四指标卡：进程 RSS、Go 堆分配、场景节点数、GC 次数
+- 双曲线：RSS（MB）与节点数（各自归一化）；Go runtime 堆九宫格（heap alloc/sys/idle/inuse、stack、sys、累计分配、GC、Goroutine）
+- 逐样本明细表（时刻 / RSS / 节点数）
+
+**数据源与零开销契约**（回应「正常运行时零影响」的诉求）：
+- **RSS**：Linux 读 `/proc/self/status` 的 `VmRSS:`（kB）；不支持的平台返回 0，面板显示「--」而非伪造数据。
+- **节点数**：递归统计 `Renderer.scene` 常驻镜像树（`SceneNode::count_nodes`）。
+- **Go 堆**：`runtime.ReadMemStats`，仅查询时 STW 一次（~1s 一次），发布路径零调用。
+- **默认关闭**：采样器 `Recorder::from_env()` 只在 `GX_INSPECT=1` 时构造 `Some`；发布路径为 `None`，连环形缓冲都不分配。`prepare()` 热路径只做一次 `is_some` 短路。
+- **500ms 节流**：每 500ms 最多采一次，读 /proc + 遍历树都不进每帧热路径；静止窗口未到期帧只一次时间戳比较（~几 ns），且不制造任何重绘帧。
+- **双触发采样**：帧驱动（`prepare()`，重绘中的应用）+ 查询驱动（`gx_window_mem_info` 导出前补采）——后者解决「静止窗口不重绘 → prepare 不跑 → 面板无数据」，前端每 1s 轮询即能积累样本。
+- **固定内存**：环形缓冲 120 样本（≈60s 窗口），写满覆盖最旧，无内存增长。
+
+**怎么用**：`GX_INSPECT=1 go run ./cmd/inspectdemo`，`gxinspect --live` 点「内存」tab。
+协议新增 `{"cmd":"mem","limit":N}`（返回 `{"enabled":bool,"summary":{rss_kb,rss_peak_kb,rss_delta_kb,nodes,...},"samples":[{seq,t_ms,rss_kb,nodes}],"go":{heap_alloc_mb,num_gc,...}}`）；HTTP `/api/mem?limit=N`。
+
+> 实测参考（demo 简单场景）：RSS 125MB、节点 12、Go 堆 1.97MB、GC 0、Goroutine 7。
+> 采样本身开销：非采样帧 ~几 ns（due 比较），采样帧读一次 /proc + 遍历一次场景树（500ms 一次）。
+
 ## 改动点
 
 | 层 | 文件 | 作用 |
@@ -230,13 +253,15 @@ Paint flashing。
 | 重绘桥接 | `go/ffi.go`、`go/window.go`、`go/inspectbridge/bridge.go`、`gox-capture/rust/src/{bridge,inspect_server}.rs` | `SetRepaintFlash()` + `repaint` TCP 命令 + `/api/repaint`；断连自动关 |
 | 属性覆盖层 | `rust/src/render.rs`、`rust/src/scene.rs`、`rust/src/lib.rs` | `prop_overrides` 覆盖表每帧打到临时树；`find_nid_mut` 精准定位；`gx_window_{node_props,set_prop,clear_prop,clear_all_props}` C ABI |
 | 属性桥接 | `go/ffi.go`、`go/window.go`、`go/inspectbridge/bridge.go`、`gox-capture/rust/src/{bridge,inspect_server}.rs` | `NodeProps/SetNodeProp/ClearNodeProp` + props/setprop/clearprop TCP 命令 + `/api/*`；断连全清 |
-| 前端 | `gox-capture/rust/web/inspector.html` | 盒模型 Computed 色块、`event` 过滤、多行堆栈、性能 tab + 双曲线 + 重绘闪烁开关 + 可编辑属性 |
+| 内存面板 | `rust/src/mem.rs`、`rust/src/render.rs`、`rust/src/scene.rs`、`rust/src/lib.rs` | 500ms 节流环形缓冲采样 RSS+节点数；双触发（prepare + mem_info 补采）；`gx_window_mem_info` C ABI；6 个单测 |
+| 内存桥接 | `go/ffi.go`、`go/window.go`、`go/inspectbridge/bridge.go`、`gox-capture/rust/src/{bridge,inspect_server}.rs` | `DebugMem()` + `mem` TCP 命令 + `/api/mem`；Go 侧 `runtime.ReadMemStats` 合并 |
+| 前端 | `gox-capture/rust/web/inspector.html` | 盒模型 Computed 色块、`event` 过滤、多行堆栈、性能 tab + 双曲线 + 重绘闪烁开关 + 可编辑属性 + 内存 tab（RSS/节点双曲线 + Go 堆九宫格） |
 | 示例 / 验证 | `go/cmd/inspectdemo`、`go/cmd/inspectverify`、`tests/e2e_inspector.sh` | 可运行示例 + 像素验证 + 端到端 |
 
 ## 协议（本地 TCP，JSON 行）
 
-客户端 → 应用：`ping` / `boxes`（取全部节点盒含 nid+坐标+padding/border/margin 四边+props）/ `select {node}` / `clear` / `logs {since}`（增量日志）/ `perf {limit}`（最近 N 帧性能采样）/ `repaint {on}`（开关重绘闪烁）/ `props {node}`（读节点生效属性）/ `setprop {node,key,value}`（实时编辑）/ `clearprop {node,key}` / `clearallprops`。
-应用 → 客户端：`{"ok":true,...}`；perf 返回 `{"enabled":bool,"summary":{fps,cpu_avg_ms,...},"frames":[{seq,cpu_ms,interval_ms,prims,texts,rebuilt}]}`；repaint 返回 `{"ok":true,"on":bool}`；props 返回 `{"ok":true,"node":..,"props":{..}}`。断连即清蒙层、关重绘闪烁、撤销全部属性编辑。
+客户端 → 应用：`ping` / `boxes`（取全部节点盒含 nid+坐标+padding/border/margin 四边+props）/ `select {node}` / `clear` / `logs {since}`（增量日志）/ `perf {limit}`（最近 N 帧性能采样）/ `mem {limit}`（最近 N 个内存样本）/ `repaint {on}`（开关重绘闪烁）/ `props {node}`（读节点生效属性）/ `setprop {node,key,value}`（实时编辑）/ `clearprop {node,key}` / `clearallprops`。
+应用 → 客户端：`{"ok":true,...}`；perf 返回 `{"enabled":bool,"summary":{fps,cpu_avg_ms,...},"frames":[{seq,cpu_ms,interval_ms,prims,texts,rebuilt}]}`；mem 返回 `{"enabled":bool,"summary":{rss_kb,rss_peak_kb,rss_delta_kb,nodes,...},"samples":[{seq,t_ms,rss_kb,nodes}],"go":{heap_alloc_mb,heap_sys_mb,num_gc,goroutines,...}}`；repaint 返回 `{"ok":true,"on":bool}`；props 返回 `{"ok":true,"node":..,"props":{..}}`。断连即清蒙层、关重绘闪烁、撤销全部属性编辑。
 
 日志条目 `LogEntry`：`seq / level / msg / src / time`。level 取值 `log|info|warn|error|event|debug`；src 取值 `stdout|stderr|app|event|panic|inspect`。
 
@@ -252,3 +277,4 @@ bash tests/e2e_inspector.sh
 第二梯队（性能面板）：`make test-inspect-perf` → `bash tests/e2e_inspect_perf.sh`，验证 TCP `perf` 命令 / HTTP `/api/perf` / 帧序号连续 / 前端三要素。
 重绘闪烁：`make test-inspect-repaint` → `bash tests/e2e_inspect_repaint.sh`，验证 TCP `repaint` / HTTP `/api/repaint` 开关回显 / 闪烁开启下 perf 帧链路正常 / 前端开关 UI。
 实时属性编辑：`make test-inspect-editprops` → `bash tests/e2e_inspect_editprops.sh`，验证 props 读取 / setprop 写回生效（含 boxes 同步）/ clearprop 恢复 / HTTP 转发 / 断连全清 / 前端可编辑 UI。
+内存面板：`make test-inspect-mem` → `bash tests/e2e_inspect_mem.sh`，验证 TCP `mem` / HTTP `/api/mem` / RSS>0 / 节点数>0 / Go 堆字段齐全 / 样本序号连续 / 前端内存 tab；并验证非 live 模式返回 `enabled:false`（发布路径零开销）。Rust 侧另有 6 个 `mem::` 单测（节流、环形回绕时序、汇总）。

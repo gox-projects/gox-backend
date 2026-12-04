@@ -61,6 +61,10 @@ test-inspect-repaint:
 test-inspect-editprops:
 	bash rust/tests/e2e_inspect_editprops.sh
 
+## test-inspect-mem: 验证内存面板（RSS/节点数采样 + Go 堆合并 + 前端渲染）全链路
+test-inspect-mem:
+	bash rust/tests/e2e_inspect_mem.sh
+
 ## clean: 清理 Rust 构建产物
 clean:
 	rm -rf rust/rust/target gpu/target

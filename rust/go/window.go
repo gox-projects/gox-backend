@@ -894,6 +894,20 @@ func (w *Window) DebugPerf(limit uint32) string {
 	return cPerfInfo(handle, limit)
 }
 
+// DebugMem 导出最近的内存采样（RSS / 场景树节点数，JSON 原文）。
+// 仅 GX_INSPECT=1 时 Rust 侧采集；未启用时返回 enabled:false。
+// 只读环形缓冲，不遍历场景树、不请求重绘。limit 为要拉取的样本数（0 用默认）。
+func (w *Window) DebugMem(limit uint32) string {
+	w.mu.Lock()
+	handle := w.handle
+	opened := handle != nil && w.pumped
+	w.mu.Unlock()
+	if !opened {
+		return ""
+	}
+	return cMemInfo(handle, limit)
+}
+
 // SetInspector 让 Rust 渲染层高亮指定节点（inspector 联动调试）。
 // nodeID 可为十进制 nid 字符串或旧字符串 id；未找到/窗口未开返回 false。
 // 蒙层盖在场景图元最上层，坐标取运行时显示盒，天然对齐 DPI/缩放。

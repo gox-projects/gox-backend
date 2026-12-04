@@ -237,6 +237,9 @@ pub struct Renderer {
     /// Inspector 性能采样器。仅 GX_INSPECT=1 时 Some；发布路径 None（热路径只
     /// 判一次 is_none，~1ns）。采样只读帧数据，不触碰场景树/不触发重绘。
     perf: Option<crate::perf::Recorder>,
+    /// Inspector 内存采样器。仅 GX_INSPECT=1 时 Some；发布路径 None。
+    /// 每 500ms 节流采样 RSS + 场景树节点数到环形缓冲，不进每帧热路径。
+    mem: Option<crate::mem::Recorder>,
     /// Inspector 重绘闪烁追踪器。仅 GX_INSPECT=1 时 Some，且默认关闭；
     /// 前端打开开关后，重建帧里 diff 变化节点并闪烁淡出。发布路径 None。
     repaint: Option<crate::repaint::Tracker>,
@@ -442,6 +445,7 @@ impl Renderer {
             prop_overrides: std::collections::HashMap::new(),
             provider,
             perf: crate::perf::Recorder::from_env(),
+            mem: crate::mem::Recorder::from_env(),
             repaint: crate::repaint::Tracker::from_env(),
         }
     }
@@ -1471,6 +1475,9 @@ impl Renderer {
                 need_rebuild,
             );
         }
+        // Inspector 内存采样（旁路、节流）：仅到期帧遍历场景树统计节点数并读 RSS。
+        // 其余帧只做一次 due() 时间戳比较（~几 ns），不触碰 scene、不制造帧。
+        self.sample_mem();
         Some((frame, text))
     }
 
@@ -1501,6 +1508,51 @@ impl Renderer {
                 "prims_avg": (sum.prims_avg * 10.0).round() / 10.0,
             },
             "frames": frames,
+        }).to_string()
+    }
+
+    /// 采集一次内存样本（到期才真正采样）。双触发设计：
+    /// - 帧驱动：`prepare()` 每帧调用，重绘中的应用按 500ms 节流自动采样；
+    /// - 查询驱动：`mem_json` 导出前调用，静止窗口前端轮询时也能补样本——
+    ///   否则「静止窗口不重绘 → prepare 不跑 → 内存面板无数据」。
+    /// 发布路径 mem=None 时只做一次 is_some 短路，零开销。
+    pub fn sample_mem(&mut self) {
+        if self.mem.as_ref().map(|m| m.due()).unwrap_or(false) {
+            let nodes = self.scene.as_ref().map(|s| s.count_nodes()).unwrap_or(0);
+            if let Some(m) = self.mem.as_mut() {
+                m.record(nodes);
+            }
+        }
+    }
+
+    /// 导出 Inspector 内存采样（最近 limit 个样本 + 汇总）。未启用返回 enabled:false。
+    /// 只读环形缓冲，不遍历场景树、不请求重绘。
+    pub fn mem_json(&self, limit: usize) -> String {
+        let Some(mem) = self.mem.as_ref() else {
+            return r#"{"enabled":false,"summary":{"samples":0},"samples":[]}"#.into();
+        };
+        let samples: Vec<serde_json::Value> = mem.latest(limit).iter().map(|s| {
+            serde_json::json!({
+                "seq": s.seq,
+                "t_ms": s.t_ms,
+                "rss_kb": s.rss_kb,
+                "nodes": s.nodes,
+            })
+        }).collect();
+        let sum = mem.summary();
+        serde_json::json!({
+            "enabled": true,
+            "summary": {
+                "samples": sum.samples,
+                "rss_kb": sum.rss_kb,
+                "rss_peak_kb": sum.rss_peak_kb,
+                "rss_min_kb": sum.rss_min_kb,
+                "rss_avg_kb": sum.rss_avg_kb,
+                "nodes": sum.nodes,
+                "nodes_peak": sum.nodes_peak,
+                "rss_delta_kb": sum.rss_delta_kb,
+            },
+            "samples": samples,
         }).to_string()
     }
 
