@@ -2,11 +2,12 @@
 //
 // 运行：go run ./cmd/svgpick  （打开窗口，点击图中的不规则色块）
 //
-// 交互：点击红色块 / 蓝色块（含重叠区）/ 黄色环线，界面下方回显被点中的
-// <path id>；点击环心空洞或空白处不命中（穿透）。
+// 交互：点击红色块 / 蓝色块（含重叠区）/ 黄色环线 / "SVG" 文字，界面下方
+// 回显被点中的图元 id；点击环心空洞、字间隙或空白处不命中（穿透）。
 //
 // 机制：视觉层由 resvg 栅格化（渐变/透明度/描边全保留），命中层用离屏
 // ID 颜色缓冲逐图元读像素反查 id，经 e.Synthetic.Data["pathId"] 回传业务。
+// 文字开启 text 字体栈后 flatten 成真实 glyph path，按精确字形轮廓命中。
 // 离线端到端验证见 svg_pick_e2e_test.go（走 gx_native_hit C ABI）。
 package main
 
@@ -22,9 +23,9 @@ import (
 	widgets "github.com/robertpanvip/gox-core/widgets"
 )
 
-// 三个不规则图元 + 背景矩形。bg 不参与拾取。
-// 注意：只有带 id 的 path/rect 可被点击；渐变(fill=url)/透明度只影响视觉，
-// 不污染 ID 图。
+// 三个不规则图元 + 一段文字 + 背景矩形。bg 不参与拾取。
+// 注意：只有带 id 的 path/rect/text 可被点击；渐变(fill=url)/透明度只影响视觉，
+// 不污染 ID 图。文字按字形轮廓命中，笔画之间的空隙会穿透。
 const svgSource = `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="320" viewBox="0 0 480 320">
   <defs>
     <linearGradient id="grad" x1="0" y1="0" x2="1" y2="1">
@@ -35,6 +36,7 @@ const svgSource = `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="3
   <path id="blob-a" d="M 30 60 C 100 20, 190 40, 180 120 C 170 200, 100 220, 55 190 C 15 160, 15 110, 30 60 Z" fill="url(#grad)"/>
   <path id="blob-b" d="M 160 100 C 250 70, 340 110, 330 190 C 320 260, 240 270, 190 230 C 150 195, 140 130, 160 100 Z" fill="#3d8bfd" fill-opacity="0.85"/>
   <path id="ring-c" d="M 400 160 m -45 0 a 45 45 0 1 0 90 0 a 45 45 0 1 0 -90 0" fill="none" stroke="#ffd23f" stroke-width="14"/>
+  <text id="word-svg" x="228" y="52" font-size="34" font-family="DejaVu Sans, sans-serif" font-weight="bold" fill="#5eead4">SVG</text>
 </svg>`
 
 func svgDataURI() string {
@@ -78,7 +80,7 @@ func main() {
 			"bg": "#0b0b12",
 			"children": func() any {
 				return []any{
-					textNode("点击色块 / 环线，下面回显被点中的 path id", "#94a3b8", "14"),
+					textNode("点击色块 / 环线 / SVG 文字，下面回显被点中的 id", "#94a3b8", "14"),
 					scene.Render(scene.Template{Ops: []scene.Op{
 						{Code: scene.OpElem, Arg: "img"},
 						{Code: scene.OpAttr, Key: "src", Arg: svgDataURI()},

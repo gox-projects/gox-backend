@@ -100,6 +100,41 @@ fn extract_pointer_events(svg: &[u8]) -> HashMap<String, PointerEvents> {
 /// 背景保留色 id（纯黑），可点图元 id 从 1 开始。
 pub(crate) const BACKGROUND_ID: u32 = 0;
 
+/// SVG 文字解析用的进程级共享字体库。
+///
+/// 关键：usvg 开启 text 特性后 `Options::default().fontdb` 仍是空库，<text> 会因
+/// 找不到字体而 layout 失败、整个节点不进树（实测 0 字形路径 / 0 渲染像素）。
+/// 必须注入一个已加载系统字体的 Database，文字才会 flatten 成真实 glyph path。
+/// fontdb 全盘扫描开销大，故用 OnceLock 只做一次；与 util.rs 的字体兜底口径一致
+/// （桌面端 load_system_fonts 自动扫描，再补几个精简环境常见路径）。
+static SVG_FONTS: OnceLock<std::sync::Arc<usvg::fontdb::Database>> = OnceLock::new();
+
+fn svg_fontdb() -> &'static std::sync::Arc<usvg::fontdb::Database> {
+    SVG_FONTS.get_or_init(|| {
+        let mut db = usvg::fontdb::Database::new();
+        db.load_system_fonts();
+        // 精简 CI / 部分 ROM 兜底：仅当路径真实存在时才补，桌面端系统扫描已覆盖。
+        for path in [
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+            "/system/fonts/NotoSansCJK-Regular.ttc",
+            "/system/fonts/Roboto-Regular.ttf",
+        ] {
+            let _ = db.load_font_file(path);
+        }
+        std::sync::Arc::new(db)
+    })
+}
+
+/// 统一构造带字体的 usvg 解析选项：视觉栅格化与 ID 图必须共用同一份字体库，
+/// 否则文字的视觉轮廓与命中轮廓可能来自不同字体而错位。
+fn svg_options() -> usvg::Options<'static> {
+    let mut opt = usvg::Options::default();
+    opt.fontdb = svg_fontdb().clone();
+    opt
+}
+
 /// 顺序索引 -> RGB 颜色（低位在前：r=低8位，g=中8位，b=高8位）。
 #[inline]
 pub(crate) fn id_to_color(id: u32) -> (u8, u8, u8) {
@@ -126,7 +161,7 @@ pub(crate) struct SvgPickMap {
 impl SvgPickMap {
     /// 从 SVG 字节构建 ID 图（便捷入口，供测试/独立调用）。
     pub(crate) fn build(svg: &[u8], render_dpr: f32) -> Result<Self, String> {
-        let opt = usvg::Options::default();
+        let opt = svg_options();
         let tree = Tree::from_data(svg, &opt).map_err(|e| format!("usvg parse: {:?}", e))?;
         Self::build_with_source(svg, &tree, render_dpr)
     }
@@ -308,12 +343,58 @@ fn collect_paths_inner(group: &usvg::Group, pe_map: &HashMap<String, PointerEven
                     });
                 }
             }
-            Node::Text(_) => {
-                // 当前构建关闭了 usvg 的 text feature：<text> 既不渲染也不进树，
-                // 此分支不会触发。若将来开启 text feature，可在此用 abs_bounding_box()
-                // 生成 bbox 兜底（与 Image 分支一致）；避免给不可见文字命中盒。
-                let _ = pe;
+            Node::Text(t) => {
+                // 开启 text 特性后 usvg 已把 <text> layout + flatten 成真实 glyph path，
+                // 存于 t.flattened()。这里递归抽取这些 path 做「精确字形轮廓」命中，
+                // 而非粗糙 bbox——点击字间隙/字身外应穿透，与视觉层严格一致。
+                //
+                // 坐标口径（已用探针在嵌套 group transform 下验证）：
+                //   flattened path 的 data()/abs_transform() 是「文字局部坐标」，
+                //   真正的祖先变换（含 translate/scale）在 text.abs_transform() 上。
+                //   故绝对变换 = text.abs_transform().pre_concat(flat_path.abs_transform())，
+                //   build 再叠加 dpr，与 resvg 渲染 flattened group 的路径完全同构。
+                let text_label = if t.id().is_empty() { inherit_label.to_string() } else { t.id().to_string() };
+                let base_t = t.abs_transform();
+                collect_flat_paths(t.flattened(), base_t, &text_label, pe, out);
             }
+        }
+    }
+}
+
+/// 递归抽取文字 flatten 后的 glyph/decoration path（坐标口径见 Node::Text 分支）。
+/// `base_t` 是 text 节点的绝对变换，`label` 是文字元素 id（所有 glyph 共用一个 label）。
+fn collect_flat_paths(
+    group: &usvg::Group,
+    base_t: Transform,
+    label: &str,
+    pe: PointerEvents,
+    out: &mut impl FnMut(PickGeom),
+) {
+    for node in group.children() {
+        match node {
+            Node::Path(p) => {
+                let visible = p.is_visible();
+                let has_fill = p.fill().is_some();
+                let has_stroke = p.stroke().is_some();
+                if !pe.allows(visible, has_fill, has_stroke) {
+                    continue;
+                }
+                // flat path 的 abs_transform 相对 flattened root（多为 identity），
+                // 与 text 的绝对变换相乘得到 SVG canvas 坐标下的变换。
+                let abs_t = base_t.pre_concat(p.abs_transform());
+                let path = p.data().clone();
+                let shape = if !has_fill || !pe.uses_fill() {
+                    p.stroke().map(|s| PickShape::Path { path, stroke: Some(s.to_tiny_skia()) })
+                } else {
+                    Some(PickShape::Path { path, stroke: None })
+                };
+                if let Some(shape) = shape {
+                    out(PickGeom { label: label.to_string(), abs_transform: abs_t, shape });
+                }
+            }
+            Node::Group(g) => collect_flat_paths(g, base_t, label, pe, out),
+            // flattened 树里不应再有 text/image；保守跳过。
+            _ => {}
         }
     }
 }
@@ -349,7 +430,7 @@ fn parsed_svg(src: &str) -> Option<ParsedSvg> {
         return hit.clone();
     }
     let result = svg_bytes(key).and_then(|bytes| {
-        let opt = usvg::Options::default();
+        let opt = svg_options();
         let arc_bytes = std::sync::Arc::new(bytes);
         Tree::from_data(arc_bytes.as_slice(), &opt).ok().map(|tree| ParsedSvg {
             tree: std::sync::Arc::new(tree),
@@ -546,7 +627,7 @@ mod tests {
     }
 
     fn render_svg_from_bytes(bytes: &[u8], dpr: f32) -> Pixmap {
-        let opt = usvg::Options::default();
+        let opt = svg_options();
         let tree = Tree::from_data(bytes, &opt).unwrap();
         let sz = tree.size();
         let w = ((sz.width() * dpr).round()) as u32;
@@ -639,14 +720,82 @@ mod tests {
         assert!(pm.pick_pixel(45, 50).is_none(), "dash 间隔应穿透");
     }
 
-    // ---- 边界场景：text/image 不生成 ID 命中盒 ----
+    // ---- 文字图元：开启 text 特性后按「精确字形轮廓」命中（非 bbox 填充）----
+    /// 扫描整张 ID 图，返回 (命中像素数, 背景像素数, 首个命中点)。
+    fn scan_hits(pm: &SvgPickMap) -> (usize, usize, Option<(u32, u32)>) {
+        let (mut hits, mut blanks, mut first) = (0, 0, None);
+        for y in 0..pm.height {
+            for x in 0..pm.width {
+                if pm.pick_pixel(x, y).is_some() {
+                    hits += 1;
+                    if first.is_none() { first = Some((x, y)); }
+                } else {
+                    blanks += 1;
+                }
+            }
+        }
+        (hits, blanks, first)
+    }
+
     #[test]
-    fn text_and_image_do_not_create_hits() {
-        const S: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
-          <text id="label" x="10" y="50" font-size="20">Hi</text>
+    fn text_glyph_outline_pickable() {
+        if svg_fontdb().is_empty() {
+            eprintln!("skip: 测试环境无可用字体，<text> 不进树，跳过精确轮廓断言");
+            return;
+        }
+        const S: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" viewBox="0 0 200 100">
+          <text id="label" x="20" y="70" font-size="60" font-family="DejaVu Sans, sans-serif">H</text>
         </svg>"##;
         let pm = SvgPickMap::build(S, 1.0).unwrap();
-        assert!(pm.pick_pixel(20, 45).is_none(), "text 图元不应生成独立 ID 命中盒");
+        let (hits, blanks, first) = scan_hits(&pm);
+        assert!(hits > 0, "文字应 flatten 成 glyph path 并生成命中轮廓");
+        assert!(blanks > 0, "字形外应存在穿透空白（证明非整块 bbox 填充）");
+        if let Some((px, py)) = first {
+            assert_eq!(pm.pick_pixel(px, py).map(|(_, l)| l), Some("label".into()),
+                "命中点应回显文字元素 id");
+        }
+    }
+
+    #[test]
+    fn text_nested_transform_alignment() {
+        if svg_fontdb().is_empty() {
+            eprintln!("skip: 测试环境无可用字体，跳过嵌套变换文字命中断言");
+            return;
+        }
+        const S: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="300" height="200" viewBox="0 0 300 200">
+          <g transform="translate(100,20) scale(2)">
+            <text id="t" x="10" y="40" font-size="30" font-family="DejaVu Sans, sans-serif">H</text>
+          </g>
+        </svg>"##;
+        let pm = SvgPickMap::build(S, 1.0).unwrap();
+        let (_hits, _blanks, first) = scan_hits(&pm);
+        let (px, py) = first.expect("变换后的文字应生成命中");
+        // 文字经 translate(100,20)+scale(2) 后字形必然落在 x>=100、y>=20，
+        // 若漏乘 text.abs_transform 会错误地落在原始 (10,40) 附近。
+        assert!(px >= 100, "命中 x={} 应体现 translate+scale", px);
+        assert!(py >= 20, "命中 y={} 应体现 translate+scale", py);
+    }
+
+    #[test]
+    fn text_pointer_events_none_passes_through() {
+        const S: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
+          <text id="ghost" x="10" y="50" font-size="40">H</text>
+        </svg>"##;
+        // pointer-events 属性由 roxmltree 从原始字节提取（usvg 树不保留）。
+        let svg = S.replace("<text ", "<text pointer-events=\"none\" ");
+        let pm = SvgPickMap::build(svg.as_bytes(), 1.0).unwrap();
+        let (hits, _, _) = scan_hits(&pm);
+        assert_eq!(hits, 0, "pointer-events=none 的文字应完全穿透");
+    }
+
+    #[test]
+    fn text_hidden_not_pickable() {
+        const S: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
+          <text id="hidden" x="10" y="50" font-size="40" visibility="hidden">H</text>
+        </svg>"##;
+        let pm = SvgPickMap::build(S, 1.0).unwrap();
+        let (hits, _, _) = scan_hits(&pm);
+        assert_eq!(hits, 0, "visibility=hidden 的文字不应命中");
     }
 
     // ---- 性能/缓存：视觉图与 ID 图共用解析缓存，重复调用命中同一份数据 ----

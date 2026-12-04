@@ -22,10 +22,11 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # SVG 栅格化（resvg/usvg 0.45 内置 tiny-skia 0.11.4，与本库 tiny-skia 0.11 对齐）：
 # 视觉图由 resvg 渲染成 Pixmap 走既有 img→纹理链路；精确点击用离屏 ID 颜色缓冲。
-# 关闭 usvg 默认字体特性（text/system-fonts/memmap-fonts）以压缩静态库体积；
-# 文本图元退化为命中盒缺失（可接受，SVG 文本场景极少且仍正确显示其几何）。
-resvg = { version = "0.45.1", default-features = false }
-usvg = { version = "0.45.1", default-features = false }
+# 开启文字栈（text/system-fonts/memmap-fonts）：usvg 把 <text> layout+flatten 成真实
+# glyph path，视觉层正常绘制、命中层据此生成精确轮廓拾取。实测较纯几何构建静态库
+# 仅 +约 1.2 MiB（28.35→29.6 MiB）。字体库进程级共享一次扫描（见 svg_pick.rs）。
+resvg = { version = "0.45.1", default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }
+usvg = { version = "0.45.1", default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }
 # pointer-events 属性在 usvg 简化树中被丢弃，需用 XML 解析器从原始 SVG 提取
 # （与 usvg 0.45 共用同版本 roxmltree，无新增传递依赖）。
 roxmltree = "0.20"
