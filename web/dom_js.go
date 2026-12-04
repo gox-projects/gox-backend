@@ -963,6 +963,10 @@ func drawOp(ctx js.Value, op canvas.Op) {
 			ctx.Set("lineWidth", op.StrokeWidth)
 			ctx.Call("stroke")
 		}
+	case canvas.OpClear:
+		// BUG-2：局部擦除。Web 每帧先全清再重放，重放到此处时只擦该矩形，
+		// 后续指令继续绘制——与 ctx.clearRect 立即模式语义一致。
+		ctx.Call("clearRect", op.X, op.Y, op.W, op.H)
 	}
 }
 

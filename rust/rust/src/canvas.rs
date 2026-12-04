@@ -81,6 +81,8 @@ pub fn paint(pm: &mut tiny_skia::Pixmap, ops: &[CanvasOp], ox: f32, oy: f32) {
             "circle" => paint_circle(pm, op, ox, oy),
             "line" => paint_line(pm, op, ox, oy),
             "path" => paint_path(pm, op, ox, oy),
+            // BUG-2：v1 局部擦除，与 v2 CmdClearRect 同语义（BlendMode::Clear）。
+            "clear" => paint_clear(pm, op, ox, oy),
             _ => {}
         }
     }
@@ -143,6 +145,19 @@ fn round_rect(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path>
     }
     pb.close();
     pb.finish()
+}
+
+/// BUG-2：v1 局部擦除——用 BlendMode::Clear 把矩形区域擦为透明，
+/// 与 canvas_bitmap.rs 的 CmdClearRect 同语义；仅影响该矩形，其余像素保留。
+fn paint_clear(pm: &mut tiny_skia::Pixmap, op: &CanvasOp, ox: f32, oy: f32) {
+    if op.w <= 0.0 || op.h <= 0.0 {
+        return;
+    }
+    if let Some(path) = round_rect(ox + op.x, oy + op.y, op.w, op.h, 0.0) {
+        let mut p = tiny_skia::Paint::default();
+        p.blend_mode = tiny_skia::BlendMode::Clear;
+        pm.fill_path(&path, &p, tiny_skia::FillRule::Winding, tiny_skia::Transform::identity(), None);
+    }
 }
 
 fn paint_circle(pm: &mut tiny_skia::Pixmap, op: &CanvasOp, ox: f32, oy: f32) {
@@ -404,5 +419,22 @@ mod tests {
         ]"##,
         );
         paint(&mut pm, &ops, 0.0, 0.0);
+    }
+
+    /// BUG-2：v1 clear 指令只擦局部矩形，矩形外的像素保留。
+    #[test]
+    fn v1_clear_is_local() {
+        let mut pm = tiny_skia::Pixmap::new(20, 20).unwrap();
+        let ops = decode(
+            r##"[
+            {"op":"rect","x":0,"y":0,"w":20,"h":20,"fill":"#f00"},
+            {"op":"clear","x":0,"y":0,"w":10,"h":10}
+        ]"##,
+        );
+        paint(&mut pm, &ops, 0.0, 0.0);
+        let px = |x: u32, y: u32| pm.pixel(x, y).unwrap().alpha();
+        assert_eq!(px(5, 5), 0, "clear 区域应被擦为透明");
+        assert!(px(15, 5) > 0, "clear 矩形外的右侧应保留");
+        assert!(px(5, 15) > 0, "clear 矩形外的下方应保留");
     }
 }
