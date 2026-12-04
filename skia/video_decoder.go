@@ -119,20 +119,26 @@ func newVideoDecoder(nodeID, src, playbackID string, autoplay, loop, muted bool,
 	return d
 }
 
-// probe 读取宽高与时长（用 ffprobe；失败则返回 0 让调用方用默认值）。
-func (d *videoDecoder) probe() (w, h int, duration float64) {
+// probe 读取宽高、时长与帧率（用 ffprobe；失败则返回 0 让调用方用默认值）。
+func (d *videoDecoder) probe() (w, h int, duration, fps float64) {
 	probe := strings.Replace(d.bin, "ffmpeg", "ffprobe", 1)
 	out, err := exec.Command(probe, "-v", "error", "-select_streams", "v:0",
-		"-show_entries", "stream=width,height", "-of", "json", d.src).Output()
+		"-show_entries", "stream=width,height,r_frame_rate,avg_frame_rate", "-of", "json", d.src).Output()
 	if err == nil {
 		var res struct {
 			Streams []struct {
-				Width  int `json:"width"`
-				Height int `json:"height"`
+				Width        int    `json:"width"`
+				Height       int    `json:"height"`
+				RFrameRate   string `json:"r_frame_rate"`
+				AvgFrameRate string `json:"avg_frame_rate"`
 			} `json:"streams"`
 		}
 		if json.Unmarshal(out, &res) == nil && len(res.Streams) > 0 {
 			w, h = res.Streams[0].Width, res.Streams[0].Height
+			fps = parseFPS(res.Streams[0].AvgFrameRate)
+			if fps <= 0 {
+				fps = parseFPS(res.Streams[0].RFrameRate)
+			}
 		}
 	}
 	out, err = exec.Command(probe, "-v", "error", "-show_entries", "format=duration",
@@ -143,9 +149,32 @@ func (d *videoDecoder) probe() (w, h int, duration float64) {
 	return
 }
 
+// parseFPS 解析 ffprobe 的帧率字符串（"24/1"、"30000/1001"），失败返回 0。
+func parseFPS(s string) float64 {
+	s = strings.TrimSpace(s)
+	if s == "" || s == "0/0" {
+		return 0
+	}
+	parts := strings.SplitN(s, "/", 2)
+	num, err := strconv.ParseFloat(parts[0], 64)
+	if err != nil || num <= 0 {
+		return 0
+	}
+	if len(parts) == 2 {
+		den, err := strconv.ParseFloat(parts[1], 64)
+		if err != nil || den <= 0 {
+			return 0
+		}
+		num /= den
+	}
+	return num
+}
+
 // buildArgs 组装 ffmpeg 解码命令：输出 RGBA 原始帧到 stdout。
 func (d *videoDecoder) buildArgs(w, h int) []string {
-	args := []string{"-hide_banner", "-loglevel", "error", "-nostdin"}
+	// -re：按输入帧率真实时间喂帧，避免 ffmpeg 全速解码导致播放"快放"。
+	// 这是输入选项，必须放在 -i 之前；与下游 Go 侧按 pts 节流构成双保险。
+	args := []string{"-hide_banner", "-loglevel", "error", "-nostdin", "-re"}
 	if d.loop {
 		args = append(args, "-stream_loop", "-1")
 	}
@@ -170,11 +199,14 @@ func (d *videoDecoder) buildArgs(w, h int) []string {
 func (d *videoDecoder) run() {
 	defer close(d.done)
 
-	w, h, duration := d.probe()
+	w, h, duration, fps := d.probe()
 	meta := gxvideo.Meta{Duration: duration, W: w, H: h}
 	d.emit(gxvideo.EventMeta, gxvideo.EncodeMeta(meta))
 	if w <= 0 || h <= 0 {
 		w, h = 640, 360
+	}
+	if fps <= 0 {
+		fps = 30 // 探测不到帧率时的保守默认
 	}
 
 	cmd := exec.Command(d.bin, d.buildArgs(w, h)...)
@@ -203,6 +235,7 @@ func (d *videoDecoder) run() {
 	buf := make([]byte, frameSize)
 	frameIdx := 0
 	lastTime := time.Time{}
+	playStart := time.Now() // 播放真实起点；-re 与 Go 节流都以此为基准
 	for {
 		select {
 		case <-d.cancel:
@@ -214,8 +247,23 @@ func (d *videoDecoder) run() {
 		if _, err := io.ReadFull(stdout, buf); err != nil {
 			break
 		}
-		pts := float64(frameIdx) / 30.0
+		pts := float64(frameIdx) / fps
 		frameIdx++
+
+		// Go 侧按真实时间节流（兜底）：即使 ffmpeg 吐帧偏快，也把 front buffer
+		// 的刷新对齐到 pts 对应的墙钟时刻，避免 front 被狂刷导致播放"快放"。
+		// -re 已让 ffmpeg 按源帧率喂帧，此处通常无需等待，只在突发时补齐。
+		if want := playStart.Add(time.Duration(pts * float64(time.Second))); time.Now().Before(want) {
+			timer := time.NewTimer(want.Sub(time.Now()))
+			select {
+			case <-timer.C:
+			case <-d.cancel:
+				timer.Stop()
+				_ = cmd.Process.Kill()
+				_ = cmd.Wait()
+				return
+			}
+		}
 
 		d.mu.Lock()
 		paused := d.paused
