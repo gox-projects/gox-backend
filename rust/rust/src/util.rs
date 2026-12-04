@@ -13,6 +13,11 @@ pub(crate) struct TextMeasure {
     pub(crate) nowrap: bool,
     /// letter-spacing 字间距（像素）。measure 口径：宽度 = Σ字符 advance + (字符数-1)×spacing。
     pub(crate) letter_spacing: f32,
+    /// measure 阶段算出的折行结果，供绘制端复用（根治 Issue 2：绘制端若用文本
+    /// 自身盒宽重新折行，会与 measure 的 avail.width 口径不一致——差 0.88px
+    /// 即可把 1 行折成 2 行、第二行溢出被裁剪、整段文字消失）。由 measure_text
+    /// 在 compute_layout 期间写入；绘制端经 taffy.get_node_context 读回。
+    pub(crate) wrapped: Vec<String>,
 }
 
 pub(crate) fn measure_text(
@@ -58,9 +63,13 @@ pub(crate) fn measure_text(
     } else {
         c.size * 1.35
     };
+    // 把本次（Definite 可用宽下）的折行结果缓存进 context，供绘制端复用。
+    // Taffy 在最终定尺寸时会用收缩后的可用宽再测一次，最后一次即为最终盒宽
+    // 对应的折行——这样绘制端无需再拿自身盒宽重折，从根上消除两端口径差。
+    c.wrapped = lines;
     taffy::geometry::Size {
         width: line_w,
-        height: line_h * lines.len() as f32,
+        height: line_h * c.wrapped.len() as f32,
     }
 }
 
@@ -457,5 +466,82 @@ mod measure_tests {
         let (n2, w2) = measure_advances("", 13.0);
         assert_eq!(n1, n2, "同参数重复调用应命中共享 FontSystem 缓存");
         assert_eq!(w1, w2);
+    }
+
+    fn mctx(text: &str, size: f32) -> TextMeasure {
+        TextMeasure {
+            text: text.into(),
+            size,
+            line_height: 0.0,
+            nowrap: false,
+            letter_spacing: 0.0,
+            wrapped: Vec::new(),
+        }
+    }
+
+    /// Issue 2：measure 必须把折行结果缓存进 context，供绘制端复用。
+    /// 这样绘制端不再拿自身盒宽重折，杜绝"测量 1 行 / 绘制 2 行"的口径漂移。
+    #[test]
+    fn measure_text_caches_wrapped_lines() {
+        use taffy::prelude::*;
+        let known = Size::<Option<f32>> {
+            width: None,
+            height: None,
+        };
+        // avail.width 足够宽 → 1 行，wrapped 应缓存这 1 行。
+        let mut c = mctx("GoX Counter", 18.0);
+        let sz = measure_text(
+            known,
+            Size {
+                width: AvailableSpace::Definite(464.0),
+                height: AvailableSpace::Definite(640.0),
+            },
+            Some(&mut c),
+        );
+        assert_eq!(c.wrapped, vec!["GoX Counter".to_string()]);
+        assert!((sz.width - 110.88).abs() < 0.01, "width={}", sz.width);
+        assert!(
+            sz.height > 0.0 && sz.height < 30.0,
+            "单行高度, height={}",
+            sz.height
+        );
+
+        // avail.width 收窄 → 2 行，wrapped 应随之更新（每次 measure 覆盖）。
+        let mut c2 = mctx("GoX Counter", 18.0);
+        let sz2 = measure_text(
+            known,
+            Size {
+                width: AvailableSpace::Definite(70.0),
+                height: AvailableSpace::Definite(640.0),
+            },
+            Some(&mut c2),
+        );
+        assert_eq!(c2.wrapped.len(), 3, "窄盒应折成多行");
+        assert_eq!(c2.wrapped.concat(), "GoXCounter", "折行不得丢字符");
+        assert!(sz2.height > sz.height, "多行高度应大于一行");
+    }
+
+    /// wrapped 与 nowrap 联动：pre/nowrap 不折行，缓存的也是单行原文。
+    #[test]
+    fn measure_text_caches_nowrap_single_line() {
+        use taffy::prelude::*;
+        let mut c = mctx("GoX Counter", 18.0);
+        c.nowrap = true;
+        measure_text(
+            Size::<Option<f32>> {
+                width: None,
+                height: None,
+            },
+            Size {
+                width: AvailableSpace::Definite(10.0),
+                height: AvailableSpace::Definite(640.0),
+            },
+            Some(&mut c),
+        );
+        assert_eq!(
+            c.wrapped,
+            vec!["GoX Counter".to_string()],
+            "nowrap 下极窄也单行"
+        );
     }
 }

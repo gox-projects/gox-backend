@@ -1186,6 +1186,7 @@ impl DisplayList {
                             line_height: my_tinh.line_h,
                             nowrap: my_tinh.nowrap,
                             letter_spacing: my_tinh.letter_spacing,
+                            wrapped: Vec::new(),
                         },
                     )
                     .expect("taffy text leaf");
@@ -1888,13 +1889,23 @@ impl DisplayList {
                 } else {
                     node.text.clone()
                 };
-                // 与 measure_text 共用同一折行口径：按布局盒宽 w 折行、join "\n"。
-                // 绘制端随后关闭 glyphon 自动折行（set_size(None,None)），只按这些
-                // 硬行绘制，保证行数与测量端一致。
+                // Issue 2 根治：折行口径必须与 measure 端完全一致。绘制端旧实现
+                // 拿文本自身布局盒宽 w 重新折行，而 measure 用的是 Taffy 传入的
+                // avail.width（收缩后的内容宽）——两端一旦不等（实测差 0.88px），
+                // 测量说 1 行、绘制折 2 行，第二行落在分配的高度之外被裁剪，
+                // 整段文字静默消失。改为直接复用 measure_text 在 compute_layout
+                // 期间算好并缓存进 TextMeasure context 的折行结果（按 avail.width），
+                // 两端同源、永不漂移。context 为空（known 尺寸 early-return 的
+                // 罕见路径）时兜底按盒宽重折。
                 // 注意：selection-range 是原文 rune 索引，折行插入 \n 会使其偏移。
                 // 编辑器等宽行用 white-space:pre（nowrap=true）本就不折行，是主路径；
                 // 折行文本上的 selection 索引偏移属已知边界，与测量端保持一致优先。
-                let lines = crate::wrap::wrap_text(&folded, size, w, my_tinh.nowrap);
+                let measured = ctx
+                    .taffy
+                    .get_node_context(tnode)
+                    .map(|mc| (mc.wrapped.as_slice(), mc.nowrap));
+                let lines =
+                    crate::wrap::resolve_wrap_lines(measured, &folded, size, w, my_tinh.nowrap);
                 let text = lines.join("\n");
                 let multiline = lines.len() > 1;
                 // 测宽：取最长行的 Σadvance + (行内字符数-1)×letter-spacing，
@@ -3801,5 +3812,103 @@ mod abs_text_tests {
             "clip 应为胶囊矩形 (0,0,120,40), got {:?}",
             clip
         );
+    }
+}
+
+#[cfg(test)]
+mod wrap_integration_tests {
+    use super::DisplayList;
+    use crate::binprotocol::NodeType;
+    use crate::scene::SceneNode;
+    use std::collections::HashMap;
+
+    /// 构造 Issue 2 的 counter 场景：column + align-items:center + 容器，内含
+    /// 单行文本 "GoX Counter"@18（估算宽 110.88）。
+    fn counter_scene(extra: Vec<(&str, &str)>) -> SceneNode {
+        let mut pp: HashMap<String, String> =
+            [("flex-direction", "column"), ("align-items", "center")]
+                .into_iter()
+                .map(|(k, v)| (k.into(), v.into()))
+                .collect();
+        for (k, v) in extra {
+            pp.insert(k.into(), v.into());
+        }
+        let tp: HashMap<String, String> = [("color", "#38bdf8"), ("font-size", "18")]
+            .into_iter()
+            .map(|(k, v)| (k.into(), v.into()))
+            .collect();
+        SceneNode {
+            typ: NodeType::Div,
+            kind: "div".into(),
+            id: "root".into(),
+            nid: 1,
+            text: String::new(),
+            props: pp,
+            events: vec![],
+            children: vec![SceneNode {
+                typ: NodeType::Text,
+                kind: "text".into(),
+                id: "title".into(),
+                nid: 2,
+                text: "GoX Counter".into(),
+                props: tp,
+                events: vec![],
+                children: vec![],
+            }],
+        }
+    }
+
+    fn emitted_title(sc: &SceneNode) -> String {
+        let dl = DisplayList::from_scene(sc, 520.0, 640.0, &mut crate::layout::LayoutCache::new());
+        assert_eq!(dl.texts.len(), 1, "应有且仅有一条文本绘制指令");
+        dl.texts[0].text.clone()
+    }
+
+    /// Issue 2 回归：标题文本在足够宽/紧凑容器下都完整可见（单行、无裁剪）。
+    /// 修复前绘制端拿自身盒宽重折，盒宽与估算宽差 0.88px 即折成 2 行，
+    /// 第二行落在 1 行高度之外被裁剪 → 文本消失；修复后复用 measure 的
+    /// 单行折行结果，恒定可见。
+    #[test]
+    fn counter_title_stays_single_line_and_visible() {
+        // 容器足够宽。
+        assert_eq!(
+            emitted_title(&counter_scene(vec![("height", "28")])),
+            "GoX Counter"
+        );
+        // 容器 width:111（估算宽 110.88，刚好装得下）——issue 变体 G。
+        assert_eq!(
+            emitted_title(&counter_scene(vec![("width", "111"), ("height", "28")])),
+            "GoX Counter"
+        );
+        // 容器 width:464（很宽）——issue 变体 F，修复前同样空白。
+        assert_eq!(
+            emitted_title(&counter_scene(vec![("width", "464"), ("height", "28")])),
+            "GoX Counter"
+        );
+    }
+
+    /// nowrap（pre）场景：文本保持单行，且不被错误重折。
+    #[test]
+    fn counter_title_nowrap_stays_visible() {
+        let sc = counter_scene(vec![("height", "28")]);
+        // 在文本节点上加 white-space:pre。
+        let mut root = sc;
+        root.children[0]
+            .props
+            .insert("white-space".into(), "pre".into());
+        assert_eq!(emitted_title(&root), "GoX Counter");
+    }
+
+    /// 真正需要折行的窄盒场景：应折行且不得丢字符（证明修复没有把折行一刀切掉）。
+    #[test]
+    fn narrow_box_still_wraps_without_losing_chars() {
+        let sc = counter_scene(vec![("width", "70"), ("height", "60")]);
+        let text = emitted_title(&sc);
+        let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+        assert_eq!(
+            compact, "GoXCounter",
+            "折行文本不得丢字符（行尾空格按 CSS 折叠）"
+        );
+        assert!(text.contains('\n'), "窄盒应折行");
     }
 }

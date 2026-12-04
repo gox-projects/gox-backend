@@ -7,6 +7,14 @@
 //! 字符宽度口径沿用项目既有约定（selection/measure/text-align 同口径）：
 //! ASCII 0.56em、其它（CJK/全角）1em。这是估算而非字体真实 advance——
 //! 用户要的"对齐浏览器"指断行规则，不是像素级 advance；三端统一用此口径。
+//!
+//! ## 行数一致性（Issue 2 根治）
+//! 仅"共用折行函数"还不够：measure 端按 Taffy 传入的 `avail.width` 折行，
+//! 绘制端若拿文本自身布局盒宽重折，两者一旦有分数像素差（实测 0.88px），
+//! 就会出现"测量 1 行 / 绘制 2 行"，第二行落在分配高度外被裁剪、整段文字
+//! 静默消失。根治办法是 `measure_text` 把折行结果缓存进 `TextMeasure` context，
+//! 绘制端经 `resolve_wrap_lines` 优先复用同一份结果（`avail.width` 口径），
+//! 缓存缺失时才按盒宽兜底。layout 签名含文本/可用宽，缓存命中时 context 新鲜。
 
 /// 单字符宽度（em 倍数）：ASCII 0.56，其它 1.0。全链路统一口径。
 #[inline]
@@ -77,6 +85,32 @@ pub(crate) fn wrap_text(text: &str, size: f32, max_width: f32, nowrap: bool) -> 
         out.extend(wrap_line(hard_line, size, max_width));
     }
     out
+}
+
+/// 绘制端折行解析：优先复用 measure 阶段缓存的折行结果（按 avail.width），
+/// 与测量端同源；仅在缓存缺失（如 known 尺寸 early-return 路径）时按盒宽重折。
+///
+/// Issue 2 根治：绘制端旧实现无条件用文本自身盒宽重折，一旦与 measure 的
+/// avail.width 口径不同（实测差 0.88px），测量说 1 行、绘制折 2 行，第二行
+/// 溢出分配高度被裁剪 → 整段文字静默消失。
+///
+/// - `measured`：`Option<(cached_lines, cached_nowrap)>`，来自文本节点的
+///   TextMeasure context。
+/// - `text`/`size`/`box_width`/`nowrap`：兜底按盒宽重折的参数。
+pub(crate) fn resolve_wrap_lines(
+    measured: Option<(&[String], bool)>,
+    text: &str,
+    size: f32,
+    box_width: f32,
+    nowrap: bool,
+) -> Vec<String> {
+    if let Some((cached, cached_nowrap)) = measured {
+        // 缓存有效：非空且 nowrap 口径一致（避免继承链变化导致误用）。
+        if !cached.is_empty() && cached_nowrap == nowrap {
+            return cached.to_vec();
+        }
+    }
+    wrap_text(text, size, box_width, nowrap)
 }
 
 /// 对单个硬行做宽度折行。贪心累加字符，在最后一个合法断点处切分。
@@ -233,5 +267,47 @@ mod tests {
         assert_eq!(char_width_em('a'), 0.56);
         assert_eq!(char_width_em('中'), 1.0);
         assert!((text_width("abc", 10.0) - 16.8).abs() < 0.01);
+    }
+
+    /// Issue 2 核心回归：绘制端必须优先复用 measure 缓存，哪怕按盒宽重折会
+    /// 得到不同行数。下面盒宽 110 时按盒宽重折 "GoX Counter" 会得 2 行
+    /// （估算宽 110.88 > 110），但 measure 缓存的 1 行才是正确口径——
+    /// 缓存存在时应采纳 1 行，杜绝"测量 1 行/绘制 2 行"导致裁剪。
+    #[test]
+    fn resolve_wrap_prefers_measured_cache() {
+        // 负对照：无缓存时按盒宽 110 重折 → 2 行（这正是 bug 表现）。
+        let by_box = resolve_wrap_lines(None, "GoX Counter", 18.0, 110.0, false);
+        assert_eq!(
+            by_box,
+            vec!["GoX".to_string(), "Counter".to_string()],
+            "按 110 盒宽重折应得 2 行（bug 触发条件）"
+        );
+
+        // 有 measure 缓存（按 avail 折的 1 行）→ 必须采纳，不再重折。
+        let cached = vec!["GoX Counter".to_string()];
+        let resolved =
+            resolve_wrap_lines(Some((&cached, false)), "GoX Counter", 18.0, 110.0, false);
+        assert_eq!(resolved, cached, "缓存存在时应原样复用 measure 的折行结果");
+        assert_eq!(resolved.len(), 1, "采纳缓存后保持 1 行，不会被裁剪");
+    }
+
+    /// 缓存缺失（early-return 路径）时兜底按盒宽重折，保持旧行为。
+    #[test]
+    fn resolve_wrap_falls_back_when_no_cache() {
+        let resolved = resolve_wrap_lines(None, "GoX Counter", 18.0, 464.0, false);
+        assert_eq!(resolved, vec!["GoX Counter".to_string()], "宽盒兜底仍 1 行");
+    }
+
+    /// nowrap 口径不一致时不得误用缓存（继承链变化的边界保护）。
+    #[test]
+    fn resolve_wrap_rejects_stale_nowrap_cache() {
+        let cached = vec!["GoX Counter".to_string()];
+        // 缓存 nowrap=true 但当前 nowrap=false → 口径不符，回退按盒宽重折。
+        let resolved = resolve_wrap_lines(Some((&cached, true)), "GoX Counter", 18.0, 110.0, false);
+        assert_eq!(
+            resolved,
+            vec!["GoX".to_string(), "Counter".to_string()],
+            "nowrap 口径不一致时应弃用缓存"
+        );
     }
 }
