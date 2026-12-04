@@ -45,7 +45,9 @@
 | stroke-only 图元 | 有 stroke 无 fill 时用描边几何生成 ID | `svg_pick.rs::collect_paths` |
 | 视觉/命中坐标错位 | 两者共用 src+dpr=1 + 同一 `fit_rect`；命中用其逆映射 | `paint.rs::DisplayList::hit_svg` |
 | 重叠 z 序 | 按 SVG 绘制顺序写 ID 图，后画覆盖先画 | `svg_pick.rs::build` |
+| stroke 随变换缩放 | 保留局部 path，把 `dpr × abs_transform` 传给 `fill_path/stroke_path` 的 transform 参数，描边宽度随缩放放大（非等比 viewBox / scale 下与视觉图一致） | `svg_pick.rs::build_from_tree` |
 | 缓存失效 | resvg 视觉图与 ID 图各按 `(src,dpr)` 缓存，src 变化自动换 key | `svg_pick.rs` |
+| 重复解析 | 统一 `ParsedSvg` 缓存：`is_svg_src`/视觉图/ID 图共享同一次字节解码 + usvg 解析；负缓存坏图；每表 256 项上限防无界增长 | `svg_pick.rs::parsed_svg` |
 
 命中层为独立 `DisplayList.svg_hits` 集合（不改动既有 hitbox 元组），并纳入 emit 缓存
 （`NodeCmds.svg_hits`）保证子树缓存复用时拾取区不丢失。
@@ -59,13 +61,25 @@
 
 ## 五、验证
 
-- Rust 单测：`cargo test --lib`（含 `svg_pick` 4 项 + `svg_img_hit_uses_id_buffer_and_object_fit_inverse` 端到端），单线程 282 passed。
+- Rust 单测：`cargo test --lib`，单线程全绿。含：
+  - `svg_pick` 11 项：内部/重叠 z 序/stroke-only/背景穿透、无 AA 插值与 alpha=255、
+    **stroke 宽度随 dpr 缩放**、嵌套 group transform + 渐变 + 滤镜不污染 ID 图、
+    非等比 viewBox、dasharray 虚实分段、text/image 不生成命中盒、
+    共享解析缓存（`Arc::ptr_eq`）、坏图负缓存。
+  - `svg_img_hit_uses_id_buffer_and_object_fit_inverse` 场景端到端。
 - Go 桥接：`TestInputEventSVGPathID` 验证 wire → SyntheticEvent 映射。
 - C ABI 端到端：`svg_pick_e2e_test.go` 走 `gx_native_hit`，4 个图元坐标命中正确 path_id、2 个背景坐标穿透。
+- 可运行 Demo：`go/cmd/svgpick/`（Xvfb 真机点击验证，底部回显 `命中: <path id>`；
+  点击环心/背景正确穿透）。详见该目录 `README.md`。
 - 原型真机：`svg-pick-poc/` + `/workspace/gx-svg-pick-realclick.png`（Xvfb 真机点击标注）。
 
 ## 六、边界与后续
 
 - Web 端不参与：浏览器原生 `<svg>` 自带 DOM 事件，零成本且天然精确。
-- 可扩展：文本/位图图元命中盒、ID 图随窗口 DPR 重渲染的缓存策略、
-  `pointer-events` 精细语义（当前 SVG 图元整体可点，背景穿透）。
+- 当前覆盖的图元：`path`（fill / stroke-only，含渐变、透明度、滤镜、dasharray）与
+  `rect`。`text`/`image` 图元不生成独立命中盒（几何仍由 resvg 渲染），可按 bbox 兜底扩展。
+- stroke 宽度在**等比变换**下精确随缩放；非等比变换下 tiny-skia 取近似宽度，
+  与视觉图可能有亚像素偏差（不影响图元内部命中）。
+- ID 图按 `dpr=1` 构建，视觉图按窗口 dpr 栅格化再由 GPU 放大；两者经同一
+  `object-fit` 逆映射对齐，命中口径一致。
+- `pointer-events` 精细语义未做（当前 SVG 图元整体可点，背景穿透）。

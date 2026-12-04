@@ -51,10 +51,16 @@ pub(crate) struct SvgPickMap {
 }
 
 impl SvgPickMap {
-    /// 从 SVG 字节构建 ID 图。`render_dpr`：ID 图相对逻辑尺寸的放大倍率。
+    /// 从 SVG 字节构建 ID 图（便捷入口，供测试/独立调用）。
     pub(crate) fn build(svg: &[u8], render_dpr: f32) -> Result<Self, String> {
         let opt = usvg::Options::default();
         let tree = Tree::from_data(svg, &opt).map_err(|e| format!("usvg parse: {:?}", e))?;
+        Self::build_from_tree(&tree, render_dpr)
+    }
+
+    /// 从已解析的 usvg Tree 构建 ID 图。生产路径复用视觉图的同一次解析，
+    /// 避免同一 SVG 被解析两遍。`render_dpr`：ID 图相对逻辑尺寸的放大倍率。
+    pub(crate) fn build_from_tree(tree: &Tree, render_dpr: f32) -> Result<Self, String> {
         let size = tree.size();
         let lw = size.width();
         let lh = size.height();
@@ -85,11 +91,15 @@ impl SvgPickMap {
                 anti_alias: false, // 关抗锯齿：边缘不产生插值色
                 ..Paint::default()
             };
+            // 关键：保持 path 为「局部坐标」，把整体变换（dpr × 绝对变换）交给
+            // fill_path/stroke_path 的 transform 参数。这样 stroke-width 会随变换
+            // 正确缩放（SVG vector-effect 默认跟随缩放），与 resvg 视觉图一致；
+            // 若先 transform(path) 再用 identity 描边，描边宽度不会放大，导致
+            // 非等比 viewBox / transform scale 下 ID 图比视觉图窄而漏点。
             let dev_t = dpr_t.pre_concat(geom.abs_transform);
-            let Some(path) = geom.path.transform(dev_t) else { return };
             match geom.stroke {
-                None => pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None),
-                Some(stroke) => pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None),
+                None => pixmap.fill_path(&geom.path, &paint, FillRule::Winding, dev_t, None),
+                Some(stroke) => pixmap.stroke_path(&geom.path, &paint, &stroke, dev_t, None),
             }
         });
 
@@ -145,11 +155,13 @@ fn collect_paths(group: &usvg::Group, out: &mut impl FnMut(PickGeom)) {
             Node::Group(g) => collect_paths(g, out),
             Node::Path(p) => {
                 let abs_t = p.abs_transform();
-                let Some(path) = p.data().clone().transform(abs_t) else { continue };
+                // 保留局部 path，由 build 把 (dpr × abs_t) 作为 transform 参数传入，
+                // 使 stroke-width / dash 随变换缩放，与 resvg 视觉图口径一致。
+                let path = p.data().clone();
                 if p.fill().is_some() {
                     out(PickGeom {
                         label: p.id().to_string(),
-                        abs_transform: Transform::identity(), // 几何已应用 abs_t
+                        abs_transform: abs_t,
                         path,
                         stroke: None,
                     });
@@ -157,7 +169,7 @@ fn collect_paths(group: &usvg::Group, out: &mut impl FnMut(PickGeom)) {
                     let stroke = s.to_tiny_skia();
                     out(PickGeom {
                         label: p.id().to_string(),
-                        abs_transform: Transform::identity(),
+                        abs_transform: abs_t,
                         path,
                         stroke: Some(stroke),
                     });
@@ -174,10 +186,41 @@ fn collect_paths(group: &usvg::Group, out: &mut impl FnMut(PickGeom)) {
 // resvg 视觉栅格化 + 缓存
 // ---------------------------------------------------------------------------
 
-/// SVG 视觉图栅格化缓存：key = (src, dpr)，value = Pixmap。
+/// 单个缓存表的容量上限。超过时清空整表（SVG src 数量有限，结构简单且
+/// 命中率优先；避免每帧新 src 导致 HashMap 无界增长）。
+const CACHE_CAP: usize = 256;
+
+/// 一次解析的 SVG：视觉栅格化与 ID 图构建共享同一棵树，避免重复解析。
+#[derive(Clone)]
+struct ParsedSvg {
+    tree: std::sync::Arc<Tree>,
+}
+
+/// 统一解析缓存：key = src（已 trim），value = None 表示非 SVG/坏 SVG（负缓存）。
+static PARSED_CACHE: OnceLock<Mutex<HashMap<String, Option<ParsedSvg>>>> = OnceLock::new();
+/// SVG 视觉图栅格化缓存：key = (src, dpr 的千分比)，value = Pixmap。
 static VISUAL_CACHE: OnceLock<Mutex<HashMap<(String, u32), Option<Pixmap>>>> = OnceLock::new();
 /// ID 图缓存：key = (src, dpr 的千分比)，value = SvgPickMap。
 static PICK_CACHE: OnceLock<Mutex<HashMap<(String, u32), Option<std::sync::Arc<SvgPickMap>>>>> = OnceLock::new();
+
+/// 解析 SVG 源（带负缓存）：同一 src 只做一次字节解码 + usvg 解析。
+fn parsed_svg(src: &str) -> Option<ParsedSvg> {
+    let key = src.trim();
+    if let Some(hit) = PARSED_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+        .lock().ok()?.get(key)
+    {
+        return hit.clone();
+    }
+    let result = svg_bytes(key).and_then(|bytes| {
+        let opt = usvg::Options::default();
+        Tree::from_data(&bytes, &opt).ok().map(|tree| ParsedSvg { tree: std::sync::Arc::new(tree) })
+    });
+    if let Ok(mut guard) = PARSED_CACHE.get_or_init(|| Mutex::new(HashMap::new())).lock() {
+        if guard.len() >= CACHE_CAP { guard.clear(); }
+        guard.insert(key.to_string(), result.clone());
+    }
+    result
+}
 
 /// 把任意 src 归一化为 SVG 字节：data URI（base64 / percent / 裸文本）或本地文件路径。
 /// 非 SVG 源返回 None。
@@ -227,18 +270,20 @@ pub(crate) fn render_svg(src: &str, dpr: f32) -> Option<Pixmap> {
         return hit.clone();
     }
     let result = (|| {
-        let bytes = svg_bytes(src)?;
-        let opt = usvg::Options::default();
-        let tree = Tree::from_data(&bytes, &opt).ok()?;
+        let parsed = parsed_svg(src)?; // 复用解析缓存（与 ID 图共享同一棵树）
+        let tree = &parsed.tree;
         let sz = tree.size();
         let w = ((sz.width() * dpr).round().max(1.0)) as u32;
         let h = ((sz.height() * dpr).round().max(1.0)) as u32;
         let mut pix = Pixmap::new(w, h)?;
         // 背景透明：SVG 自身可能带背景 rect；透明处由后续 bg 合成。
-        resvg::render(&tree, Transform::from_scale(dpr, dpr), &mut pix.as_mut());
+        resvg::render(tree, Transform::from_scale(dpr, dpr), &mut pix.as_mut());
         Some(pix)
     })();
-    cache.lock().ok()?.insert(key, result.clone());
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= CACHE_CAP { guard.clear(); }
+        guard.insert(key, result.clone());
+    }
     result
 }
 
@@ -251,16 +296,20 @@ pub(crate) fn pick_map(src: &str, dpr: f32) -> Option<std::sync::Arc<SvgPickMap>
         return hit.clone();
     }
     let result = (|| {
-        let bytes = svg_bytes(src)?;
-        SvgPickMap::build(&bytes, dpr).ok().map(std::sync::Arc::new)
+        let parsed = parsed_svg(src)?; // 复用解析缓存（与视觉图共享同一棵树）
+        SvgPickMap::build_from_tree(&parsed.tree, dpr).ok().map(std::sync::Arc::new)
     })();
-    cache.lock().ok()?.insert(key, result.clone());
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= CACHE_CAP { guard.clear(); }
+        guard.insert(key, result.clone());
+    }
     result
 }
 
 /// 是否是可栅格化的 SVG 源（供 paint.rs 判断是否登记 SVG 拾取区）。
+/// 通过统一解析缓存判定，同一 src 每帧只做一次字节解码 + 解析。
 pub(crate) fn is_svg_src(src: &str) -> bool {
-    svg_bytes(src).is_some()
+    parsed_svg(src).is_some()
 }
 
 // ---------------------------------------------------------------------------
@@ -386,5 +435,99 @@ mod tests {
             assert_eq!(a, 255, "ID 图必须全程不透明");
             assert!(pm.color_to_id.contains_key(&pack_color(r, g, b)), "读到插值色 {:?}", (r, g, b));
         }
+    }
+
+    // ---- 边界场景：stroke 宽度随变换缩放 ----
+    #[test]
+    fn stroke_width_scales_with_dpr() {
+        const S: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
+          <path id="hline" d="M 10 50 L 90 50" fill="none" stroke="#000" stroke-width="10"/>
+        </svg>"##;
+        let pm = SvgPickMap::build(S, 2.0).unwrap();
+        assert_eq!((pm.width, pm.height), (200, 200));
+        // 中心线 y=100(dev)，stroke-width=10 逻辑 × dpr2 = 20dev，半宽 10dev。
+        assert!(pm.pick_pixel(100, 100).is_some(), "线中心应命中");
+        assert!(pm.pick_pixel(100, 106).is_some(), "距中心 6dev 应命中(半宽 10)");
+        assert!(pm.pick_pixel(100, 114).is_none(), "距中心 14dev 应穿透");
+    }
+
+    // ---- 边界场景：嵌套 group transform + 渐变 + 滤镜不污染 ID 图 ----
+    #[test]
+    fn gradient_filter_nested_group_pickable() {
+        const S: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
+          <defs>
+            <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/>
+            </linearGradient>
+            <filter id="blur"><feGaussianBlur stdDeviation="2"/></filter>
+          </defs>
+          <g transform="translate(10,10)">
+            <g transform="scale(2)">
+              <rect id="nested" x="5" y="5" width="20" height="20" fill="url(#g)" filter="url(#blur)"/>
+            </g>
+          </g>
+        </svg>"##;
+        let pm = SvgPickMap::build(S, 1.0).unwrap();
+        // rect 局部 (5,5)-(25,25) → scale2 (10,10)-(50,50) → translate(10,10) (20,20)-(60,60)
+        assert_eq!(pm.pick_pixel(40, 40).map(|(_, l)| l), Some("nested".into()),
+            "嵌套变换 + 渐变 + 滤镜图元仍应拾取纯 ID 色");
+        assert!(pm.pick_pixel(70, 70).is_none(), "图元外应穿透");
+    }
+
+    // ---- 边界场景：非等比 viewBox ----
+    #[test]
+    fn non_uniform_viewbox_alignment() {
+        const S: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" viewBox="0 0 100 100">
+          <rect id="r" x="10" y="10" width="40" height="40" fill="#000"/>
+        </svg>"##;
+        let pm = SvgPickMap::build(S, 1.0).unwrap();
+        assert_eq!((pm.width, pm.height), (200, 100));
+        // viewBox 100x100 → viewport 200x100: scale(2,1)。rect (10,10)-(50,50) → (20,10)-(100,50)
+        assert_eq!(pm.pick_pixel(60, 30).map(|(_, l)| l), Some("r".into()));
+        assert!(pm.pick_pixel(150, 80).is_none());
+    }
+
+    // ---- 边界场景：dasharray 描边的虚实分段 ----
+    #[test]
+    fn dasharray_stroke_segments() {
+        const S: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
+          <path id="dashed" d="M 10 50 L 90 50" fill="none" stroke="#000" stroke-width="10" stroke-dasharray="20 20"/>
+        </svg>"##;
+        let pm = SvgPickMap::build(S, 1.0).unwrap();
+        assert_eq!(pm.pick_pixel(15, 50).map(|(_, l)| l), Some("dashed".into()), "dash 实线段应命中");
+        assert!(pm.pick_pixel(45, 50).is_none(), "dash 间隔应穿透");
+    }
+
+    // ---- 边界场景：text/image 不生成 ID 命中盒 ----
+    #[test]
+    fn text_and_image_do_not_create_hits() {
+        const S: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
+          <text id="label" x="10" y="50" font-size="20">Hi</text>
+        </svg>"##;
+        let pm = SvgPickMap::build(S, 1.0).unwrap();
+        assert!(pm.pick_pixel(20, 45).is_none(), "text 图元不应生成独立 ID 命中盒");
+    }
+
+    // ---- 性能/缓存：视觉图与 ID 图共用解析缓存，重复调用命中同一份数据 ----
+    #[test]
+    fn shared_parse_cache_and_stable_pick() {
+        let src = "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='40' height='40'><path id='p' d='M5 5 L35 5 L35 35 L5 35 Z' fill='#123456'/></svg>";
+        assert!(is_svg_src(src), "内联 SVG 应识别");
+        let a = pick_map(src, 1.0).unwrap();
+        let b = pick_map(src, 1.0).unwrap();
+        // 同一 src+dpr 命中同一 Arc（缓存生效，未重复构建 ID 图）。
+        assert!(std::sync::Arc::ptr_eq(&a, &b), "重复取 ID 图应命中同一缓存项");
+        assert_eq!(a.pick_pixel(20, 20).map(|(_, l)| l), Some("p".into()));
+        // 视觉图也走同一解析缓存且可正常渲染。
+        assert!(render_svg(src, 1.0).is_some());
+    }
+
+    // ---- 性能/缓存：坏 SVG / 非 SVG 走负缓存，行为稳定 ----
+    #[test]
+    fn negative_cache_for_non_svg() {
+        let bad = "data:image/png;base64,iVBORw0KGgo=";
+        assert!(!is_svg_src(bad), "png data URI 不应误判为 SVG");
+        assert!(!is_svg_src(bad), "负缓存后仍不误判");
+        assert!(pick_map(bad, 1.0).is_none());
     }
 }
