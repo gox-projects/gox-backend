@@ -1358,6 +1358,9 @@ pub struct Animator {
     now_ms: u128,
     /// 本帧 apply 看到的活跃声明式动画（周期动画无外部事件唤醒，据此维持重绘）。
     has_animation: bool,
+    /// 本帧正在动画的节点 nid 集合（供 Inspector 重绘闪烁标记动画节点）。
+    /// 每帧 apply 重置；transition 与声明式 animation 都会写入。
+    active_nids: std::collections::HashSet<u64>,
 }
 
 impl Animator {
@@ -1367,7 +1370,13 @@ impl Animator {
             targets: HashMap::new(),
             now_ms: 0,
             has_animation: false,
+            active_nids: std::collections::HashSet::new(),
         }
+    }
+
+    /// 本帧正在动画的节点 nid（Inspector 重绘闪烁只读此集合）。
+    pub fn active_nids(&self) -> &std::collections::HashSet<u64> {
+        &self.active_nids
     }
 
     pub fn set_now(&mut self, now_ms: u128) {
@@ -1406,6 +1415,7 @@ impl Animator {
     /// 对整棵树应用动画覆盖，返回本帧要用的树副本。
     pub fn apply(&mut self, root: &SceneNode) -> SceneNode {
         self.has_animation = false; // 每帧重置，记录本帧看到的周期动画
+        self.active_nids.clear(); // 每帧重置，记录本帧正在动画的节点
         let mut out = root.clone();
         self.apply_node(root, &mut out);
         out
@@ -1451,6 +1461,7 @@ impl Animator {
         }
         if let Some(v) = self.sample(&key) {
             dst.props.insert(property.to_string(), v.to_prop());
+            self.active_nids.insert(src.nid); // transition 动画进行中 → 重绘闪烁
         }
     }
 
@@ -1460,6 +1471,7 @@ impl Animator {
         // needs_continuous_redraw 据此维持重绘。
         if let Some(spec) = animation_from_props(src) {
             self.has_animation = true;
+            self.active_nids.insert(src.nid); // 声明式动画节点 → 重绘闪烁
             if !spec.keyframes.is_empty() {
                 // 自定义关键帧：逐属性采样写回临时树（优先级仍高于 transition）。
                 for (prop, val) in spec.sample_keyframes(self.now_ms as i64) {

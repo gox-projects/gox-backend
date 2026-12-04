@@ -53,6 +53,10 @@ test-inspect-debug:
 test-inspect-perf:
 	bash rust/tests/e2e_inspect_perf.sh
 
+## test-inspect-repaint: 验证重绘闪烁（变化节点闪绿淡出）开关与前端联动全链路
+test-inspect-repaint:
+	bash rust/tests/e2e_inspect_repaint.sh
+
 ## clean: 清理 Rust 构建产物
 clean:
 	rm -rf rust/rust/target gpu/target

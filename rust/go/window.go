@@ -920,6 +920,19 @@ func (w *Window) ClearInspector() bool {
 	return cInspectorClear(handle) == 0
 }
 
+// SetRepaintFlash 开关 Inspector 重绘闪烁：开启后发生重绘的节点闪绿淡出，
+// 帮助定位「哪块区域在持续重绘」。仅 GX_INSPECT=1 时有效，其余为空操作。
+func (w *Window) SetRepaintFlash(on bool) bool {
+	w.mu.Lock()
+	handle := w.handle
+	opened := handle != nil && w.pumped
+	w.mu.Unlock()
+	if !opened {
+		return false
+	}
+	return cRepaintFlash(handle, on) == 0
+}
+
 // RequestClose 请求 Rust 事件循环退出（线程安全、非阻塞）。下一轮 Poll 返回
 // Exit → ShouldClose=true，Host 主循环随即 CloseWindow。供后台 goroutine
 // （定时自动关窗、外部信号）调用：与 Close 的区别：不等待、不销毁——只请求。

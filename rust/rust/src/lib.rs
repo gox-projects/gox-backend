@@ -31,6 +31,7 @@ mod layout;
 mod paint;
 mod passthrough;
 mod perf;
+mod repaint;
 mod protocol;
 mod render;
 mod scene;
@@ -1823,6 +1824,29 @@ pub extern "C" fn gx_window_inspector_clear(handle: *mut c_void) -> c_int {ffi_g
             None => 2,
         },
         Err(_) => 2,
+    }
+})}
+
+/// 设置 Inspector 重绘闪烁开关（仅 GX_INSPECT=1 时有效）。
+/// 开启后重建帧里 diff 变化节点并闪绿淡出；关闭立即清空闪烁。
+/// 返回 0=成功（含未启用 inspector 的空操作），1=handle 无效。
+#[no_mangle]
+#[cfg(not(target_os = "android"))]
+pub extern "C" fn gx_window_repaint_flash(handle: *mut c_void, on: c_int) -> c_int {ffi_guard!(-1, {
+    if handle.is_null() {
+        return 1;
+    }
+    let backend = unsafe { &*(handle as *const Backend) };
+    match backend.renderer.lock() {
+        Ok(mut slot) => match slot.as_mut() {
+            Some(r) => {
+                r.set_repaint_flash(on != 0);
+                r.request_redraw();
+                0
+            }
+            None => 0,
+        },
+        Err(_) => 0,
     }
 })}
 

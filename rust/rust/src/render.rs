@@ -232,6 +232,9 @@ pub struct Renderer {
     /// Inspector 性能采样器。仅 GX_INSPECT=1 时 Some；发布路径 None（热路径只
     /// 判一次 is_none，~1ns）。采样只读帧数据，不触碰场景树/不触发重绘。
     perf: Option<crate::perf::Recorder>,
+    /// Inspector 重绘闪烁追踪器。仅 GX_INSPECT=1 时 Some，且默认关闭；
+    /// 前端打开开关后，重建帧里 diff 变化节点并闪烁淡出。发布路径 None。
+    repaint: Option<crate::repaint::Tracker>,
 }
 
 impl Renderer {
@@ -433,6 +436,7 @@ impl Renderer {
             inspector_node: None,
             provider,
             perf: crate::perf::Recorder::from_env(),
+            repaint: crate::repaint::Tracker::from_env(),
         }
     }
 
@@ -551,6 +555,16 @@ impl Renderer {
         true
     }
 
+    /// 设置重绘闪烁开关（Inspector 联动调试）。仅 GX_INSPECT=1 时有 tracker；
+    /// 未启用时为空操作始终返回 true，发布路径零开销。
+    pub fn set_repaint_flash(&mut self, on: bool) -> bool {
+        if let Some(repaint) = self.repaint.as_mut() {
+            repaint.set_enabled(on);
+        }
+        self.frame_dirty = true; // 重画一次以立即应用（关闭时清掉残留闪烁）
+        true
+    }
+
     /// 清除蒙层。返回是否确有变化。
     pub fn clear_inspector(&mut self) -> bool {
         if self.inspector_node.is_none() {
@@ -649,6 +663,49 @@ impl Renderer {
                     });
                 }
             }
+        }
+    }
+
+    /// 把重绘闪烁块画到帧上（绿色半透明填充 + 描边，按 age 淡出）。
+    /// 仅开关打开且有活跃块时有图元输出；发布路径 repaint=None 直接返回。
+    fn apply_repaint_overlay(&self, frame: &mut gx_gpu::GpuFrame) {
+        let Some(repaint) = self.repaint.as_ref() else { return; };
+        if !repaint.enabled() {
+            return;
+        }
+        let visuals = repaint.visuals(std::time::Instant::now());
+        if visuals.is_empty() {
+            return;
+        }
+        let scale = self.scale;
+        let view_w = frame.w as f32 / scale.max(0.001);
+        let view_h = frame.h as f32 / scale.max(0.001);
+        // 绿系重绘闪烁：填充 emerald，描边更亮的绿，透明度随 alpha 淡出。
+        let fill: [f32; 4] = [16.0, 185.0, 129.0, 0.0];
+        let stroke: [f32; 4] = [52.0, 211.0, 153.0, 0.0];
+        for v in visuals {
+            let [x, y, w, h] = v.rect;
+            if w <= 0.0 || h <= 0.0 {
+                continue;
+            }
+            // 裁到视口。
+            let lx = x.max(0.0);
+            let ly = y.max(0.0);
+            let rx = (x + w).min(view_w);
+            let ry = (y + h).min(view_h);
+            if rx <= lx || ry <= ly {
+                continue;
+            }
+            frame.pending_rotate = 0.0;
+            frame.pending_transform = [0.0, 0.0, 1.0, 1.0];
+            // 填充（半透明，随 age 衰减）。
+            let mut f = fill;
+            f[3] = v.alpha;
+            frame.quad([lx, ly, rx - lx, ry - ly], [-1.0, -1.0, -1.0, -1.0], f, 2.0, 0.0);
+            // 描边（略不透明，边界更清晰）。
+            let mut s = stroke;
+            s[3] = (v.alpha * 1.8).min(255.0);
+            frame.quad([lx, ly, rx - lx, ry - ly], [-1.0, -1.0, -1.0, -1.0], s, 2.0, 1.5);
         }
     }
 
@@ -1122,6 +1179,15 @@ impl Renderer {
         let alpha_changed = (target_alpha - self.scrollbar_alpha).abs() > 0.001;
         self.scrollbar_alpha = target_alpha;
 
+        // Inspector 重绘闪烁：开关打开且有未过期闪烁块时，请求本帧重建以驱动
+        // 淡出动画；淡出结束（无活跃块）后自动回到「无脏不绘制」，不制造常驻帧。
+        // repaint=None（发布路径）或开关关闭时完全无副作用。
+        if let Some(repaint) = self.repaint.as_ref() {
+            if repaint.has_active(now) {
+                self.frame_dirty = true;
+            }
+        }
+
         let need_rebuild =
             self.frame_dirty || animating || self.cached_areas_dirty || alpha_changed;
 
@@ -1276,6 +1342,14 @@ impl Renderer {
                     shaped
                 );
             }
+            // Inspector 重绘闪烁：在重建帧里 diff 本帧变化节点（几何/文本/动画）。
+            // 仅当开关打开时才采集动画 nid（避免发布/关闭路径的 clone 开销）。
+            if self.repaint.as_ref().map(|r| r.enabled()).unwrap_or(false) {
+                let anim_nids = self.animator.active_nids().clone();
+                if let Some(repaint) = self.repaint.as_mut() {
+                    repaint.diff(&src.node_boxes, &src.texts, &anim_nids, now);
+                }
+            }
             self.frame_dirty = false;
             self.cached_areas_dirty = false;
         } else {
@@ -1309,6 +1383,8 @@ impl Renderer {
         // 需 &mut self 以 shape 标签 buffer；此时 src 已 clone、frame/text 为局部变量，
         // 不存在与 scene/display 借用冲突。
         self.apply_inspector_overlay(&mut frame, &mut text);
+        // Inspector 重绘闪烁：在场景 + 蒙层之后叠加绿色闪烁块（仅开关打开且有活跃块）。
+        self.apply_repaint_overlay(&mut frame);
         // Inspector 性能采样（旁路）：记录本帧 CPU 耗时 / 图元数 / 文本数 / 是否重建。
         // 全部为只读数据，record 内部仅写环形缓冲，不触碰 scene、不请求重绘。
         if let Some(perf) = self.perf.as_mut() {

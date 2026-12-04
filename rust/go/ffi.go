@@ -36,6 +36,7 @@ extern char* gx_window_perf_info(void* handle, unsigned int limit);
 // Inspector 蒙层（gxinspect 联动调试）。
 extern int gx_window_inspector_set(void* handle, const char* node_id);
 extern int gx_window_inspector_clear(void* handle);
+extern int gx_window_repaint_flash(void* handle, int on);
 extern char* gx_clipboard_get();
 extern void gx_clipboard_free(char* ptr);
 extern int gx_clipboard_set(const char* text);
@@ -272,6 +273,15 @@ func cInspectorSet(handle unsafe.Pointer, nodeID string) int {
 
 func cInspectorClear(handle unsafe.Pointer) int {
 	return int(C.gx_window_inspector_clear(handle))
+}
+
+// cRepaintFlash 控制 Rust 渲染层的重绘闪烁开关（仅 GX_INSPECT=1 有效，其余空操作）。
+func cRepaintFlash(handle unsafe.Pointer, on bool) int {
+	v := 0
+	if on {
+		v = 1
+	}
+	return int(C.gx_window_repaint_flash(handle, C.int(v)))
 }
 
 // cClipboardGet 读取系统剪贴板（无显示服务/feature 关闭返回空串）。

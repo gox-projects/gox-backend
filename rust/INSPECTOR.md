@@ -166,6 +166,30 @@ Inspector 第三个 tab「性能」实时展示帧数据：大号 FPS、CPU 帧�
 > 真实采样参考（demo 简单场景）：FPS 57、CPU 均值 0.14ms / 峰值 0.23ms、
 > 4 图元 / 4 文本、帧序号连续。性能面板本身开销 < 0.001%（每帧两次 Instant ~50ns）。
 
+## 调试能力（重绘闪烁 · Paint Flashing）
+
+性能面板顶部的「重绘闪烁」开关：打开后，**发生重绘的节点会在真实应用窗口里闪绿并淡出**，
+一眼看出「哪块区域在持续重绘、是被什么动画/定时器驱动的」——对应浏览器 DevTools 的
+Paint flashing。
+
+**重绘来源（重建帧里 diff 采集，三类）**：
+| 来源 | 采集方式 |
+|---|---|
+| 几何变化 | `node_boxes` 里 nid 的 rect 相对上一帧位移/缩放，或新增/消失 |
+| 内容变化 | `texts` 里文本签名（文本+字号+颜色）相对上一帧变化 |
+| 活跃动画 | `Animator` 本帧采样的 transition / 声明式 animation 节点（opacity 动画不改 box，靠此路采集） |
+
+**零开销设计**：
+- 追踪器 `repaint::Tracker` 仅 `GX_INSPECT=1` 时构造（发布路径 `None`）；即便构造，内部
+  `enabled` 默认 false，前端不开开关则 diff 完全跳过。
+- diff 只读本帧 DisplayList 与 Animator 的活跃 nid 集合，不触碰场景树、不改布局。
+- **self-limiting**：闪烁块寿命 600ms，淡出期间才请求几帧；结束后自动回到「无脏不绘制」，
+  不引入常驻重绘。检查器断开连接时 Go 侧自动关闭开关，无残留。
+
+**怎么用**：`GX_INSPECT=1 GX_DEMO_ANIM=1 go run ./cmd/inspectdemo`，`gxinspect --live`
+打开后点「性能」tab，打开「重绘闪烁」开关——卡片 B 的 blink 动画会持续闪绿。
+协议新增 `{"cmd":"repaint","on":true|false}` 与 HTTP `/api/repaint?on=1|0`。
+
 ## 改动点
 
 | 层 | 文件 | 作用 |
@@ -180,13 +204,15 @@ Inspector 第三个 tab「性能」实时展示帧数据：大号 FPS、CPU 帧�
 | panic 钩子 | `go/ffi.go`、`gox-core/runtime/app/host.go` | cgo 回调就地 recover + 全局 fault hook，`Fault` 带 Stack |
 | 性能采样 | `rust/src/perf.rs`、`rust/src/render.rs`、`rust/src/lib.rs` | 环形缓冲采样器；`prepare()` 旁路打点；`gx_window_perf_info` C ABI |
 | 性能桥接 | `go/ffi.go`、`go/window.go`、`go/inspectbridge/bridge.go` | `DebugPerf()` + `perf` TCP 命令 |
-| 前端 | `gox-capture/rust/web/inspector.html` | 盒模型 Computed 色块、`event` 过滤、多行堆栈、性能 tab + 双曲线 |
+| 重绘闪烁 | `rust/src/repaint.rs`、`rust/src/render.rs`、`rust/src/style.rs`、`rust/src/lib.rs` | 帧间 diff + 动画节点采集 → 绿色闪烁块淡出；`gx_window_repaint_flash` C ABI；7 个单测 |
+| 重绘桥接 | `go/ffi.go`、`go/window.go`、`go/inspectbridge/bridge.go`、`gox-capture/rust/src/{bridge,inspect_server}.rs` | `SetRepaintFlash()` + `repaint` TCP 命令 + `/api/repaint`；断连自动关 |
+| 前端 | `gox-capture/rust/web/inspector.html` | 盒模型 Computed 色块、`event` 过滤、多行堆栈、性能 tab + 双曲线 + 重绘闪烁开关 |
 | 示例 / 验证 | `go/cmd/inspectdemo`、`go/cmd/inspectverify`、`tests/e2e_inspector.sh` | 可运行示例 + 像素验证 + 端到端 |
 
 ## 协议（本地 TCP，JSON 行）
 
-客户端 → 应用：`ping` / `boxes`（取全部节点盒含 nid+坐标+padding/border/margin 四边）/ `select {node}` / `clear` / `logs {since}`（增量日志）/ `perf {limit}`（最近 N 帧性能采样）。
-应用 → 客户端：`{"ok":true,...}`；perf 返回 `{"enabled":bool,"summary":{fps,cpu_avg_ms,...},"frames":[{seq,cpu_ms,interval_ms,prims,texts,rebuilt}]}`。断连即清蒙层。
+客户端 → 应用：`ping` / `boxes`（取全部节点盒含 nid+坐标+padding/border/margin 四边）/ `select {node}` / `clear` / `logs {since}`（增量日志）/ `perf {limit}`（最近 N 帧性能采样）/ `repaint {on}`（开关重绘闪烁）。
+应用 → 客户端：`{"ok":true,...}`；perf 返回 `{"enabled":bool,"summary":{fps,cpu_avg_ms,...},"frames":[{seq,cpu_ms,interval_ms,prims,texts,rebuilt}]}`；repaint 返回 `{"ok":true,"on":bool}`。断连即清蒙层并关闭重绘闪烁。
 
 日志条目 `LogEntry`：`seq / level / msg / src / time`。level 取值 `log|info|warn|error|event|debug`；src 取值 `stdout|stderr|app|event|panic|inspect`。
 
@@ -200,3 +226,4 @@ bash tests/e2e_inspector.sh
 
 第一梯队（盒模型/事件流/panic）：`make test-inspect-debug` → `bash tests/e2e_inspect_debug.sh`。
 第二梯队（性能面板）：`make test-inspect-perf` → `bash tests/e2e_inspect_perf.sh`，验证 TCP `perf` 命令 / HTTP `/api/perf` / 帧序号连续 / 前端三要素。
+重绘闪烁：`make test-inspect-repaint` → `bash tests/e2e_inspect_repaint.sh`，验证 TCP `repaint` / HTTP `/api/repaint` 开关回显 / 闪烁开启下 perf 帧链路正常 / 前端开关 UI。

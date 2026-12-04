@@ -14,6 +14,7 @@
 //	  {"cmd":"clear"}                清除蒙层
 //	  {"cmd":"logs","since":N}       拉取 seq > N 的日志（增量）
 //	  {"cmd":"perf","limit":N}       拉取最近 N 帧性能采样（CPU 耗时/图元/FPS）
+//	  {"cmd":"repaint","on":true}    开关重绘闪烁（变化节点闪绿淡出，仅 GX_INSPECT=1）
 //	服务端 → 客户端：
 //	  {"ok":true,...} / {"ok":false,"error":"..."}
 //
@@ -239,6 +240,7 @@ func (s *Server) serveConn(conn net.Conn) {
 	defer conn.Close()
 	scanner := bufio.NewScanner(conn)
 	selected := false
+	flashOn := false
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" {
@@ -249,6 +251,7 @@ func (s *Server) serveConn(conn net.Conn) {
 			Node  string `json:"node"`
 			Since uint64 `json:"since"`
 			Limit uint32 `json:"limit"`
+			On    bool   `json:"on"`
 		}
 		if err := json.Unmarshal([]byte(line), &req); err != nil {
 			s.reply(conn, map[string]any{"ok": false, "error": "bad json: " + err.Error()})
@@ -307,6 +310,12 @@ func (s *Server) serveConn(conn net.Conn) {
 			}
 			s.reply(conn, perf)
 
+		case "repaint":
+			// 重绘闪烁开关：不改变 owner / 蒙层；断开连接时自动关闭避免常驻重绘。
+			ok := s.win.SetRepaintFlash(req.On)
+			flashOn = ok && req.On
+			s.reply(conn, map[string]any{"ok": true, "on": flashOn})
+
 		default:
 			s.reply(conn, map[string]any{"ok": false, "error": "unknown cmd: " + req.Cmd})
 		}
@@ -319,6 +328,10 @@ func (s *Server) serveConn(conn net.Conn) {
 		if isOwner {
 			s.win.ClearInspector()
 		}
+	}
+	// 本连接开过重绘闪烁则关闭，避免检查器关掉后残留常驻重绘。
+	if flashOn {
+		s.win.SetRepaintFlash(false)
 	}
 }
 
