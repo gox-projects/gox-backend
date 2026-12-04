@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="480" height="320" viewBox="0 0 480 320">
+  <!-- 背景：ID 图中作为保留色（纯黑 = id 0），不参与拾取 -->
+  <rect id="bg" x="0" y="0" width="480" height="320" fill="#101018"/>
+
+  <!-- blob-a：不规则贝塞尔曲线闭合图形（左），验证曲线边缘 -->
+  <path id="blob-a" d="M 30 60 C 100 20, 190 40, 180 120 C 170 200, 100 220, 55 190 C 15 160, 15 110, 30 60 Z" fill="#e8543f"/>
+
+  <!-- blob-b：与 blob-a 交叉重叠（中右），验证重叠区 z 序命中 -->
+  <path id="blob-b" d="M 160 100 C 250 70, 340 110, 330 190 C 320 260, 240 270, 190 230 C 150 195, 140 130, 160 100 Z" fill="#3d8bfd" fill-opacity="0.85"/>
+
+  <!-- ring-c：仅描边无填充的细线环，独立于右侧空白区，验证 stroke-only 命中与其空洞不命中 -->
+  <path id="ring-c" d="M 400 160 m -45 0 a 45 45 0 1 0 90 0 a 45 45 0 1 0 -90 0" fill="none" stroke="#ffd23f" stroke-width="14"/>
+</svg>
