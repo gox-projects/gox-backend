@@ -32,6 +32,7 @@ mod paint;
 mod passthrough;
 mod mem;
 mod perf;
+mod platform;
 mod repaint;
 mod protocol;
 mod render;
@@ -83,6 +84,7 @@ use winit::{
 /// 用法：`ffi_guard!(-1, { ...原函数体... })`；body 内的 `return x;` 从闭包返回，
 /// 语义等价。`gx_window_pump` 有自己的 catch_unwind（需保留 el_slot 恢复逻辑），
 /// 不套此宏。
+#[macro_export]
 macro_rules! ffi_guard {
     ($default:expr, $body:block) => {
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| $body)) {
@@ -619,6 +621,19 @@ struct Backend {
 
 unsafe impl Send for Backend {}
 unsafe impl Sync for Backend {}
+
+/// platform 模块的窗口访问桥：把 C handle 还原成 Backend，取出当前 winit 窗口
+/// 交给闭包。窗口尚未创建（首帧 pump 前）/已关闭时传 None。
+/// 仅桌面端可用；Android 无 winit 窗口。
+#[cfg(not(target_os = "android"))]
+pub(crate) fn with_active_window<R>(handle: *mut c_void, f: impl FnOnce(Option<&Arc<Window>>) -> R) -> R {
+    if handle.is_null() {
+        return f(None);
+    }
+    let backend = unsafe { &*(handle as *const Backend) };
+    let guard = backend.window.lock().unwrap();
+    f(guard.as_ref())
+}
 
 #[cfg(not(target_os = "android"))]
 #[no_mangle]

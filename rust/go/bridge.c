@@ -16,3 +16,12 @@ extern void gx_window_set_event_cb(void* handle, gx_event_cb cb, void* ctx);
 void install_event_cb(void* handle, void* ctx) {
     gx_window_set_event_cb(handle, (gx_event_cb)goEventBridge, ctx);
 }
+
+/* ---- 平台事件回调（快捷键 / 托盘 / 菜单）---- */
+typedef void (*gx_platform_event_cb)(const char* json, void* ctx);
+extern void goPlatformEventBridge(char* json, void* ctx);
+extern void gx_platform_set_event_cb(gx_platform_event_cb cb, unsigned long long ctx);
+
+void install_platform_event_cb(unsigned long long ctx) {
+    gx_platform_set_event_cb((gx_platform_event_cb)goPlatformEventBridge, ctx);
+}

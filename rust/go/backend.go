@@ -45,14 +45,16 @@ func (Backend) InitBackend() error {
 	initOnce.Do(func() {
 		if Version() == "" {
 			err = errors.New("rustbackend: C ABI 探测失败（静态库缺失或符号不符）")
+			return
 		}
+		// 注册桌面平台能力到 gox-core/platform（剪贴板/对话框/通知/窗口控制等）。
+		RegisterPlatform()
 	})
 	return err
 }
 
-// ShutdownBackend 实现可选生命周期钩子：本包无进程级全局资源需显式释放
-// （每窗资源随 Window.Close 释放），保持空实现。
-func (Backend) ShutdownBackend() {}
+// ShutdownBackend 实现可选生命周期钩子：清理平台级回调（快捷键/托盘）。
+func (Backend) ShutdownBackend() { ShutdownPlatform() }
 
 // Describe 实现可选描述接口：版本串来自 C ABI gx_window_version，
 // 协议标识与渲染器为静态声明（与构建 feature 对应）。

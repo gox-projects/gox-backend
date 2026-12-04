@@ -5,6 +5,9 @@ package rustbackend
 // 非 android 平台按 GOOS 分支：mingw 没有 libdl（dl* 由 kernel32 提供），
 // Windows 下 -ldl 会让 ld 直接报 cannot find -ldl；macOS libdl 是 libSystem
 // 别名，-ldl 可留可去，这里统一去掉保持简单。
+// Linux 托盘/菜单（muda + tray-icon）依赖 GTK3；winit 本身也依赖 GTK3，
+// 这里显式声明链接（桌面应用的既有运行时依赖，非新增）。
+#cgo linux,!android pkg-config: gtk+-3.0
 #cgo linux,!android LDFLAGS: -L${SRCDIR}/../rust/target/release -lgxbackend_rust -lpthread -ldl -lm
 #cgo darwin,!android LDFLAGS: -L${SRCDIR}/../rust/target/release -lgxbackend_rust -lpthread -lm
 #cgo windows LDFLAGS: -L${SRCDIR}/../rust/target/release -lgxbackend_rust -lpthread -lm
@@ -45,6 +48,31 @@ extern int gx_window_clear_all_props(void* handle);
 extern char* gx_clipboard_get();
 extern void gx_clipboard_free(char* ptr);
 extern int gx_clipboard_set(const char* text);
+// ---- platform 桌面能力（gox-core/platform 契约的原生层）----
+extern int  gx_window_ctl_set_title(void* handle, const char* title);
+extern int  gx_window_ctl_set_size(void* handle, int width, int height);
+extern int  gx_window_ctl_set_position(void* handle, int x, int y);
+extern int  gx_window_ctl_get_bounds(void* handle, int* out);
+extern int  gx_window_ctl_maximize(void* handle);
+extern int  gx_window_ctl_minimize(void* handle);
+extern int  gx_window_ctl_restore(void* handle);
+extern int  gx_window_ctl_set_fullscreen(void* handle, int on);
+extern int  gx_window_ctl_center(void* handle);
+extern int  gx_clipboard_get_image(unsigned char** out, int* out_len);
+extern void gx_clipboard_image_free(unsigned char* ptr, int len);
+extern int  gx_clipboard_set_image(const unsigned char* png, int len);
+extern char* gx_screen_list(void* handle);
+extern void gx_screen_free(char* ptr);
+extern void gx_platform_set_event_cb(void (*cb)(const char*, void*), unsigned long long ctx);
+extern int  gx_hotkey_register(const char* accelerator);
+extern int  gx_hotkey_unregister(const char* accelerator);
+extern void gx_hotkey_clear();
+extern int  gx_dialog_message(const char* title, const char* message, int level);
+extern int  gx_tray_create(const unsigned char* rgba, int w, int h, const char* title, const char* menu_json);
+extern void gx_tray_destroy();
+extern int  gx_menu_set_app(const char* menu_json);
+extern int  gx_menu_popup(void* handle, const char* menu_json, int x, int y);
+extern int  gx_platform_pump();
 extern int         gx_measure_text_advances(const char* family, int size, float* narrow, float* wide);
 extern uint64_t    gx_bench_frame(const uint8_t* buf, int len, float width, float height, int iters);
 extern uint64_t    gx_bench_frame_cached(const uint8_t* buf, int len, float width, float height, int iters);
@@ -70,6 +98,7 @@ extern void gx_native_event_free(char* ptr);
 
 // 定义在 bridge.c：把 Go 导出回调注册给 Rust。
 extern void install_event_cb(void* handle, void* ctx);
+extern void install_platform_event_cb(unsigned long long ctx);
 */
 import "C"
 
@@ -339,6 +368,120 @@ func cClipboardSet(text string) bool {
 	defer C.free(unsafe.Pointer(cstr))
 	return int(C.gx_clipboard_set(cstr)) == 0
 }
+
+// ---------- platform 桌面能力 C ABI 包装 ----------
+
+func cWinSetTitle(h unsafe.Pointer, title string) bool {
+	c := C.CString(title)
+	defer C.free(unsafe.Pointer(c))
+	return C.gx_window_ctl_set_title(h, c) == 0
+}
+func cWinSetSize(h unsafe.Pointer, w, height int) bool {
+	return C.gx_window_ctl_set_size(h, C.int(w), C.int(height)) == 0
+}
+func cWinSetPosition(h unsafe.Pointer, x, y int) bool {
+	return C.gx_window_ctl_set_position(h, C.int(x), C.int(y)) == 0
+}
+func cWinGetBounds(h unsafe.Pointer) (x, y, w, height int, ok bool) {
+	var out [4]C.int
+	if C.gx_window_ctl_get_bounds(h, &out[0]) != 0 {
+		return 0, 0, 0, 0, false
+	}
+	return int(out[0]), int(out[1]), int(out[2]), int(out[3]), true
+}
+func cWinMaximize(h unsafe.Pointer) bool { return C.gx_window_ctl_maximize(h) == 0 }
+func cWinMinimize(h unsafe.Pointer) bool { return C.gx_window_ctl_minimize(h) == 0 }
+func cWinRestore(h unsafe.Pointer) bool  { return C.gx_window_ctl_restore(h) == 0 }
+func cWinFullscreen(h unsafe.Pointer, on bool) bool {
+	v := C.int(0)
+	if on {
+		v = 1
+	}
+	return C.gx_window_ctl_set_fullscreen(h, v) == 0
+}
+func cWinCenter(h unsafe.Pointer) bool { return C.gx_window_ctl_center(h) == 0 }
+
+// cClipboardGetImage 返回 PNG 字节。
+func cClipboardGetImage() ([]byte, bool) {
+	var ptr *C.uchar
+	var n C.int
+	if C.gx_clipboard_get_image(&ptr, &n) != 0 || ptr == nil || n <= 0 {
+		return nil, false
+	}
+	defer C.gx_clipboard_image_free(ptr, n)
+	return C.GoBytes(unsafe.Pointer(ptr), n), true
+}
+func cClipboardSetImage(png []byte) bool {
+	if len(png) == 0 {
+		return false
+	}
+	return C.gx_clipboard_set_image((*C.uchar)(unsafe.Pointer(&png[0])), C.int(len(png))) == 0
+}
+
+func cScreenList(h unsafe.Pointer) string {
+	ptr := C.gx_screen_list(h)
+	defer C.gx_screen_free(ptr)
+	return C.GoString(ptr)
+}
+
+func cHotkeyRegister(acc string) bool {
+	c := C.CString(acc)
+	defer C.free(unsafe.Pointer(c))
+	return C.gx_hotkey_register(c) == 0
+}
+func cHotkeyUnregister(acc string) bool {
+	c := C.CString(acc)
+	defer C.free(unsafe.Pointer(c))
+	return C.gx_hotkey_unregister(c) == 0
+}
+func cHotkeyClear() { C.gx_hotkey_clear() }
+
+func cDialogMessage(title, message string, level int) bool {
+	t := C.CString(title)
+	m := C.CString(message)
+	defer C.free(unsafe.Pointer(t))
+	defer C.free(unsafe.Pointer(m))
+	return C.gx_dialog_message(t, m, C.int(level)) == 0
+}
+
+func cTrayCreate(rgba []byte, w, h int, title, menuJSON string) bool {
+	t := C.CString(title)
+	j := C.CString(menuJSON)
+	defer C.free(unsafe.Pointer(t))
+	defer C.free(unsafe.Pointer(j))
+	var p *C.uchar
+	if len(rgba) > 0 {
+		p = (*C.uchar)(unsafe.Pointer(&rgba[0]))
+	}
+	return C.gx_tray_create(p, C.int(w), C.int(h), t, j) == 0
+}
+func cTrayDestroy() { C.gx_tray_destroy() }
+
+func cMenuSetApp(menuJSON string) bool {
+	j := C.CString(menuJSON)
+	defer C.free(unsafe.Pointer(j))
+	return C.gx_menu_set_app(j) == 0
+}
+func cMenuPopup(h unsafe.Pointer, menuJSON string, x, y int) bool {
+	j := C.CString(menuJSON)
+	defer C.free(unsafe.Pointer(j))
+	return C.gx_menu_popup(h, j, C.int(x), C.int(y)) == 0
+}
+
+//export goPlatformEventBridge
+func goPlatformEventBridge(jsonPtr *C.char, ctx unsafe.Pointer) {
+	defer func() {
+		if r := recover(); r != nil {
+			if hook := bridgePanicHook; hook != nil {
+				hook("cgo-platform", r, debug.Stack())
+			}
+		}
+	}()
+	dispatchPlatformEvent(C.GoString(jsonPtr))
+}
+
+// installPlatformEventCbOnce 把 Go 的平台事件回调注册给 Rust（在 ffi.go 调用 C）。
+func installPlatformEventCbOnce() { C.install_platform_event_cb(0) }
 
 // cMeasureTextAdvances 调 Rust 编辑器字符 advance 实测（gx_measure_text_advances）。
 // 返回 narrow（ASCII 样本平均 advance）与 wide（CJK 样本平均 advance）；
