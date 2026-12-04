@@ -9,6 +9,7 @@ package rustbackend
 // 若要用纯 Rust 对话框（rfd crate），可在 rust/ 侧新增 gx_file_dialog C ABI，
 // 并在本文件的 OpenFile 中改调 cFileDialog；接口形态不变。
 import (
+	"encoding/base64"
 	"os/exec"
 	"runtime"
 	"strings"
@@ -78,10 +79,6 @@ func openWithOsascript(opts widgets.FileOptions) ([]string, error) {
 }
 
 func openWithPowershell(opts widgets.FileOptions) ([]string, error) {
-	multi := "$false"
-	if opts.Multiple {
-		multi = "$true"
-	}
 	filter := "All Files|*.*"
 	if len(opts.Filters) > 0 {
 		var pats []string
@@ -90,16 +87,33 @@ func openWithPowershell(opts widgets.FileOptions) ([]string, error) {
 		}
 		filter = "Supported|" + strings.Join(pats, ";")
 	}
-	ps := "Add-Type -AssemblyName System.Windows.Forms; " +
-		"$d = New-Object System.Windows.Forms.OpenFileDialog; " +
-		"$d.Multiselect = " + multi + "; " +
-		"$d.Filter = '" + filter + "'; " +
-		"if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { $d.FileNames }"
+	ps := powershellOpenDialogScript(filter, opts.Multiple)
 	out, err := exec.Command("powershell", "-NoProfile", "-Command", ps).Output()
 	if err != nil {
 		return nil, err
 	}
 	return splitDialogPaths(string(out)), nil
+}
+
+// powershellOpenDialogScript 构造文件对话框脚本。
+//
+// 安全要点（评审 P0 命令注入修复）：动态内容（filter）**不以字面量进入脚本源码**，
+// 而是 UTF-8 → Base64 编码后作为纯字母数字参数传入，在 PowerShell 内用
+// [Convert]::FromBase64String 解码。这样无论 filter 含单引号、反引号、`$()`、
+// 分号还是换行，都无法突破字符串边界执行额外命令——彻底避开 %q（Go 转义）
+// 与 PowerShell 转义规则不一致的历史缺陷。multi 由布尔量映射为固定字面量，
+// 无注入面；构造为纯函数便于回归测试。
+func powershellOpenDialogScript(filter string, multiple bool) string {
+	multi := "$false"
+	if multiple {
+		multi = "$true"
+	}
+	encoded := base64.StdEncoding.EncodeToString([]byte(filter))
+	return "Add-Type -AssemblyName System.Windows.Forms; " +
+		"$d = New-Object System.Windows.Forms.OpenFileDialog; " +
+		"$d.Multiselect = " + multi + "; " +
+		"$d.Filter = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" + encoded + "')); " +
+		"if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { $d.FileNames }"
 }
 
 func splitDialogPaths(s string) []string {

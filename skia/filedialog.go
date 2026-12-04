@@ -13,6 +13,7 @@ package skia
 //
 // 任何环节失败都返回 error，由 FilePicker 组件的 onCancel 路径处理，绝不 panic。
 import (
+	"encoding/base64"
 	"os/exec"
 	"runtime"
 	"strings"
@@ -108,10 +109,6 @@ func openDarwin(opts widgets.FileOptions) ([]string, error) {
 }
 
 func openWindows(opts widgets.FileOptions) ([]string, error) {
-	multi := "$false"
-	if opts.Multiple {
-		multi = "$true"
-	}
 	filter := "All Files|*.*"
 	if len(opts.Filters) > 0 {
 		var pats []string
@@ -120,16 +117,30 @@ func openWindows(opts widgets.FileOptions) ([]string, error) {
 		}
 		filter = "Supported|" + strings.Join(pats, ";")
 	}
-	ps := "Add-Type -AssemblyName System.Windows.Forms; " +
-		"$d = New-Object System.Windows.Forms.OpenFileDialog; " +
-		"$d.Multiselect = " + multi + "; " +
-		"$d.Filter = '" + filter + "'; " +
-		"if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { $d.FileNames }"
+	ps := powershellOpenDialogScript(filter, opts.Multiple)
 	out, err := exec.Command("powershell", "-NoProfile", "-Command", ps).Output()
 	if err != nil {
 		return nil, err
 	}
 	return splitPaths(string(out)), nil
+}
+
+// powershellOpenDialogScript 构造文件对话框脚本。
+//
+// 安全要点（评审 P0 命令注入修复）：动态内容（filter）以 Base64 编码传入，
+// 在 PowerShell 内解码，绝不把用户可控字符串以字面量拼进脚本源码，
+// 从根本上杜绝单引号/反引号/$()/分号突破边界执行额外命令。与 rust 后端同构。
+func powershellOpenDialogScript(filter string, multiple bool) string {
+	multi := "$false"
+	if multiple {
+		multi = "$true"
+	}
+	encoded := base64.StdEncoding.EncodeToString([]byte(filter))
+	return "Add-Type -AssemblyName System.Windows.Forms; " +
+		"$d = New-Object System.Windows.Forms.OpenFileDialog; " +
+		"$d.Multiselect = " + multi + "; " +
+		"$d.Filter = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" + encoded + "')); " +
+		"if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { $d.FileNames }"
 }
 
 // splitPaths 按行拆分对话框输出，去空白与 AppleScript 的 ", " 分隔。
