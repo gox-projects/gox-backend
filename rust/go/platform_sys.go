@@ -4,6 +4,7 @@ package rustbackend
 // 全部走系统命令 / 标准库，零新增静态库依赖。失败返回 error，不 panic。
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +17,17 @@ import (
 	"github.com/robertpanvip/gox-core/platform"
 	"github.com/robertpanvip/gox-core/widgets"
 )
+
+// psStringExpr 生成一个 PowerShell 字符串表达式，其值等于 s。
+//
+// 安全要点（评审 P0 命令注入修复）：动态内容不以字面量进入脚本源码，而是
+// UTF-8→Base64 后在 PS 内用 [Convert]::FromBase64String 解码。Go 的 %q 用反斜杠
+// 转义、与 PowerShell 的反引号转义规则不兼容，含引号/反引号/$()/分号的字符串
+// 用 %q 拼接可突破边界执行额外命令。Base64 方案对任意输入都安全。
+func psStringExpr(s string) string {
+	encoded := base64.StdEncoding.EncodeToString([]byte(s))
+	return "[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" + encoded + "'))"
+}
 
 // ---- 通知 ----
 
@@ -34,9 +46,13 @@ func (nativeNotify) Send(n platform.Notification) error {
 		}
 		cmd = exec.Command("notify-send", args...)
 	case "darwin":
-		// osascript display notification："标题" with title "子标题"
-		script := fmt.Sprintf("display notification %q with title %q", n.Body, n.Title)
-		cmd = exec.Command("osascript", "-e", script)
+		// 动态内容经 argv 传给 AppleScript，绝不拼进脚本源码——%q 的 Go 转义
+		// 与 AppleScript 转义规则不同，含引号内容会突破字符串边界。
+		cmd = exec.Command("osascript",
+			"-e", "on run argv",
+			"-e", "display notification (item 1 of argv) with title (item 2 of argv)",
+			"-e", "end run",
+			"--", n.Body, n.Title)
 	case "windows":
 		// PowerShell 系统通知（Win10+ Toast，通过 Windows.UI.Notifications）。
 		script := windowsToastPS(n.Title, n.Body)
@@ -52,12 +68,13 @@ func (nativeNotify) Send(n platform.Notification) error {
 }
 
 func windowsToastPS(title, body string) string {
-	return fmt.Sprintf(`[void][Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime];`+
-		`$t=[Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02);`+
-		`$x=$t.GetElementsByTagName("text");$x.Item(0).AppendChild($t.CreateTextNode(%q))|Out-Null;`+
-		`$x.Item(1).AppendChild($t.CreateTextNode(%q))|Out-Null;`+
-		`$n=[Windows.UI.Notifications.ToastNotification]::new($t);`+
-		`[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier("Gox").Show($n);`, title, body)
+	// 评审 P0：title/body 用 Base64 表达式注入，不再用 %q 拼字面量。
+	return `[void][Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime];` +
+		`$t=[Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02);` +
+		`$x=$t.GetElementsByTagName("text");$x.Item(0).AppendChild($t.CreateTextNode(` + psStringExpr(title) + `))|Out-Null;` +
+		`$x.Item(1).AppendChild($t.CreateTextNode(` + psStringExpr(body) + `))|Out-Null;` +
+		`$n=[Windows.UI.Notifications.ToastNotification]::new($t);` +
+		`[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier("Gox").Show($n);`
 }
 
 // ---- Shell 打开 ----
@@ -138,8 +155,10 @@ func (nativeAutostart) Enable(opts platform.AutostartOptions) error {
 		if err != nil {
 			return err
 		}
-		cmdArgs := fmt.Sprintf("%q %s", exe, strings.Join(opts.Arguments, " "))
-		script := fmt.Sprintf(`New-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Name %q -Value %q -PropertyType String -Force | Out-Null`, opts.Identifier, cmdArgs)
+		// 评审 P0：Identifier/命令参数用 Base64 表达式注入 PS，杜绝 %q 拼接注入。
+		cmdArgs := exe + " " + strings.Join(opts.Arguments, " ")
+		script := `New-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Name ` +
+			psStringExpr(opts.Identifier) + ` -Value ` + psStringExpr(cmdArgs) + ` -PropertyType String -Force | Out-Null`
 		return runPowerShell(script)
 	default:
 		return platform.ErrUnsupported

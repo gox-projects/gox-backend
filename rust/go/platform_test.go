@@ -2,11 +2,13 @@ package rustbackend
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"image"
 	"image/png"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/robertpanvip/gox-core/platform"
@@ -106,6 +108,51 @@ func TestRegisterPlatformIdempotent(t *testing.T) {
 	info := platform.Env.Info()
 	if info.OS == "" {
 		t.Error("Env.Info().OS empty after RegisterPlatform")
+	}
+}
+
+// ---- 评审 P0：系统通知 / 注册表自启动的字符串注入防护 ----
+
+func TestWindowsToastPSEscapesInjection(t *testing.T) {
+	payloads := []string{
+		"hi'; $(Start-Process calc); '",
+		"tick`n`r",
+		"$(Invoke-Expression 'malicious')",
+		"中文 ' \" $() ; \n",
+	}
+	for _, s := range payloads {
+		script := windowsToastPS(s, s)
+		if strings.Contains(script, s) {
+			t.Errorf("动态内容 %q 以字面量出现在 toast 脚本: %s", s, script)
+		}
+		for _, token := range []string{"Start-Process", "Invoke-Expression", "malicious"} {
+			if strings.Contains(script, token) {
+				t.Errorf("危险 token %q 泄漏进 toast 脚本: %s", token, script)
+			}
+		}
+		// Base64 往返：psStringExpr 解码后应还原原值。
+		expr := psStringExpr(s)
+		encoded := expr[strings.Index(expr, "'")+1 : strings.LastIndex(expr, "'")]
+		decoded, err := base64.StdEncoding.DecodeString(encoded)
+		if err != nil || string(decoded) != s {
+			t.Errorf("psStringExpr(%q) 往返失败: %v / %q", s, err, decoded)
+		}
+	}
+}
+
+func TestPSValueExprSafeForArbitraryInput(t *testing.T) {
+	// 含全部 PS 特殊字符的输入：表达式不得泄漏任何原始危险片段，且可无损还原。
+	s := `a'b"c` + "`$()" + ";" + "\n" + "\\"
+	expr := psStringExpr(s)
+	for _, token := range []string{"$(", "`", "';", "\n", s} {
+		if strings.Contains(expr, token) {
+			t.Errorf("psStringExpr 泄漏危险片段 %q: %s", token, expr)
+		}
+	}
+	encoded := expr[strings.Index(expr, "'")+1 : strings.LastIndex(expr, "'")]
+	decoded, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil || string(decoded) != s {
+		t.Errorf("往返失败: %v / %q", err, decoded)
 	}
 }
 
