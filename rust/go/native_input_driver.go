@@ -308,5 +308,6 @@ func inputEventFromPublic(ev InputEvent) inputEvent {
 		X: ev.X, Y: ev.Y, Mods: ev.Mods, Value: ev.Value,
 		DeltaX: ev.DeltaX, DeltaY: ev.DeltaY, DeltaMode: ev.DeltaMode,
 		Code: ev.Code, Repeat: ev.Repeat, Detail: ev.Detail, Buttons: ev.Buttons,
+		PathID: ev.PathID,
 	}
 }

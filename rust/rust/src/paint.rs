@@ -672,6 +672,7 @@ pub(crate) struct NodeCmds {
     pub(crate) shapes: Vec<ShapeDraw>,
     pub(crate) texts: Vec<TextDraw>,
     pub(crate) hitboxes: Vec<(f32, f32, f32, f32, u64, String, bool, ClipRect, String)>,
+    pub(crate) svg_hits: Vec<SvgHitRegion>,
     pub(crate) inputs: Vec<(f32, f32, f32, f32, u64)>,
     pub(crate) scrollbars: Vec<ScrollBar>,
     pub(crate) measured: Vec<(u64, f32, f32)>,
@@ -682,6 +683,7 @@ pub(crate) fn append_cmds(dl: &mut DisplayList, c: &NodeCmds) {
     dl.shapes.extend(c.shapes.iter().cloned());
     dl.texts.extend(c.texts.iter().cloned());
     dl.hitboxes.extend(c.hitboxes.iter().cloned());
+    dl.svg_hits.extend(c.svg_hits.iter().cloned());
     dl.inputs.extend(c.inputs.iter().cloned());
     dl.scrollbars.extend(c.scrollbars.iter().cloned());
     dl.measured.extend(c.measured.iter().cloned());
@@ -834,7 +836,21 @@ fn sticky_adjust_cb(
     (nx, ny)
 }
 
+/// SVG 精确拾取区：img 节点 src 为 SVG 且带交互事件时登记。
+/// ID 图按 dpr=1 栅格化（与视觉图一致），点击逻辑坐标经 object-fit 逆映射后读像素。
 #[derive(Clone)]
+pub(crate) struct SvgHitRegion {
+    pub(crate) nid: u64,
+    /// 布局盒（逻辑坐标）
+    pub(crate) x: f32,
+    pub(crate) y: f32,
+    pub(crate) w: f32,
+    pub(crate) h: f32,
+    pub(crate) fit: ObjectFit,
+    /// ID 图（含 color→id 表），按 src 缓存复用。
+    pub(crate) pick: std::sync::Arc<crate::svg_pick::SvgPickMap>,
+}
+
 pub(crate) struct DisplayList {
     pub(crate) shapes: Vec<ShapeDraw>,
     pub(crate) texts: Vec<TextDraw>,
@@ -847,6 +863,8 @@ pub(crate) struct DisplayList {
     /// (x, y, w, h, nid, event, is_overlay, clip)
     // 第 9 元素是节点 cursor 属性（CSS cursor 样式，宿主消费）。
     pub(crate) hitboxes: Vec<(f32, f32, f32, f32, u64, String, bool, ClipRect, String)>,
+    /// SVG 元素的精确拾取区（ID 颜色缓冲）；命中时读像素反查 data-path-id。
+    pub(crate) svg_hits: Vec<SvgHitRegion>,
     /// (x, y, w, h, nid)
     pub(crate) inputs: Vec<(f32, f32, f32, f32, u64)>,
     /// 全节点布局盒 (x, y, w, h, nid)：scan 全树遍历收集（含无事件的静态
@@ -859,6 +877,22 @@ pub(crate) struct DisplayList {
     pub(crate) node_box_models: Vec<(u64, crate::inspector_overlay::BoxModel)>,
 }
 
+impl Clone for DisplayList {
+    fn clone(&self) -> Self {
+        Self {
+            shapes: self.shapes.clone(),
+            texts: self.texts.clone(),
+            measured: self.measured.clone(),
+            scrollbars: self.scrollbars.clone(),
+            hitboxes: self.hitboxes.clone(),
+            svg_hits: self.svg_hits.clone(),
+            inputs: self.inputs.clone(),
+            node_boxes: self.node_boxes.clone(),
+            node_box_models: self.node_box_models.clone(),
+        }
+    }
+}
+
 impl DisplayList {
     pub(crate) fn new() -> Self {
         DisplayList {
@@ -867,6 +901,7 @@ impl DisplayList {
             measured: vec![],
             scrollbars: vec![],
             hitboxes: vec![],
+            svg_hits: vec![],
             inputs: vec![],
             node_boxes: vec![],
             node_box_models: vec![],
@@ -891,6 +926,7 @@ impl DisplayList {
             measured: vec![],
             scrollbars: vec![],
             hitboxes: vec![],
+            svg_hits: vec![],
             inputs: vec![],
             node_boxes: vec![],
             node_box_models: vec![],
@@ -1788,6 +1824,7 @@ impl DisplayList {
             let m0 = dl.shapes.len();
             let m1 = dl.texts.len();
             let m2 = dl.hitboxes.len();
+            let m6 = dl.svg_hits.len();
             let m3 = dl.inputs.len();
             let m4 = dl.scrollbars.len();
             let m5 = dl.measured.len();
@@ -2036,13 +2073,32 @@ impl DisplayList {
                 if !clip_rejects(my_clip, x, y, w, h) {
                     // img 原语：<img src> 走原生解码（data URI / 本地路径），与 Go 端
                     // runtime/imgutil 的 src 语义一致。解码按 src 缓存（image.rs）。
+                    let img_src = p("src").unwrap_or("");
+                    let img_fit = ObjectFit::parse(p("object-fit"));
                     let img = if node.kind.eq_ignore_ascii_case("img") {
-                        p("src").and_then(|src| crate::image::load(src)).map(|pix| {
-                            (std::sync::Arc::new(pix), ObjectFit::parse(p("object-fit")))
-                        })
+                        crate::image::load(img_src).map(|pix| (std::sync::Arc::new(pix), img_fit))
                     } else {
                         None
                     };
+                    // SVG 精确拾取：img 节点 src 为 SVG 且带交互事件时，登记 ID 图拾取区。
+                    // 视觉图与 ID 图共用 src+dpr=1，坐标经 fit_rect 逆映射，天然一致。
+                    if node.kind.eq_ignore_ascii_case("img")
+                        && !img_src.is_empty()
+                        && crate::svg_pick::is_svg_src(img_src)
+                        && node.events.iter().any(|e| e.starts_with("on"))
+                    {
+                        if let Some(pick) = crate::svg_pick::pick_map(img_src, 1.0) {
+                            dl.svg_hits.push(SvgHitRegion {
+                                nid: node.nid,
+                                x,
+                                y,
+                                w,
+                                h,
+                                fit: img_fit,
+                                pick,
+                            });
+                        }
+                    }
                     // CSS 背景图：background-image 的 src 解码按 src 缓存（image.rs），
                     // 与 <img> 共用解码器；size/position/repeat 已在 st.bg_image 解析。
                     let bg_image = if st.bg_image.src.is_empty() {
@@ -2239,6 +2295,7 @@ impl DisplayList {
                             shapes: dl.shapes[m0..].to_vec(),
                             texts: dl.texts[m1..].to_vec(),
                             hitboxes: dl.hitboxes[m2..].to_vec(),
+                            svg_hits: dl.svg_hits[m6..].to_vec(),
                             inputs: dl.inputs[m3..].to_vec(),
                             scrollbars: dl.scrollbars[m4..].to_vec(),
                             measured: dl.measured[m5..].to_vec(),
@@ -2389,6 +2446,41 @@ impl DisplayList {
         // 浮层优先（popover 内容不该被底层小按钮抢走命中）。
         min_area(self.hitboxes.iter().filter(|h| h.6 && contains(h)))
             .or_else(|| min_area(self.hitboxes.iter().filter(|h| !h.6 && contains(h))))
+    }
+
+    /// SVG 精确拾取：给定点击逻辑坐标，返回 (node_id, 命中图元 id, data-path-id)。
+    /// 仅当点落在某个登记了 ID 图的 SVG img 节点内、且该点像素非背景时命中。
+    /// 用 object-fit 逆映射把逻辑坐标换算回 ID 图像素坐标，与视觉图共用 fit_rect 口径。
+    pub(crate) fn hit_svg(&self, x: f32, y: f32) -> Option<(u64, u32, String)> {
+        for region in &self.svg_hits {
+            // 先做矩形粗筛（含 object-fit 实际绘制区）。
+            let (dst, _uv) = fit_rect(
+                region.pick.width as f32,
+                region.pick.height as f32,
+                region.fit,
+                region.x,
+                region.y,
+                region.w,
+                region.h,
+            );
+            if dst[2] <= 0.0 || dst[3] <= 0.0 {
+                continue;
+            }
+            if x < dst[0] || x > dst[0] + dst[2] || y < dst[1] || y > dst[1] + dst[3] {
+                continue;
+            }
+            // 逻辑坐标 -> ID 图像素（fit_rect 的 uv=[0,0,iw,ih]，线性逆映射）。
+            let px = (((x - dst[0]) / dst[2]) * region.pick.width as f32)
+                .floor()
+                .clamp(0.0, region.pick.width.saturating_sub(1) as f32) as u32;
+            let py = (((y - dst[1]) / dst[3]) * region.pick.height as f32)
+                .floor()
+                .clamp(0.0, region.pick.height.saturating_sub(1) as f32) as u32;
+            if let Some((elem_id, label)) = region.pick.pick_pixel(px, py) {
+                return Some((region.nid, elem_id, label));
+            }
+        }
+        None
     }
 }
 
@@ -3530,6 +3622,41 @@ mod background_tests {
             &scene, 800.0, 600.0, &mut crate::layout::LayoutCache::new(),
         );
         assert!(dl.shapes[0].bg_image.is_none(), "坏 src 不应有背景图");
+    }
+
+    /// 端到端：SVG img 节点（带 onClick）栅格化后登记 ID 拾取区，
+    /// hit_svg 用 object-fit 逆映射读 ID 图像素，命中曲线/重叠/环线并反查 data-path-id；
+    /// 环心/背景穿透返回 None。
+    #[test]
+    fn svg_img_hit_uses_id_buffer_and_object_fit_inverse() {
+        use crate::binprotocol::NodeType;
+        const SVG_B64: &str = "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI0ODAiIGhlaWdodD0iMzIwIiB2aWV3Qm94PSIwIDAgNDgwIDMyMCI+PHJlY3QgaWQ9ImJnIiB4PSIwIiB5PSIwIiB3aWR0aD0iNDgwIiBoZWlnaHQ9IjMyMCIgZmlsbD0iIzEwMTAxOCIvPjxwYXRoIGlkPSJibG9iLWEiIGQ9Ik0gMzAgNjAgQyAxMDAgMjAsIDE5MCA0MCwgMTgwIDEyMCBDIDE3MCAyMDAsIDEwMCAyMjAsIDU1IDE5MCBDIDE1IDE2MCwgMTUgMTEwLCAzMCA2MCBaIiBmaWxsPSIjZTU4NTNmIi8+PHBhdGggaWQ9ImJsb2ItYiIgZD0iTSAxNjAgMTAwIEMgMjUwIDcwLCAzNDAgMTEwLCAzMzAgMTkwIEMgMzIwIDI2MCwgMjQwIDI3MCwgMTkwIDIzMCBDIDE1MCAxOTUsIDE0MCAxMzAsIDE2MCAxMDAgWiIgZmlsbD0iIzNkOGJmZCIvPjxwYXRoIGlkPSJyaW5nLWMiIGQ9Ik0gNDAwIDE2MCBtIC00NSAwIGEgNDUgNDUgMCAxIDAgOTAgMCBhIDQ1IDQ1IDAgMSAwIC05MCAwIiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmQyM2YiIHN0cm9rZS13aWR0aD0iMTQiLz48L3N2Zz4=";
+        let svg_src = format!("data:image/svg+xml;base64,{}", SVG_B64);
+        let root = crate::scene::SceneNode {
+            typ: NodeType::Div, kind: "div".into(), id: String::new(), nid: 1,
+            text: String::new(), props: Default::default(), events: vec![],
+            children: vec![crate::scene::SceneNode {
+                typ: NodeType::Div, kind: "img".into(), id: String::new(), nid: 2,
+                text: String::new(),
+                props: [
+                    ("src".to_string(), svg_src),
+                    ("width".to_string(), "480".into()),
+                    ("height".to_string(), "320".into()),
+                    ("object-fit".to_string(), "fill".into()),
+                ].into_iter().collect(),
+                events: vec!["onClick".into()], children: vec![],
+            }],
+        };
+        let dl = DisplayList::from_scene(&root, 480.0, 320.0, &mut crate::layout::LayoutCache::new());
+        assert_eq!(dl.svg_hits.len(), 1, "应登记 1 个 SVG 拾取区");
+        // object-fit=fill：逻辑坐标即 SVG 局部坐标。
+        let at = |x, y| dl.hit_svg(x, y).map(|(nid, _eid, label)| (nid, label));
+        assert_eq!(at(80.0, 120.0), Some((2, "blob-a".into())));
+        assert_eq!(at(260.0, 170.0), Some((2, "blob-b".into())));
+        assert_eq!(at(172.0, 150.0), Some((2, "blob-b".into())), "重叠区命中 z 序上层");
+        assert_eq!(at(400.0, 115.0), Some((2, "ring-c".into())), "stroke-only 命中");
+        assert_eq!(at(400.0, 160.0), None, "环心空洞穿透");
+        assert_eq!(at(460.0, 30.0), None, "背景穿透");
     }
 }
 

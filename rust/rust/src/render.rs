@@ -1670,6 +1670,27 @@ impl Renderer {
 
     /// 点击命中 → 生成 click 事件 JSON
     pub fn hit_click(&self, x: f32, y: f32) -> Option<InputEvent> {
+        // SVG 精确拾取优先：若点落在带 ID 图的 SVG img 图元内，用像素颜色反查
+        // data-path-id，并把 node_id 指向 SVG 节点（事件挂在该节点），让桥接层
+        // 把 path_id 写入 SyntheticEvent 供业务 handler 区分点中的图元。
+        if let Some((nid, _elem_id, path_id)) = self.display.hit_svg(x, y) {
+            let ev = self
+                .display
+                .hitboxes
+                .iter()
+                .find(|h| h.4 == nid)
+                .map(|h| h.5.clone())
+                .unwrap_or_else(|| "onClick".into());
+            return Some(InputEvent {
+                kind: "click".into(),
+                node_id: nid.to_string(),
+                event: ev,
+                x,
+                y,
+                path_id,
+                ..Default::default()
+            });
+        }
         self.display
             .hit(x, y)
             .map(|(_, _, _, _, id, ev, _, ..)| InputEvent {

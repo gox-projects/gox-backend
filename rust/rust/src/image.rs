@@ -16,9 +16,20 @@ static CACHE: Mutex<Option<HashMap<String, Option<DecodedImage>>>> = Mutex::new(
 /// 按 src 取图片。None 表示解码失败或没有该图（调用方安全跳过绘制）。
 /// 缓存也记录失败（值为 None），避免每帧重试坏图。
 pub fn load(src: &str) -> Option<DecodedImage> {
+    load_with_dpr(src, 1.0)
+}
+
+/// 按 DPR 取图片。SVG 源交给 svg_pick::render_svg 栅格化（视觉图），
+/// 位图源沿用 png 解码；两者共用同一缓存/eval 路径。
+/// 注意：SVG 的缓存 key 带 dpr 桶，位图忽略 dpr（保持单一缓存项）。
+pub fn load_with_dpr(src: &str, dpr: f32) -> Option<DecodedImage> {
     let src = src.trim();
     if src.is_empty() {
         return None;
+    }
+    // SVG 走独立模块（自带 src+dpr 缓存），避免污染位图缓存。
+    if crate::svg_pick::is_svg_src(src) {
+        return crate::svg_pick::render_svg(src, dpr);
     }
     let mut guard = CACHE.lock().ok()?;
     let map = guard.get_or_insert_with(HashMap::new);

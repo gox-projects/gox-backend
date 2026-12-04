@@ -209,6 +209,7 @@ func (ev inputEvent) toPublic() InputEvent {
 		VisibilityState: ev.VisibilityState, Persisted: ev.Persisted,
 		CurrentTime: ev.CurrentTime, Duration: ev.Duration, Volume: ev.Volume, Muted: ev.Muted,
 		ClipboardData: ev.ClipboardData, CompositionData: ev.CompositionData,
+		PathID: ev.PathID,
 	}
 }
 
@@ -607,6 +608,10 @@ type InputEvent struct {
 	InputType     string  // beforeInput 输入类型
 	Data          string  // beforeInput 插入文本
 	Checked       bool    // change 选中态
+	// PathID 是 SVG 元素精确点击时由 Rust ID 颜色缓冲反查出的图元 id（<path id>）。
+	// 桥接层写入 SyntheticEvent["pathId"]，业务 handler 据此区分点中的 SVG 图元。
+	PathID string `json:"path_id,omitempty"`
+
 	// TouchesJSON / ChangedTouchesJSON 为触点 JSON 数组，EventContext 解析成 []scene.TouchPoint。
 	TouchesJSON        string
 	ChangedTouchesJSON string
@@ -731,6 +736,10 @@ func (ev InputEvent) EventContext(target *scene.Node) scene.EventContext {
 	}
 	if ev.CompositionData != "" {
 		se.SetData(scene.EventFieldCompositionData, ev.CompositionData)
+	}
+	// SVG 精确点击：暴露命中的图元 id（无对应 gox-core EventField 常量，直接用 key）。
+	if ev.PathID != "" {
+		se.SetData("pathId", ev.PathID)
 	}
 	return scene.EventContext{Raw: ev, Synthetic: se}
 }

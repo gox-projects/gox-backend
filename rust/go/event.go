@@ -46,4 +46,5 @@ type inputEvent struct {
 	Muted           bool    `json:"muted"`
 	ClipboardData   string  `json:"clipboard_data"`
 	CompositionData string  `json:"composition_data"`
+	PathID          string  `json:"path_id"`
 }

@@ -36,6 +36,7 @@ mod repaint;
 mod protocol;
 mod render;
 mod scene;
+mod svg_pick;
 mod style;
 mod text_effects;
 mod util;

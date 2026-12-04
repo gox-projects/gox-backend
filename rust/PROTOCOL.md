@@ -168,6 +168,9 @@ StringPool 编码与 v1 相同（`u16 长度 + 字节`）。
   都被编码成内嵌 GRX1 blob；Rust 侧 `DeltaView::subtree()` 递归复用 `SceneNode::from_frame` 解析后挂接。
 - **回退路径**：仅当 Change.Value 既非 `*Node`、又无法从 root 按 id 定位子树时才回退 GRX1 全量（防御性，正常 host 变更不触发）。
 - **事件回传**：Rust → Go 仍走 JSON（`InputEvent`，事件低频，JSON 的解析开销可忽略）。
+  - SVG 精确点击：`InputEvent.path_id`（snake_case wire）携带被点中的 SVG 图元 id
+    （`<path id>`）；Go 桥接层映射到 `SyntheticEvent["pathId"]`。视觉图由 resvg 栅格化走 img 纹理链路，
+    命中用离屏 ID 颜色缓冲读像素反查，详见 [SVG_PICK.md](SVG_PICK.md)。
 
 ### 样式属性（零协议改动）
 

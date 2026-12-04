@@ -20,6 +20,12 @@ cosmic-text = "0.14"
 pollster = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# SVG 栅格化（resvg/usvg 0.45 内置 tiny-skia 0.11.4，与本库 tiny-skia 0.11 对齐）：
+# 视觉图由 resvg 渲染成 Pixmap 走既有 img→纹理链路；精确点击用离屏 ID 颜色缓冲。
+# 关闭 usvg 默认字体特性（text/system-fonts/memmap-fonts）以压缩静态库体积；
+# 文本图元退化为命中盒缺失（可接受，SVG 文本场景极少且仍正确显示其几何）。
+resvg = { version = "0.45.1", default-features = false }
+usvg = { version = "0.45.1", default-features = false }
 # GPU quad 渲染管线（独立 crate gpu：GPU 优先 / 打包期可选 CPU 接管）
 gx_gpu = { path = "../../gpu" }
 # 桌面剪贴板（阶段 4 翻译层 Ctrl+C/V/X 消费）。wasm 构建必须 --no-default-features

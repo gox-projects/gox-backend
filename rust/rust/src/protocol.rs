@@ -172,6 +172,10 @@ pub struct InputEvent {
     /// composition*：正在组合的文本。
     #[serde(default)]
     pub composition_data: String,
+    /// SVG 元素精确点击：ID 颜色缓冲反查出的图元 data-path-id（<path id=…>）。
+    /// 仅 SVG img 节点的 click 事件携带；桥接层写入 SyntheticEvent["pathId"]。
+    #[serde(default)]
+    pub path_id: String,
 }
 
 impl InputEvent {

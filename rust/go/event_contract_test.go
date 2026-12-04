@@ -213,3 +213,24 @@ func TestWireToPublicFullFields(t *testing.T) {
 		t.Errorf("Clipboard/Composition=%q %q", se.ClipboardData(), se.CompositionData())
 	}
 }
+
+// SVG 精确点击：Rust wire 的 snake_case path_id → 公开 PathID → SyntheticEvent["pathId"]。
+func TestInputEventSVGPathID(t *testing.T) {
+	var w inputEvent
+	if err := json.Unmarshal([]byte(`{"kind":"click","node_id":"2","event":"onClick","path_id":"blob-a","x":80,"y":120}`), &w); err != nil {
+		t.Fatalf("wire unmarshal: %v", err)
+	}
+	pub := w.toPublic()
+	if pub.PathID != "blob-a" {
+		t.Fatalf("PathID 未从 wire 映射: %q", pub.PathID)
+	}
+	se := pub.EventContext(testNode()).Synthetic
+	if got, _ := se.Data["pathId"].(string); got != "blob-a" {
+		t.Fatalf("pathId 未写入 SyntheticEvent.Data: %q", got)
+	}
+	// 无 path_id 时不写该 key，避免污染普通点击事件。
+	se2 := (InputEvent{Kind: "click"}).EventContext(testNode()).Synthetic
+	if _, ok := se2.Data["pathId"]; ok {
+		t.Fatalf("普通 click 不应带 pathId")
+	}
+}
