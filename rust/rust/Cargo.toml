@@ -26,6 +26,9 @@ serde_json = "1"
 # 文本图元退化为命中盒缺失（可接受，SVG 文本场景极少且仍正确显示其几何）。
 resvg = { version = "0.45.1", default-features = false }
 usvg = { version = "0.45.1", default-features = false }
+# pointer-events 属性在 usvg 简化树中被丢弃，需用 XML 解析器从原始 SVG 提取
+# （与 usvg 0.45 共用同版本 roxmltree，无新增传递依赖）。
+roxmltree = "0.20"
 # GPU quad 渲染管线（独立 crate gpu：GPU 优先 / 打包期可选 CPU 接管）
 gx_gpu = { path = "../../gpu" }
 # 桌面剪贴板（阶段 4 翻译层 Ctrl+C/V/X 消费）。wasm 构建必须 --no-default-features

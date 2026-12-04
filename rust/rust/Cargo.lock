@@ -759,6 +759,7 @@ dependencies = [
  "pollster",
  "raw-window-handle",
  "resvg",
+ "roxmltree",
  "serde",
  "serde_json",
  "taffy",

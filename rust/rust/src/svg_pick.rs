@@ -24,6 +24,79 @@ use std::sync::{Mutex, OnceLock};
 use tiny_skia::{Color, FillRule, Paint, Pixmap, Shader, Stroke, Transform};
 use usvg::{Node, Tree};
 
+/// SVG `pointer-events` 语义（usvg 简化树不保留该属性，由 XML 层提取）。
+/// 决定哪些图元参与命中，以及 fill/stroke 哪部分可点。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PointerEvents {
+    /// 默认：可见且被 fill 或 stroke 绘制的区域可点。
+    VisiblePainted,
+    /// 完全不参与命中（穿透到下层）。
+    None,
+    /// 可见即可点（不论是否绘制 fill/stroke）。
+    Visible,
+    /// 不论可见性，绘制区域可点。
+    Painted,
+    /// 仅 fill 区域（含不可见）。
+    Fill,
+    /// 仅 stroke 区域（含不可见）。
+    Stroke,
+    /// 几何内全部区域（含不可见）。
+    All,
+}
+
+impl PointerEvents {
+    fn parse(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "none" => PointerEvents::None,
+            "visible" => PointerEvents::Visible,
+            "painted" => PointerEvents::Painted,
+            "fill" => PointerEvents::Fill,
+            "stroke" => PointerEvents::Stroke,
+            "all" => PointerEvents::All,
+            // visibleFill / visibleStroke 在「可见」维度等价于 VisiblePainted，
+            // 绘制维度分别收窄为 fill / stroke；当前 SVG 命中以图元整体为单位，
+            // 统一归到 VisiblePainted（见 SVG_PICK.md 说明）。
+            "visiblefill" => PointerEvents::VisiblePainted,
+            "visiblestroke" => PointerEvents::VisiblePainted,
+            _ => PointerEvents::VisiblePainted, // visiblePainted 为默认值
+        }
+    }
+    /// 该图元是否可参与命中（结合是否可见与是否绘制）。
+    fn allows(self, visible: bool, has_fill: bool, has_stroke: bool) -> bool {
+        match self {
+            PointerEvents::None => false,
+            PointerEvents::VisiblePainted => visible && (has_fill || has_stroke),
+            PointerEvents::Painted => has_fill || has_stroke,
+            PointerEvents::Visible => visible,
+            PointerEvents::Fill => has_fill,
+            PointerEvents::Stroke => has_stroke,
+            PointerEvents::All => true,
+        }
+    }
+    /// 是否应使用填充几何（stroke-only 图元即使此值为 false 也可用 stroke 兜底）。
+    fn uses_fill(self) -> bool {
+        !matches!(self, PointerEvents::Stroke)
+    }
+}
+
+/// 从原始 SVG 提取每个 id 元素的 pointer-events。usvg 会丢弃该属性，
+/// 故用 roxmltree 读原始文档（与 usvg 共用同版本，无新增传递依赖）。
+fn extract_pointer_events(svg: &[u8]) -> HashMap<String, PointerEvents> {
+    let mut map = HashMap::new();
+    let text = String::from_utf8_lossy(svg);
+    let Ok(doc) = roxmltree::Document::parse(&text) else { return map };
+    for node in doc.descendants() {
+        if !node.is_element() { continue; }
+        let id = node.attribute("id").unwrap_or("");
+        if id.is_empty() { continue; }
+        let pe = node.attribute("pointer-events")
+            .map(PointerEvents::parse)
+            .unwrap_or(PointerEvents::VisiblePainted);
+        map.insert(id.to_string(), pe);
+    }
+    map
+}
+
 /// 背景保留色 id（纯黑），可点图元 id 从 1 开始。
 pub(crate) const BACKGROUND_ID: u32 = 0;
 
@@ -55,12 +128,17 @@ impl SvgPickMap {
     pub(crate) fn build(svg: &[u8], render_dpr: f32) -> Result<Self, String> {
         let opt = usvg::Options::default();
         let tree = Tree::from_data(svg, &opt).map_err(|e| format!("usvg parse: {:?}", e))?;
-        Self::build_from_tree(&tree, render_dpr)
+        Self::build_with_source(svg, &tree, render_dpr)
     }
 
-    /// 从已解析的 usvg Tree 构建 ID 图。生产路径复用视觉图的同一次解析，
-    /// 避免同一 SVG 被解析两遍。`render_dpr`：ID 图相对逻辑尺寸的放大倍率。
+    /// 从已解析的 usvg Tree 构建 ID 图（无原始字节，pointer-events 走默认语义）。
     pub(crate) fn build_from_tree(tree: &Tree, render_dpr: f32) -> Result<Self, String> {
+        Self::build_with_source(&[], tree, render_dpr)
+    }
+
+    /// 从 usvg Tree + 原始 SVG 字节构建 ID 图。生产路径复用视觉图的同一次解析，
+    /// 原始字节用于提取 pointer-events（usvg 树不保留该属性）。
+    fn build_with_source(svg: &[u8], tree: &Tree, render_dpr: f32) -> Result<Self, String> {
         let size = tree.size();
         let lw = size.width();
         let lh = size.height();
@@ -74,8 +152,9 @@ impl SvgPickMap {
         let mut id_to_label = HashMap::new();
         let mut next_id = 1u32;
         let dpr_t = Transform::from_scale(render_dpr, render_dpr);
+        let pe_map = if svg.is_empty() { HashMap::new() } else { extract_pointer_events(svg) };
 
-        collect_paths(tree.root(), &mut |geom| {
+        collect_paths_inner(tree.root(), &pe_map, "", &mut |geom| {
             let label = geom.label;
             if label.is_empty() || label == "bg" {
                 return;
@@ -97,9 +176,20 @@ impl SvgPickMap {
             // 若先 transform(path) 再用 identity 描边，描边宽度不会放大，导致
             // 非等比 viewBox / transform scale 下 ID 图比视觉图窄而漏点。
             let dev_t = dpr_t.pre_concat(geom.abs_transform);
-            match geom.stroke {
-                None => pixmap.fill_path(&geom.path, &paint, FillRule::Winding, dev_t, None),
-                Some(stroke) => pixmap.stroke_path(&geom.path, &paint, &stroke, dev_t, None),
+            match geom.shape {
+                PickShape::Path { path, stroke } => match stroke {
+                    None => pixmap.fill_path(&path, &paint, FillRule::Winding, dev_t, None),
+                    Some(stroke) => pixmap.stroke_path(&path, &paint, &stroke, dev_t, None),
+                },
+                // image/text 用绝对包围盒兜底：bbox 已是 canvas 坐标，仅需 dpr 缩放。
+                PickShape::Rect { x, y, w, h } => {
+                    if w > 0.0 && h > 0.0 {
+                        let rect = tiny_skia::Rect::from_xywh(x, y, w, h);
+                        if let Some(rect) = rect {
+                            pixmap.fill_rect(rect, &paint, dpr_t, None);
+                        }
+                    }
+                }
             }
         });
 
@@ -139,44 +229,90 @@ impl SvgPickMap {
     }
 }
 
-/// 单个图元抽取的几何（abs_transform 已含祖先链）。
+/// 单个图元抽取的几何（path 为局部坐标，abs_transform 含祖先链）。
+enum PickShape {
+    /// path（fill 或 stroke）。
+    Path {
+        path: tiny_skia::Path,
+        /// Some=stroke-only 描边；None=填充。
+        stroke: Option<Stroke>,
+    },
+    /// bbox 兜底（text/image 等无精确 path 的图元）：逻辑坐标下的矩形。
+    Rect { x: f32, y: f32, w: f32, h: f32 },
+}
+
 struct PickGeom {
     label: String,
     abs_transform: Transform,
-    path: tiny_skia::Path,
-    /// Some=stroke-only 描边图元；None=填充图元。
-    stroke: Option<Stroke>,
+    shape: PickShape,
 }
 
-/// 递归抽取每个图元「绝对变换后」的几何。usvg 的 abs_transform() 已含祖先链。
-fn collect_paths(group: &usvg::Group, out: &mut impl FnMut(PickGeom)) {
+/// 递归抽取每个图元的命中几何。
+/// - `pe_map`：原始 SVG 的 pointer-events 属性（usvg 树不保留）。
+/// - `inherit_label`：父 group 的 id，供 id 被 usvg 移到 wrapper group 的 image 继承。
+fn collect_paths_inner(group: &usvg::Group, pe_map: &HashMap<String, PointerEvents>, inherit_label: &str, out: &mut impl FnMut(PickGeom)) {
     for node in group.children() {
+        // 可见性：usvg 已过滤 display:none，但 visibility:hidden 节点仍在树中，
+        // 需按 pointer-events 的 visible 语义决定是否参与命中。
+        let node_id = node.id();
+        // usvg 为 image 创建 wrapper group 时会把 id 移到 group、内层 image id 变空；
+        // 此时继承父 group 的 id 作为命中 label。
+        let label = if node_id.is_empty() { inherit_label.to_string() } else { node_id.to_string() };
+        let pe = pe_map.get(&label).copied().unwrap_or(PointerEvents::VisiblePainted);
+        if pe == PointerEvents::None {
+            continue;
+        }
         match node {
-            Node::Group(g) => collect_paths(g, out),
+            Node::Group(g) => {
+                let child_inherit = if g.id().is_empty() { inherit_label } else { g.id() };
+                collect_paths_inner(g, pe_map, child_inherit, out);
+            },
             Node::Path(p) => {
+                let visible = p.is_visible();
+                let has_fill = p.fill().is_some();
+                let has_stroke = p.stroke().is_some();
+                if !pe.allows(visible, has_fill, has_stroke) {
+                    continue;
+                }
                 let abs_t = p.abs_transform();
                 // 保留局部 path，由 build 把 (dpr × abs_t) 作为 transform 参数传入，
                 // 使 stroke-width / dash 随变换缩放，与 resvg 视觉图口径一致。
                 let path = p.data().clone();
-                if p.fill().is_some() {
+                // Stroke-only 或 pointer-events=stroke 时用描边几何；否则填充几何。
+                let shape = if !has_fill || !pe.uses_fill() {
+                    p.stroke().map(|s| PickShape::Path { path, stroke: Some(s.to_tiny_skia()) })
+                } else {
+                    Some(PickShape::Path { path, stroke: None })
+                };
+                if let Some(shape) = shape {
+                    out(PickGeom { label, abs_transform: abs_t, shape });
+                }
+            }
+            Node::Image(img) => {
+                // image 有精确几何：usvg 把 x/y/width/height 折叠进 abs_transform，
+                // 其 abs_bounding_box() 是「原始像素尺寸 × transform」（对 1x1 PNG
+                // 会放大 40 倍），不能直接当显示区域。正确显示区域 = transform 作用于
+                // 单位矩形 (0,0,1,1)。
+                if !pe.allows(img.is_visible(), true, false) {
+                    continue;
+                }
+                let t = img.abs_transform();
+                let (x0, y0) = (t.tx, t.ty);
+                let (x1, y1) = (t.sx + t.tx, t.sy + t.ty); // 单位矩形经仿射变换（无旋转/斜切时精确）
+                let (x, y, w, h) = (x0.min(x1), y0.min(y1), (x1 - x0).abs(), (y1 - y0).abs());
+                if w > 0.0 && h > 0.0 {
                     out(PickGeom {
-                        label: p.id().to_string(),
-                        abs_transform: abs_t,
-                        path,
-                        stroke: None,
-                    });
-                } else if let Some(s) = p.stroke() {
-                    let stroke = s.to_tiny_skia();
-                    out(PickGeom {
-                        label: p.id().to_string(),
-                        abs_transform: abs_t,
-                        path,
-                        stroke: Some(stroke),
+                        label,
+                        abs_transform: Transform::identity(), // 已是最终坐标
+                        shape: PickShape::Rect { x, y, w, h },
                     });
                 }
             }
-            Node::Image(_) | Node::Text(_) => {
-                // 最小实现不覆盖位图/文本图元；真实工程可按 bbox 生成命中盒。
+            Node::Text(_) => {
+                // 当前构建关闭了 usvg 的 text feature：<text> 既不渲染也不进树，
+                // 此分支不会触发。若将来开启 text feature，可在此用 abs_bounding_box()
+                // 生成 bbox 兜底（与 Image 分支一致）；避免给不可见文字命中盒。
+                let _ = pe;
             }
         }
     }
@@ -190,10 +326,11 @@ fn collect_paths(group: &usvg::Group, out: &mut impl FnMut(PickGeom)) {
 /// 命中率优先；避免每帧新 src 导致 HashMap 无界增长）。
 const CACHE_CAP: usize = 256;
 
-/// 一次解析的 SVG：视觉栅格化与 ID 图构建共享同一棵树，避免重复解析。
+/// 一次解析的 SVG：视觉栅格化与 ID 图构建共享同一棵树与原始字节，避免重复解析。
 #[derive(Clone)]
 struct ParsedSvg {
     tree: std::sync::Arc<Tree>,
+    bytes: std::sync::Arc<Vec<u8>>,
 }
 
 /// 统一解析缓存：key = src（已 trim），value = None 表示非 SVG/坏 SVG（负缓存）。
@@ -213,7 +350,11 @@ fn parsed_svg(src: &str) -> Option<ParsedSvg> {
     }
     let result = svg_bytes(key).and_then(|bytes| {
         let opt = usvg::Options::default();
-        Tree::from_data(&bytes, &opt).ok().map(|tree| ParsedSvg { tree: std::sync::Arc::new(tree) })
+        let arc_bytes = std::sync::Arc::new(bytes);
+        Tree::from_data(arc_bytes.as_slice(), &opt).ok().map(|tree| ParsedSvg {
+            tree: std::sync::Arc::new(tree),
+            bytes: arc_bytes,
+        })
     });
     if let Ok(mut guard) = PARSED_CACHE.get_or_init(|| Mutex::new(HashMap::new())).lock() {
         if guard.len() >= CACHE_CAP { guard.clear(); }
@@ -296,8 +437,8 @@ pub(crate) fn pick_map(src: &str, dpr: f32) -> Option<std::sync::Arc<SvgPickMap>
         return hit.clone();
     }
     let result = (|| {
-        let parsed = parsed_svg(src)?; // 复用解析缓存（与视觉图共享同一棵树）
-        SvgPickMap::build_from_tree(&parsed.tree, dpr).ok().map(std::sync::Arc::new)
+        let parsed = parsed_svg(src)?; // 复用解析缓存（与视觉图共享同一棵树与字节）
+        SvgPickMap::build_with_source(&parsed.bytes, &parsed.tree, dpr).ok().map(std::sync::Arc::new)
     })();
     if let Ok(mut guard) = cache.lock() {
         if guard.len() >= CACHE_CAP { guard.clear(); }
@@ -529,5 +670,57 @@ mod tests {
         assert!(!is_svg_src(bad), "png data URI 不应误判为 SVG");
         assert!(!is_svg_src(bad), "负缓存后仍不误判");
         assert!(pick_map(bad, 1.0).is_none());
+    }
+
+    // ---- pointer-events: none 穿透 ----
+    #[test]
+    fn pointer_events_none_passes_through() {
+        const S: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
+          <path id="ghost" d="M10 10 L90 10 L90 90 L10 90 Z" fill="#000" pointer-events="none"/>
+        </svg>"##;
+        let pm = SvgPickMap::build(S, 1.0).unwrap();
+        assert!(pm.pick_pixel(50, 50).is_none(), "pointer-events=none 应穿透");
+    }
+
+    // ---- pointer-events: fill 时 stroke-only 图元不可点 ----
+    #[test]
+    fn pointer_events_fill_excludes_stroke_only() {
+        const S: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
+          <path id="ring" d="M50 50 m -30 0 a30 30 0 1 0 60 0 a30 30 0 1 0 -60 0" fill="none" stroke="#000" stroke-width="10" pointer-events="fill"/>
+        </svg>"##;
+        let pm = SvgPickMap::build(S, 1.0).unwrap();
+        assert!(pm.pick_pixel(80, 50).is_none(), "pointer-events=fill 时 stroke-only 不应命中");
+    }
+
+    // ---- pointer-events: stroke 时 fill 图元不可点 ----
+    #[test]
+    fn pointer_events_stroke_excludes_fill_only() {
+        const S: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
+          <rect id="solid" x="10" y="10" width="80" height="80" fill="#000" pointer-events="stroke"/>
+        </svg>"##;
+        let pm = SvgPickMap::build(S, 1.0).unwrap();
+        assert!(pm.pick_pixel(50, 50).is_none(), "pointer-events=stroke 时纯填充不应命中");
+    }
+
+    // ---- visibility:hidden 在默认 visiblePainted 下不命中 ----
+    #[test]
+    fn hidden_element_not_pickable() {
+        const S: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
+          <rect id="hidden" x="10" y="10" width="80" height="80" fill="#000" visibility="hidden"/>
+        </svg>"##;
+        let pm = SvgPickMap::build(S, 1.0).unwrap();
+        assert!(pm.pick_pixel(50, 50).is_none(), "visibility=hidden 不应命中");
+    }
+
+    // ---- image bbox 兜底：有效内联 PNG 的 image 应按包围盒命中 ----
+    #[test]
+    fn image_bbox_fallback_hit() {
+        const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
+        let svg = format!(r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
+          <image id="pic" x="20" y="20" width="40" height="40" href="data:image/png;base64,{PNG}"/>
+        </svg>"##);
+        let pm = SvgPickMap::build(svg.as_bytes(), 1.0).unwrap();
+        assert_eq!(pm.pick_pixel(40, 40).map(|(_, l)| l), Some("pic".into()), "image bbox 应命中");
+        assert!(pm.pick_pixel(10, 10).is_none(), "image bbox 外应穿透");
     }
 }

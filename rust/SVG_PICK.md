@@ -47,7 +47,10 @@
 | 重叠 z 序 | 按 SVG 绘制顺序写 ID 图，后画覆盖先画 | `svg_pick.rs::build` |
 | stroke 随变换缩放 | 保留局部 path，把 `dpr × abs_transform` 传给 `fill_path/stroke_path` 的 transform 参数，描边宽度随缩放放大（非等比 viewBox / scale 下与视觉图一致） | `svg_pick.rs::build_from_tree` |
 | 缓存失效 | resvg 视觉图与 ID 图各按 `(src,dpr)` 缓存，src 变化自动换 key | `svg_pick.rs` |
-| 重复解析 | 统一 `ParsedSvg` 缓存：`is_svg_src`/视觉图/ID 图共享同一次字节解码 + usvg 解析；负缓存坏图；每表 256 项上限防无界增长 | `svg_pick.rs::parsed_svg` |
+| 重复解析 | 统一 `ParsedSvg` 缓存：`is_svg_src`/视觉图/ID 图共享同一次字节解码 + usvg 解析 + 原始字节；负缓存坏图；每表 256 项上限防无界增长 | `svg_pick.rs::parsed_svg` |
+| pointer-events | usvg 树不保留该属性，用 roxmltree 从原始 SVG 提取 `id → pointer-events`；`none` 穿透、`fill`/`stroke` 收窄命中维度、`visible*` 结合可见性 | `svg_pick.rs::extract_pointer_events` |
+| image 命中兜底 | image 按显示区域生成 bbox 命中盒；usvg 把 x/y/w/h 折叠进 transform，故用 transform 作用于单位矩形（非用 `abs_bounding_box`，后者是按原始像素尺寸的放大） | `svg_pick.rs::collect_paths_inner` |
+| 隐藏图元 | `visibility:hidden` 在 `visiblePainted` 默认语义下不命中；`display:none` 已被 usvg 过滤 | `svg_pick.rs::collect_paths_inner` |
 
 命中层为独立 `DisplayList.svg_hits` 集合（不改动既有 hitbox 元组），并纳入 emit 缓存
 （`NodeCmds.svg_hits`）保证子树缓存复用时拾取区不丢失。
@@ -62,10 +65,11 @@
 ## 五、验证
 
 - Rust 单测：`cargo test --lib`，单线程全绿。含：
-  - `svg_pick` 11 项：内部/重叠 z 序/stroke-only/背景穿透、无 AA 插值与 alpha=255、
+  - `svg_pick` 16 项：内部/重叠 z 序/stroke-only/背景穿透、无 AA 插值与 alpha=255、
     **stroke 宽度随 dpr 缩放**、嵌套 group transform + 渐变 + 滤镜不污染 ID 图、
-    非等比 viewBox、dasharray 虚实分段、text/image 不生成命中盒、
-    共享解析缓存（`Arc::ptr_eq`）、坏图负缓存。
+    非等比 viewBox、dasharray 虚实分段、text 不生成命中盒、
+    共享解析缓存（`Arc::ptr_eq`）、坏图负缓存、pointer-events `none`/`fill`/`stroke`
+    、`visibility:hidden` 穿透、image bbox 兜底命中。全量 301 passed。
   - `svg_img_hit_uses_id_buffer_and_object_fit_inverse` 场景端到端。
 - Go 桥接：`TestInputEventSVGPathID` 验证 wire → SyntheticEvent 映射。
 - C ABI 端到端：`svg_pick_e2e_test.go` 走 `gx_native_hit`，4 个图元坐标命中正确 path_id、2 个背景坐标穿透。
@@ -73,13 +77,33 @@
   点击环心/背景正确穿透）。详见该目录 `README.md`。
 - 原型真机：`svg-pick-poc/` + `/workspace/gx-svg-pick-realclick.png`（Xvfb 真机点击标注）。
 
-## 六、边界与后续
+## 六、pointer-events 语义
+
+usvg 简化树会丢弃 `pointer-events`，故在解析缓存里保留原始 SVG 字节，用 roxmltree
+提取每个带 `id` 元素的取值：
+
+| 取值 | 命中行为 |
+|---|---|
+| `visiblePainted`（默认） | 可见且有 fill 或 stroke 时可点 |
+| `none` | 完全不参与命中（穿透到下层） |
+| `visible` | 可见即可点（不论是否绘制） |
+| `painted` | 有绘制即可点（不论可见性） |
+| `fill` / `stroke` | 仅 fill / stroke 区域可点 |
+| `all` | 几何内全部可点（不论可见性） |
+
+`visibleFill`/`visibleStroke` 当前归一到 `visiblePainted`（命中以图元整体为单位，
+不区分 fill/stroke 子区域；stroke-only 图元按描边几何命中）。`visibility:hidden`
+在默认语义下不命中，`display:none` 由 usvg 过滤。
+
+## 七、边界与后续
 
 - Web 端不参与：浏览器原生 `<svg>` 自带 DOM 事件，零成本且天然精确。
-- 当前覆盖的图元：`path`（fill / stroke-only，含渐变、透明度、滤镜、dasharray）与
-  `rect`。`text`/`image` 图元不生成独立命中盒（几何仍由 resvg 渲染），可按 bbox 兜底扩展。
+- 当前覆盖的图元：`path`（fill / stroke-only，含渐变、透明度、滤镜、dasharray）、
+  `rect`（fill）与 `image`（显示区域 bbox 兜底）。`text` 因构建关闭 usvg text
+  feature 而不渲染、不进树，自然不生成命中盒；若将来开启该 feature，`collect_paths_inner`
+  的 `Node::Text` 分支可用 `abs_bounding_box()` 补 bbox 兜底。
 - stroke 宽度在**等比变换**下精确随缩放；非等比变换下 tiny-skia 取近似宽度，
   与视觉图可能有亚像素偏差（不影响图元内部命中）。
+- image bbox 对无旋转/斜切精确；有旋转时用变换后单位矩形的轴对齐包围盒作近似。
 - ID 图按 `dpr=1` 构建，视觉图按窗口 dpr 栅格化再由 GPU 放大；两者经同一
   `object-fit` 逆映射对齐，命中口径一致。
-- `pointer-events` 精细语义未做（当前 SVG 图元整体可点，背景穿透）。
