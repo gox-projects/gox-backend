@@ -15,6 +15,10 @@
 //	  {"cmd":"logs","since":N}       拉取 seq > N 的日志（增量）
 //	  {"cmd":"perf","limit":N}       拉取最近 N 帧性能采样（CPU 耗时/图元/FPS）
 //	  {"cmd":"repaint","on":true}    开关重绘闪烁（变化节点闪绿淡出，仅 GX_INSPECT=1）
+//	  {"cmd":"props","node":"123"}   读节点生效属性（原始 + 编辑覆盖）
+//	  {"cmd":"setprop","node":"123","key":"bg","value":"#f00"}  实时编辑节点属性
+//	  {"cmd":"clearprop","node":"123","key":"bg"}  撤销单个属性编辑
+//	  {"cmd":"clearallprops"}         撤销全部属性编辑（断连自动调用）
 //	服务端 → 客户端：
 //	  {"ok":true,...} / {"ok":false,"error":"..."}
 //
@@ -241,6 +245,7 @@ func (s *Server) serveConn(conn net.Conn) {
 	scanner := bufio.NewScanner(conn)
 	selected := false
 	flashOn := false
+	propsEdited := false
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" {
@@ -249,6 +254,8 @@ func (s *Server) serveConn(conn net.Conn) {
 		var req struct {
 			Cmd   string `json:"cmd"`
 			Node  string `json:"node"`
+			Key   string `json:"key"`
+			Value string `json:"value"`
 			Since uint64 `json:"since"`
 			Limit uint32 `json:"limit"`
 			On    bool   `json:"on"`
@@ -316,6 +323,45 @@ func (s *Server) serveConn(conn net.Conn) {
 			flashOn = ok && req.On
 			s.reply(conn, map[string]any{"ok": true, "on": flashOn})
 
+		case "props":
+			// 读节点生效属性（原始 + 编辑覆盖），不改变 owner / 蒙层。
+			if req.Node == "" {
+				s.reply(conn, map[string]any{"ok": false, "error": "node 为空"})
+				continue
+			}
+			raw := s.win.NodeProps(req.Node)
+			var props map[string]any
+			if json.Unmarshal([]byte(raw), &props) != nil {
+				s.reply(conn, map[string]any{"ok": false, "error": "bad props json"})
+				continue
+			}
+			s.reply(conn, map[string]any{"ok": true, "node": req.Node, "props": props})
+
+		case "setprop":
+			// 实时编辑节点属性：覆盖值每帧打到临时树，立即重绘生效。
+			if req.Node == "" || req.Key == "" {
+				s.reply(conn, map[string]any{"ok": false, "error": "node/key 为空"})
+				continue
+			}
+			ok := s.win.SetNodeProp(req.Node, req.Key, req.Value)
+			if ok {
+				propsEdited = true
+			}
+			s.reply(conn, map[string]any{"ok": ok, "node": req.Node, "key": req.Key, "value": req.Value})
+
+		case "clearprop":
+			if req.Node == "" || req.Key == "" {
+				s.reply(conn, map[string]any{"ok": false, "error": "node/key 为空"})
+				continue
+			}
+			ok := s.win.ClearNodeProp(req.Node, req.Key)
+			s.reply(conn, map[string]any{"ok": ok, "node": req.Node, "key": req.Key})
+
+		case "clearallprops":
+			s.win.ClearAllNodeProps()
+			propsEdited = false
+			s.reply(conn, map[string]any{"ok": true})
+
 		default:
 			s.reply(conn, map[string]any{"ok": false, "error": "unknown cmd: " + req.Cmd})
 		}
@@ -332,6 +378,10 @@ func (s *Server) serveConn(conn net.Conn) {
 	// 本连接开过重绘闪烁则关闭，避免检查器关掉后残留常驻重绘。
 	if flashOn {
 		s.win.SetRepaintFlash(false)
+	}
+	// 本连接做过属性编辑则全部撤销，恢复应用原值。
+	if propsEdited {
+		s.win.ClearAllNodeProps()
 	}
 }
 

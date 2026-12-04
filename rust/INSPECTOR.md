@@ -190,6 +190,28 @@ Paint flashing。
 打开后点「性能」tab，打开「重绘闪烁」开关——卡片 B 的 blink 动画会持续闪绿。
 协议新增 `{"cmd":"repaint","on":true|false}` 与 HTTP `/api/repaint?on=1|0`。
 
+## 调试能力（实时属性编辑）
+
+属性面板里**点击属性值即可直接编辑**，回车生效、Esc 取消——改 `bg`/`width`/`color`
+等属性立即在真实应用窗口重绘生效，不用改代码重启。Inspector 从「只读观察」升级为
+「可交互调试」（仅 LIVE 模式可编辑；快照模式只读）。
+
+**覆盖层设计**（为什么不直接改场景树）：
+- 场景树由 Go 每帧 `apply_frame` 全量/增量注入，直接改节点 props 会被下一帧冲掉。
+- `Renderer` 维护独立覆盖表 `nid → {属性→值}`，每次 `prepare()` 在**动画之后、
+  group_opacity 之前**精准打到编辑节点的临时树（`find_nid_mut` 按 nid 定位，未编辑
+  节点零成本），delta 帧也冲不掉，改属性立即触发重绘。
+- `debug_boxes_json` 的 props 合并覆盖后的生效值， boxes / props 命令读回即所见即所得。
+- **撤销**：`clearprop` 恢复单属性、`clearallprops` 全清；Inspector 断连自动全清，
+  不留残留编辑。属性编辑按 nid 存，overrides 为空时热路径只一次 `is_empty()` 判断。
+
+**怎么用**：`GX_INSPECT=1 go run ./cmd/inspectdemo`，`gxinspect --live` 点任意节点，
+在「属性」面板点属性值（如 bg 的 `#f43f5e`）输入新值回车——应用窗口该节点立即变色。
+协议新增：
+`{"cmd":"props","node":"6"}` / `{"cmd":"setprop","node":"6","key":"bg","value":"#f00"}` /
+`{"cmd":"clearprop",...}` / `{"cmd":"clearallprops"}`；HTTP 对应 `/api/props?node=` /
+`/api/setprop?node=&key=&value=` / `/api/clearprop` / `/api/clearallprops`。
+
 ## 改动点
 
 | 层 | 文件 | 作用 |
@@ -206,13 +228,15 @@ Paint flashing。
 | 性能桥接 | `go/ffi.go`、`go/window.go`、`go/inspectbridge/bridge.go` | `DebugPerf()` + `perf` TCP 命令 |
 | 重绘闪烁 | `rust/src/repaint.rs`、`rust/src/render.rs`、`rust/src/style.rs`、`rust/src/lib.rs` | 帧间 diff + 动画节点采集 → 绿色闪烁块淡出；`gx_window_repaint_flash` C ABI；7 个单测 |
 | 重绘桥接 | `go/ffi.go`、`go/window.go`、`go/inspectbridge/bridge.go`、`gox-capture/rust/src/{bridge,inspect_server}.rs` | `SetRepaintFlash()` + `repaint` TCP 命令 + `/api/repaint`；断连自动关 |
-| 前端 | `gox-capture/rust/web/inspector.html` | 盒模型 Computed 色块、`event` 过滤、多行堆栈、性能 tab + 双曲线 + 重绘闪烁开关 |
+| 属性覆盖层 | `rust/src/render.rs`、`rust/src/scene.rs`、`rust/src/lib.rs` | `prop_overrides` 覆盖表每帧打到临时树；`find_nid_mut` 精准定位；`gx_window_{node_props,set_prop,clear_prop,clear_all_props}` C ABI |
+| 属性桥接 | `go/ffi.go`、`go/window.go`、`go/inspectbridge/bridge.go`、`gox-capture/rust/src/{bridge,inspect_server}.rs` | `NodeProps/SetNodeProp/ClearNodeProp` + props/setprop/clearprop TCP 命令 + `/api/*`；断连全清 |
+| 前端 | `gox-capture/rust/web/inspector.html` | 盒模型 Computed 色块、`event` 过滤、多行堆栈、性能 tab + 双曲线 + 重绘闪烁开关 + 可编辑属性 |
 | 示例 / 验证 | `go/cmd/inspectdemo`、`go/cmd/inspectverify`、`tests/e2e_inspector.sh` | 可运行示例 + 像素验证 + 端到端 |
 
 ## 协议（本地 TCP，JSON 行）
 
-客户端 → 应用：`ping` / `boxes`（取全部节点盒含 nid+坐标+padding/border/margin 四边）/ `select {node}` / `clear` / `logs {since}`（增量日志）/ `perf {limit}`（最近 N 帧性能采样）/ `repaint {on}`（开关重绘闪烁）。
-应用 → 客户端：`{"ok":true,...}`；perf 返回 `{"enabled":bool,"summary":{fps,cpu_avg_ms,...},"frames":[{seq,cpu_ms,interval_ms,prims,texts,rebuilt}]}`；repaint 返回 `{"ok":true,"on":bool}`。断连即清蒙层并关闭重绘闪烁。
+客户端 → 应用：`ping` / `boxes`（取全部节点盒含 nid+坐标+padding/border/margin 四边+props）/ `select {node}` / `clear` / `logs {since}`（增量日志）/ `perf {limit}`（最近 N 帧性能采样）/ `repaint {on}`（开关重绘闪烁）/ `props {node}`（读节点生效属性）/ `setprop {node,key,value}`（实时编辑）/ `clearprop {node,key}` / `clearallprops`。
+应用 → 客户端：`{"ok":true,...}`；perf 返回 `{"enabled":bool,"summary":{fps,cpu_avg_ms,...},"frames":[{seq,cpu_ms,interval_ms,prims,texts,rebuilt}]}`；repaint 返回 `{"ok":true,"on":bool}`；props 返回 `{"ok":true,"node":..,"props":{..}}`。断连即清蒙层、关重绘闪烁、撤销全部属性编辑。
 
 日志条目 `LogEntry`：`seq / level / msg / src / time`。level 取值 `log|info|warn|error|event|debug`；src 取值 `stdout|stderr|app|event|panic|inspect`。
 
@@ -227,3 +251,4 @@ bash tests/e2e_inspector.sh
 第一梯队（盒模型/事件流/panic）：`make test-inspect-debug` → `bash tests/e2e_inspect_debug.sh`。
 第二梯队（性能面板）：`make test-inspect-perf` → `bash tests/e2e_inspect_perf.sh`，验证 TCP `perf` 命令 / HTTP `/api/perf` / 帧序号连续 / 前端三要素。
 重绘闪烁：`make test-inspect-repaint` → `bash tests/e2e_inspect_repaint.sh`，验证 TCP `repaint` / HTTP `/api/repaint` 开关回显 / 闪烁开启下 perf 帧链路正常 / 前端开关 UI。
+实时属性编辑：`make test-inspect-editprops` → `bash tests/e2e_inspect_editprops.sh`，验证 props 读取 / setprop 写回生效（含 boxes 同步）/ clearprop 恢复 / HTTP 转发 / 断连全清 / 前端可编辑 UI。

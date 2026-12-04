@@ -1850,6 +1850,113 @@ pub extern "C" fn gx_window_repaint_flash(handle: *mut c_void, on: c_int) -> c_i
     }
 })}
 
+// ---- Inspector 实时属性编辑 C ABI（gxinspect 联动调试）----
+//
+// 仅当应用显式启用 inspector 调试服务时才由 Go 侧调用；普通打包路径零调用。
+// 属性覆盖表存于 Renderer，每帧在动画之后打到临时树，不受 Go 侧 apply_frame 影响。
+
+/// 读节点生效属性（原始 props 合并编辑覆盖），JSON 对象；用 gx_window_debug_free 释放。
+/// 节点未找到返回 "{}"。handle 无效返回空串。
+#[no_mangle]
+#[cfg(not(target_os = "android"))]
+pub extern "C" fn gx_window_node_props(handle: *mut c_void, node_id: *const c_char) -> *mut c_char {ffi_guard!(std::ptr::null_mut(), {
+    if handle.is_null() || node_id.is_null() {
+        return CString::default().into_raw();
+    }
+    let id = unsafe { std::ffi::CStr::from_ptr(node_id) }.to_string_lossy().into_owned();
+    let backend = unsafe { &*(handle as *const Backend) };
+    let json = match backend.renderer.lock() {
+        Ok(slot) => match slot.as_ref() {
+            Some(r) => r.node_props_json(&id),
+            None => "{}".into(),
+        },
+        Err(_) => "{}".into(),
+    };
+    match CString::new(json) {
+        Ok(c) => c.into_raw(),
+        Err(_) => CString::default().into_raw(),
+    }
+})}
+
+/// 设置节点属性覆盖。返回 0=成功，1=参数无效，2=renderer 未就绪或节点未找到。
+#[no_mangle]
+#[cfg(not(target_os = "android"))]
+pub extern "C" fn gx_window_set_prop(
+    handle: *mut c_void,
+    node_id: *const c_char,
+    key: *const c_char,
+    value: *const c_char,
+) -> c_int {ffi_guard!(-1, {
+    if handle.is_null() || node_id.is_null() || key.is_null() || value.is_null() {
+        return 1;
+    }
+    let id = unsafe { std::ffi::CStr::from_ptr(node_id) }.to_string_lossy().into_owned();
+    let k = unsafe { std::ffi::CStr::from_ptr(key) }.to_string_lossy().into_owned();
+    let v = unsafe { std::ffi::CStr::from_ptr(value) }.to_string_lossy().into_owned();
+    let backend = unsafe { &*(handle as *const Backend) };
+    let ok = match backend.renderer.lock() {
+        Ok(mut slot) => match slot.as_mut() {
+            Some(r) => {
+                let hit = r.set_node_prop(&id, &k, &v);
+                if hit { r.request_redraw(); }
+                hit
+            }
+            None => false,
+        },
+        Err(_) => false,
+    };
+    if ok { 0 } else { 2 }
+})}
+
+/// 清除节点的一个属性覆盖（恢复原值）。返回 0=成功（含本就无覆盖），2=renderer 未就绪。
+#[no_mangle]
+#[cfg(not(target_os = "android"))]
+pub extern "C" fn gx_window_clear_prop(
+    handle: *mut c_void,
+    node_id: *const c_char,
+    key: *const c_char,
+) -> c_int {ffi_guard!(-1, {
+    if handle.is_null() || node_id.is_null() || key.is_null() {
+        return 1;
+    }
+    let id = unsafe { std::ffi::CStr::from_ptr(node_id) }.to_string_lossy().into_owned();
+    let k = unsafe { std::ffi::CStr::from_ptr(key) }.to_string_lossy().into_owned();
+    let backend = unsafe { &*(handle as *const Backend) };
+    match backend.renderer.lock() {
+        Ok(mut slot) => match slot.as_mut() {
+            Some(r) => {
+                if r.clear_node_prop(&id, &k) {
+                    r.request_redraw();
+                }
+                0
+            }
+            None => 2,
+        },
+        Err(_) => 2,
+    }
+})}
+
+/// 清空全部属性覆盖（Inspector 断连时恢复所有编辑）。返回 0=成功。
+#[no_mangle]
+#[cfg(not(target_os = "android"))]
+pub extern "C" fn gx_window_clear_all_props(handle: *mut c_void) -> c_int {ffi_guard!(-1, {
+    if handle.is_null() {
+        return 1;
+    }
+    let backend = unsafe { &*(handle as *const Backend) };
+    match backend.renderer.lock() {
+        Ok(mut slot) => match slot.as_mut() {
+            Some(r) => {
+                r.clear_all_prop_overrides();
+                r.request_redraw();
+            }
+            None => {},
+        },
+        Err(_) => {},
+    }
+    0
+})}
+
 // ---- 剪贴板 C ABI（阶段 4 输入面：翻译层 Ctrl+C/V/X 消费）----
 //
 // arboard 进程级实例惰性创建（首次读写才建，开销可忽略）；feature 关闭时

@@ -57,6 +57,10 @@ test-inspect-perf:
 test-inspect-repaint:
 	bash rust/tests/e2e_inspect_repaint.sh
 
+## test-inspect-editprops: 验证实时属性编辑（读/写/撤销/断连恢复 + 前端可编辑 UI）全链路
+test-inspect-editprops:
+	bash rust/tests/e2e_inspect_editprops.sh
+
 ## clean: 清理 Rust 构建产物
 clean:
 	rm -rf rust/rust/target gpu/target

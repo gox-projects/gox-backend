@@ -226,6 +226,11 @@ pub struct Renderer {
     /// 由 FFI gx_window_inspector_set/clear 经 lib.rs 设置；inspector 连接断开
     /// 时 Go 侧调 clear，下一帧起不再产出蒙层图元——蒙层自动消失。
     inspector_node: Option<String>,
+    /// Inspector 实时属性编辑覆盖表：nid → {属性名 → 值}。
+    /// 场景树由 Go 每帧 apply_frame 注入，直接改节点 props 会被下一帧冲掉；
+    /// 覆盖表独立持有，每次 prepare() 在动画之后打到临时树上，delta 帧也冲不掉。
+    /// 仅 GX_INSPECT=1 时由 C ABI 写入，发布路径为空 HashMap（热路径一次 is_empty 判断）。
+    prop_overrides: std::collections::HashMap<u64, std::collections::HashMap<String, String>>,
     /// 平台 Surface 提供者（见 SurfaceProvider）。必须声明在 surface 之后：
     /// drop 时 surface 先销毁，raw handle 来源最后销毁（安全契约）。
     provider: std::sync::Arc<dyn SurfaceProvider>,
@@ -434,6 +439,7 @@ impl Renderer {
             active_id: None,
             focused_id: None,
             inspector_node: None,
+            prop_overrides: std::collections::HashMap::new(),
             provider,
             perf: crate::perf::Recorder::from_env(),
             repaint: crate::repaint::Tracker::from_env(),
@@ -553,6 +559,63 @@ impl Renderer {
         self.inspector_node = Some(node_id.to_string());
         self.frame_dirty = true; // 静止帧也需重绘一次以显示蒙层
         true
+    }
+
+    /// 实时属性编辑：给节点设置属性覆盖（对接 Inspector 属性面板）。
+    /// 覆盖值在每帧 prepare 的动画之后打到临时树，不受 Go 侧 apply_frame 影响。
+    /// node_id 为十进制 nid 或旧字符串 id；返回是否找到该节点。
+    pub fn set_node_prop(&mut self, node_id: &str, key: &str, value: &str) -> bool {
+        let Some(nid) = self.scene.as_ref().and_then(|root| Self::find_nid(root, node_id)) else {
+            return false;
+        };
+        self.prop_overrides
+            .entry(nid)
+            .or_default()
+            .insert(key.to_string(), value.to_string());
+        self.frame_dirty = true; // 属性变化必须重算布局/帧
+        true
+    }
+
+    /// 清除某节点的一个属性覆盖（恢复为 Go 侧下发的原值）。
+    pub fn clear_node_prop(&mut self, node_id: &str, key: &str) -> bool {
+        let Some(nid) = self.scene.as_ref().and_then(|root| Self::find_nid(root, node_id)) else {
+            return false;
+        };
+        let mut changed = false;
+        if let Some(ov) = self.prop_overrides.get_mut(&nid) {
+            changed = ov.remove(key).is_some();
+            if ov.is_empty() {
+                self.prop_overrides.remove(&nid);
+            }
+        }
+        if changed {
+            self.frame_dirty = true;
+        }
+        changed
+    }
+
+    /// 清空全部属性覆盖（Inspector 断连时恢复所有编辑）。
+    pub fn clear_all_prop_overrides(&mut self) {
+        if !self.prop_overrides.is_empty() {
+            self.prop_overrides.clear();
+            self.frame_dirty = true;
+        }
+    }
+
+    /// 导出某节点的生效属性（原始 props 合并覆盖表），JSON 对象字符串。
+    pub fn node_props_json(&self, node_id: &str) -> String {
+        let Some(nid) = self.scene.as_ref().and_then(|root| Self::find_nid(root, node_id)) else {
+            return "{}".into();
+        };
+        let Some(node) = self.scene.as_ref().and_then(|root| Self::find_node(root, node_id)) else {
+            return "{}".into();
+        };
+        let mut props: std::collections::BTreeMap<String, String> =
+            node.props.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        if let Some(ov) = self.prop_overrides.get(&nid) {
+            props.extend(ov.iter().map(|(k, v)| (k.clone(), v.clone())));
+        }
+        serde_json::to_string(&props).unwrap_or_else(|_| "{}".into())
     }
 
     /// 设置重绘闪烁开关（Inspector 联动调试）。仅 GX_INSPECT=1 时有 tracker；
@@ -1221,6 +1284,19 @@ impl Renderer {
                 self.focused_id.as_deref(),
             );
             let mut styled = self.animator.apply(&pseudo_tree);
+            // Inspector 实时属性覆盖：把编辑值打到临时树（在动画之后，确保覆盖
+            // 动画采样值；在 group_opacity 之前，使 opacity 编辑参与组语义）。
+            // 仅覆盖表非空时遍历一次树，发布路径为空 → 零开销。
+            if !self.prop_overrides.is_empty() {
+                // 只遍历被编辑的节点（find_nid_mut 按 nid 精准定位），未编辑节点零成本。
+                for (&nid, patch) in &self.prop_overrides {
+                    if let Some(node) = styled.find_nid_mut(nid) {
+                        for (k, v) in patch {
+                            node.props.insert(k.clone(), v.clone());
+                        }
+                    }
+                }
+            }
             // CSS opacity 组语义：祖先 opacity 作用于整棵子树（对齐 Skia/Web）。
             // 在临时树（含动画/伪状态结果）上把有效 alpha 累积写回每个节点，
             // 使 router 包装节点的 fade 能作用于子树页面；不污染常驻镜像树。
@@ -1663,6 +1739,8 @@ impl Renderer {
             padding: [f32; 4],
             border: [f32; 4],
             margin: [f32; 4],
+            /// 节点完整属性（Inspector 属性面板可编辑）。用 BTreeMap 保证顺序稳定。
+            props: std::collections::BTreeMap<String, String>,
         }
         #[derive(serde::Serialize)]
         struct DebugInfo {
@@ -1742,6 +1820,14 @@ impl Renderer {
                         padding: bm.map(|b| b.padding).unwrap_or(zero),
                         border: bm.map(|b| b.border).unwrap_or(zero),
                         margin: bm.map(|b| b.margin).unwrap_or(zero),
+                        // 合并运行时覆盖表：让属性面板反映编辑后的实际生效值。
+                        props: {
+                            let mut p = n.props.clone();
+                            if let Some(ov) = self.prop_overrides.get(&nid) {
+                                p.extend(ov.iter().map(|(k, v)| (k.clone(), v.clone())));
+                            }
+                            p.into_iter().collect()
+                        },
                     }
                 })
             })

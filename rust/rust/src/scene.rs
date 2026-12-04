@@ -99,6 +99,18 @@ impl SceneNode {
         path
     }
 
+    pub fn find_nid_mut(&mut self, nid: u64) -> Option<&mut SceneNode> {
+        if self.nid == nid && nid != 0 {
+            return Some(self);
+        }
+        for c in &mut self.children {
+            if let Some(found) = c.find_nid_mut(nid) {
+                return Some(found);
+            }
+        }
+        None
+    }
+
     pub fn find_mut(&mut self, id: &str) -> Option<&mut SceneNode> {
         if self.matches(id) {
             return Some(self);
@@ -946,5 +958,19 @@ mod tests {
             }
         }
         assert_ne!(DELTA_MAGIC, DELTA_MAGIC_V3, "GRX2/GRX3 delta magic 必须不同");
+    }
+
+    #[test]
+    fn find_nid_mut_locates_exact_node_and_edits_props() {
+        let mut root = base_tree();
+        // 精准定位中间子节点 nid=12，写入属性覆盖。
+        let node = root.find_nid_mut(12).expect("nid=12 应存在");
+        node.props.insert("bg".into(), "#ff0000".into());
+        assert_eq!(root.children[1].props.get("bg").map(String::as_str), Some("#ff0000"));
+        // 其他节点不受影响。
+        assert!(root.children[0].props.is_empty());
+        assert_eq!(root.find_nid_mut(99).is_none(), true, "不存在的 nid 应返回 None");
+        // nid=0 是哨兵，不应命中 root（避免误编辑）。
+        assert!(root.find_nid_mut(0).is_none());
     }
 }

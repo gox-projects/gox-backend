@@ -37,6 +37,10 @@ extern char* gx_window_perf_info(void* handle, unsigned int limit);
 extern int gx_window_inspector_set(void* handle, const char* node_id);
 extern int gx_window_inspector_clear(void* handle);
 extern int gx_window_repaint_flash(void* handle, int on);
+extern char* gx_window_node_props(void* handle, const char* node_id);
+extern int gx_window_set_prop(void* handle, const char* node_id, const char* key, const char* value);
+extern int gx_window_clear_prop(void* handle, const char* node_id, const char* key);
+extern int gx_window_clear_all_props(void* handle);
 extern char* gx_clipboard_get();
 extern void gx_clipboard_free(char* ptr);
 extern int gx_clipboard_set(const char* text);
@@ -282,6 +286,35 @@ func cRepaintFlash(handle unsafe.Pointer, on bool) int {
 		v = 1
 	}
 	return int(C.gx_window_repaint_flash(handle, C.int(v)))
+}
+
+// cNodeProps 读取节点生效属性（原始 props 合并编辑覆盖），JSON 对象原文。
+func cNodeProps(handle unsafe.Pointer, nodeID string) string {
+	cstr := C.CString(nodeID)
+	defer C.free(unsafe.Pointer(cstr))
+	ptr := C.gx_window_node_props(handle, cstr)
+	defer C.gx_window_debug_free(ptr)
+	return C.GoString(ptr)
+}
+
+// cSetProp / cClearProp / cClearAllProps 写回属性覆盖（返回 0 成功）。
+func cSetProp(handle unsafe.Pointer, nodeID, key, value string) int {
+	a, b, c := C.CString(nodeID), C.CString(key), C.CString(value)
+	defer C.free(unsafe.Pointer(a))
+	defer C.free(unsafe.Pointer(b))
+	defer C.free(unsafe.Pointer(c))
+	return int(C.gx_window_set_prop(handle, a, b, c))
+}
+
+func cClearProp(handle unsafe.Pointer, nodeID, key string) int {
+	a, b := C.CString(nodeID), C.CString(key)
+	defer C.free(unsafe.Pointer(a))
+	defer C.free(unsafe.Pointer(b))
+	return int(C.gx_window_clear_prop(handle, a, b))
+}
+
+func cClearAllProps(handle unsafe.Pointer) int {
+	return int(C.gx_window_clear_all_props(handle))
 }
 
 // cClipboardGet 读取系统剪贴板（无显示服务/feature 关闭返回空串）。

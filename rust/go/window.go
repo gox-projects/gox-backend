@@ -920,6 +920,55 @@ func (w *Window) ClearInspector() bool {
 	return cInspectorClear(handle) == 0
 }
 
+// NodeProps 读取节点当前生效属性（原始 props + Inspector 编辑覆盖），JSON 对象原文。
+// 窗口未开或节点未找到返回 "{}"。
+func (w *Window) NodeProps(nodeID string) string {
+	w.mu.Lock()
+	handle := w.handle
+	opened := handle != nil && w.pumped
+	w.mu.Unlock()
+	if !opened {
+		return "{}"
+	}
+	return cNodeProps(handle, nodeID)
+}
+
+// SetNodeProp 实时编辑节点属性（Inspector 属性面板写回）。覆盖值每帧打到临时树，
+// 不受应用下发的帧数据影响；立即重绘生效。nodeID 为 nid 字符串或旧 id。
+func (w *Window) SetNodeProp(nodeID, key, value string) bool {
+	w.mu.Lock()
+	handle := w.handle
+	opened := handle != nil && w.pumped
+	w.mu.Unlock()
+	if !opened {
+		return false
+	}
+	return cSetProp(handle, nodeID, key, value) == 0
+}
+
+// ClearNodeProp 恢复节点的某个属性为应用原值（撤销编辑）。
+func (w *Window) ClearNodeProp(nodeID, key string) bool {
+	w.mu.Lock()
+	handle := w.handle
+	opened := handle != nil && w.pumped
+	w.mu.Unlock()
+	if !opened {
+		return false
+	}
+	return cClearProp(handle, nodeID, key) == 0
+}
+
+// ClearAllNodeProps 撤销所有属性编辑（Inspector 断连时恢复全部原值）。
+func (w *Window) ClearAllNodeProps() {
+	w.mu.Lock()
+	handle := w.handle
+	opened := handle != nil && w.pumped
+	w.mu.Unlock()
+	if opened {
+		cClearAllProps(handle)
+	}
+}
+
 // SetRepaintFlash 开关 Inspector 重绘闪烁：开启后发生重绘的节点闪绿淡出，
 // 帮助定位「哪块区域在持续重绘」。仅 GX_INSPECT=1 时有效，其余为空操作。
 func (w *Window) SetRepaintFlash(on bool) bool {
