@@ -1,6 +1,7 @@
 package rustbackend
 
 import (
+	"runtime"
 	"testing"
 
 	app "github.com/robertpanvip/gox-core/runtime/app"
@@ -51,6 +52,20 @@ func TestBackendOptionalCapabilities(t *testing.T) {
 	}
 	if c.MultiWindow {
 		t.Fatal("当前每窗独立 EventLoop，MultiWindow 应为 false（P4 目标态）")
+	}
+	// 评审 P2：精确穿透能力位 + 兼容位一致性。
+	if c.MousePassthrough != (c.WindowPassthrough || c.RegionPassthrough) {
+		t.Fatalf("MousePassthrough 兼容位应等于 Window||Region: %+v", c)
+	}
+	switch runtime.GOOS {
+	case "linux":
+		if !c.WindowPassthrough || !c.RegionPassthrough {
+			t.Fatalf("Linux/X11 应支持整窗+区域穿透: %+v", c)
+		}
+	case "windows", "darwin":
+		if !c.WindowPassthrough || c.RegionPassthrough {
+			t.Fatalf("%s 应支持整窗、不支持区域穿透: %+v", runtime.GOOS, c)
+		}
 	}
 }
 

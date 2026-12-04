@@ -2,6 +2,7 @@ package rustbackend
 
 import (
 	"errors"
+	"runtime"
 	"sync"
 
 	app "github.com/robertpanvip/gox-core/runtime/app"
@@ -89,14 +90,21 @@ func (Backend) Describe() app.BackendInfo {
 // Capabilities 实现可选能力声明。MultiWindow=false：当前每窗独立 winit
 // EventLoop（macOS 主线程约束待 P4 目标态改造）；Incremental=true：GRX3
 // 全量帧 + delta 动作流；Transparent=true：winit with_transparent；
-// VSyncControl=true：gx_window_set_vsync 运行时切换 Fifo/Mailbox/Immediate
-// （P4.5 高刷专项；Fifo 默认对齐屏幕刷新率，Mailbox 视驱动支持）；
-// MousePassthrough=false：XShape 命中形状未接线。
+// VSyncControl=true：gx_window_set_vsync 运行时切换 Fifo/Mailbox/Immediate。
+//
+// 鼠标穿透（评审 P2 精确能力模型）：整窗级在 Linux/X11、Windows、macOS 支持，
+// Wayland 不支持；区域级（XShape）仅 Linux/X11 支持。旧的单一 MousePassthrough
+// 位无法表达平台差异，现按 WindowPassthrough/RegionPassthrough 精确上报，
+// MousePassthrough 兼容位 = 两者之或。
 func (Backend) Capabilities() app.Capabilities {
+	windowPassthrough := runtime.GOOS == "linux" || runtime.GOOS == "windows" || runtime.GOOS == "darwin"
+	regionPassthrough := runtime.GOOS == "linux" // XShape 命中形状仅 Linux/X11 接线
 	return app.Capabilities{
-		Incremental:      true,
-		Transparent:      true,
-		MousePassthrough: true,
+		Incremental:       true,
+		Transparent:       true,
+		MousePassthrough:  windowPassthrough || regionPassthrough,
+		WindowPassthrough: windowPassthrough,
+		RegionPassthrough: regionPassthrough,
 	}
 }
 
