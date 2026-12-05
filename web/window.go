@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	app "github.com/robertpanvip/gox-core/runtime/app"
+	gxdownload "github.com/robertpanvip/gox-core/runtime/download"
 	scene "github.com/robertpanvip/gox-core/runtime/scene"
 	gxvideo "github.com/robertpanvip/gox-core/runtime/video"
 )
@@ -366,6 +367,23 @@ func (w *Window) VideoState(id scene.NodeID) (scene.VideoState, bool) {
 		Muted:        d.Muted,
 		Loop:         d.Loop,
 	}, true
+}
+
+// NewDownloadSink 实现 app.DownloadSinkProvider（可选落盘能力）。
+// 返回一个全新的 Web 落盘 sink：js 版用 StreamSaver 把字节流写进浏览器下载器，
+// native 版为可断言的内存镜像。下载引擎通过 DownloadManager.SetSinkProvider(win)
+// 接管此方法，从而复写默认的文件落盘——绕开 wasm 无法 os.OpenFile 的限制。
+func (w *Window) NewDownloadSink() gxdownload.Sink {
+	return newStreamSink()
+}
+
+// NewDownloadManager 返回一个已接管本窗口落盘能力的下载管理器——Web 端
+// 「开箱即用」入口：宿主拿它 Configure + Control 即可，落盘自动走 StreamSaver。
+// dispatch 可为 nil（事件不回投）。
+func (w *Window) NewDownloadManager(dispatch func(scene.NodeID, string, map[string]any)) *app.DownloadManager {
+	mgr := app.NewDownloadManager(dispatch)
+	mgr.SetSinkProvider(w)
+	return mgr
 }
 
 // videoControlForProp 把 GX video 语义属性映射为驱动控制操作。
