@@ -60,6 +60,31 @@ pub(crate) fn is_content_overlay(n: &crate::scene::SceneNode) -> bool {
     is_popover(n) || is_modal(n) || is_portal(n)
 }
 
+/// 估算文本的字形包围盒 (x, y, w, h)：x 为绘制起点、y 为 baseline。
+/// 宽度按字符累加（CJK/全角约 1×size，ASCII 约 0.6×size）；高度取 baseline
+/// 上方约 0.82×size、下方约 0.2×size，覆盖常见字体的 ascender/descender。
+pub(crate) fn text_visual_box(t: &TextDraw) -> (f32, f32, f32, f32) {
+    let mut w = 0.0f32;
+    for c in t.text.chars() {
+        w += if c.is_ascii() { t.size * 0.6 } else { t.size };
+    }
+    let top = t.y - t.size * 0.82;
+    let bottom = t.y + t.size * 0.2;
+    (t.x, top, w, (bottom - top).max(1.0))
+}
+
+/// 主树文字是否被不透明浮层面板覆盖（应剔除，避免 glyphon 把文字画在面板之上）。
+/// 用字形包围盒与面板矩形相交判断——不能只看锚点：一行文字可能从面板左侧之外
+/// 起笔、字形延伸进面板（如 dashboard 的 "pop=false modal=false" 回显），
+/// 锚点在面板外但文字实际压在面板上，旧实现漏剔导致浮层被文字穿透。
+pub(crate) fn text_covered_by(t: &TextDraw, covers: &[(f32, f32, f32, f32)]) -> bool {
+    let (tx, ty, tw, th) = text_visual_box(t);
+    covers.iter().any(|&(cx, cy, cw, ch)| {
+        // 矩形相交：两轴投影均有重叠（含边界）。
+        tx < cx + cw && tx + tw > cx && ty < cy + ch && ty + th > cy
+    })
+}
+
 /// 视口居中浮层左上角（与 Skia placeCentered 对齐）。
 pub(crate) fn place_centered(pw: f32, ph: f32, avail_w: f32, avail_h: f32) -> (f32, f32) {
     let pw = pw.min(avail_w);
@@ -2427,9 +2452,7 @@ impl DisplayList {
             for (i, t) in dl.texts.drain(..).enumerate() {
                 let hidden = i >= main_text_start
                     && i < content_text_start
-                    && covers.iter().any(|&(cx, cy, cw, ch)| {
-                        t.x >= cx && t.x < cx + cw && t.y >= cy && t.y < cy + ch
-                    });
+                    && text_covered_by(&t, &covers);
                 if !hidden {
                     kept.push(t);
                 }
@@ -2944,6 +2967,53 @@ mod text_sig_tests {
 #[cfg(test)]
 mod overlay_tests {
     use super::*;
+
+    /// 回归：不透明浮层面板下的主树文字必须按「字形包围盒相交」剔除，
+    /// 而非只看锚点单点。dashboard 状态回显 "pop=false modal=false" 从面板
+    /// 左侧之外起笔、字形延伸进面板——锚点在面板外，旧实现漏剔，glyphon
+    /// 统一在 quad 之后画文字时便透到 Popover 面板上（表现为浮层被文字挡住）。
+    #[test]
+    fn covered_text_uses_glyph_box_not_anchor() {
+        let panel: [(f32, f32, f32, f32); 1] = [(100.0, 100.0, 80.0, 60.0)];
+        let mk = |id: u64, text: &str, x: f32, y: f32| TextDraw {
+            id,
+            text: text.into(),
+            x,
+            y,
+            size: 13.0,
+            color: (0, 0, 0),
+            clip: None,
+            spans: vec![],
+            selection: None,
+            family: None,
+            weight: None,
+            line_height: 0.0,
+            alpha: 1.0,
+            align: 0,
+            multiline: false,
+            strikethrough: false,
+            underline: false,
+            letter_spacing: 0.0,
+        };
+
+        // 锚点在面板左边界(100)之外，但字形延伸进面板——核心回归。
+        let t = mk(1, "pop=false modal=false", 20.0, 130.0);
+        assert!(
+            text_covered_by(&t, &panel),
+            "锚点在面板外但字形延伸进面板的文字必须被剔除"
+        );
+
+        // 锚点在面板内的常规情况仍要覆盖。
+        let inside = mk(2, "菜单", 120.0, 130.0);
+        assert!(text_covered_by(&inside, &panel), "面板内文字应被覆盖");
+
+        // 完全在面板外、字形也不触及面板的文字不能被误剔。
+        let outside = mk(3, "hi", 10.0, 130.0);
+        assert!(
+            !text_covered_by(&outside, &panel),
+            "与面板无交集的文字不能被剔除"
+        );
+    }
 
     /// Tooltip 浮层(gx-role=tooltip)必须与 popover 共用锚点浮层协议：
     /// 归一化为 popover 后脱离 flex 文档流、按 gx-anchor 定位、顶层绘制。
