@@ -9,6 +9,7 @@ import (
 
 	app "github.com/robertpanvip/gox-core/runtime/app"
 	scene "github.com/robertpanvip/gox-core/runtime/scene"
+	gxvideo "github.com/robertpanvip/gox-core/runtime/video"
 )
 
 // Window 是 Web 后端窗口，实现 app.Window + app.FramePresenter，以及可选的
@@ -342,6 +343,76 @@ func (w *Window) ComputedStyle(id scene.NodeID, state string) map[string]string 
 	return w.driver.ComputedStyle(e.elem, state)
 }
 
+// VideoState 实现 app.VideoStater：video 节点 ref 的实时状态读取入口。
+// 读真实 HTMLVideoElement（js）或镜像（mem）的播放状态，供 ref VideoHandle 用。
+func (w *Window) VideoState(id scene.NodeID) (scene.VideoState, bool) {
+	w.mu.Lock()
+	m := w.nodes[id]
+	w.mu.Unlock()
+	if m == nil || !strings.EqualFold(m.kind, gxvideo.Kind) {
+		return scene.VideoState{}, false
+	}
+	d, ok := w.driver.VideoState(m.elem)
+	if !ok {
+		return scene.VideoState{}, false
+	}
+	return scene.VideoState{
+		CurrentTime:  d.CurrentTime,
+		Duration:     d.Duration,
+		Volume:       d.Volume,
+		PlaybackRate: d.PlaybackRate,
+		Paused:       d.Paused,
+		Ended:        d.Ended,
+		Muted:        d.Muted,
+		Loop:         d.Loop,
+	}, true
+}
+
+// videoControlForProp 把 GX video 语义属性映射为驱动控制操作。
+// 返回 ok=false 表示不是需要命令式下发的控制属性（如 src/poster/样式，仍走 SetAttr）。
+func videoControlForProp(key, value string) (op, val string, ok bool) {
+	switch key {
+	case gxvideo.PropPlaying:
+		if strings.EqualFold(value, "true") || value == "1" {
+			return videoControlPlay, "", true
+		}
+		return videoControlPause, "", true
+	case gxvideo.PropAutoplay:
+		if strings.EqualFold(value, "true") || value == "1" {
+			return videoControlPlay, "", true
+		}
+		return "", "", false
+	case gxvideo.PropSeekTo:
+		return videoControlSeek, value, true
+	case gxvideo.PropMuted:
+		return videoControlMuted, value, true
+	case gxvideo.PropLoop:
+		return videoControlLoop, value, true
+	case "playback-rate":
+		return videoControlRate, value, true
+	case "volume":
+		return videoControlVolume, value, true
+	case gxvideo.PropPlaybackID:
+		// 播放会话变更 = 重新 load（随后 autoplay/playing 会触发 play）。
+		return videoControlLoad, "", true
+	}
+	return "", "", false
+}
+
+// applyVideoPropLocked 若 m 是 video 节点且 key 是播放控制属性，走命令式通道。
+// 返回 true 表示已处理（调用方应跳过普通 SetAttr）；src/poster/样式仍走 SetAttr。
+func (w *Window) applyVideoPropLocked(m *mirrorNode, key, value string) bool {
+	if m == nil || !strings.EqualFold(m.kind, gxvideo.Kind) {
+		return false
+	}
+	op, val, ok := videoControlForProp(key, value)
+	if !ok {
+		return false
+	}
+	w.driver.VideoControl(m.elem, op, val)
+	return true
+}
+
 // NodeIDForElem 反查 DOM 元素对应的场景节点（集成层处理原生事件时用）。
 func (w *Window) NodeIDForElem(e ElemID) (scene.NodeID, bool) {
 	w.mu.Lock()
@@ -609,6 +680,11 @@ func (w *Window) buildLocked(n *scene.Node, parent ElemID, before ElemID) ElemID
 		if s == "" {
 			continue
 		}
+		// video 播放控制属性走命令式通道（play/pause/seek/...），其余仍写 DOM 属性。
+		if w.applyVideoPropLocked(m, k, s) {
+			m.attrs[k] = s
+			continue
+		}
 		w.driver.SetAttr(e, k, s)
 		m.attrs[k] = s
 	}
@@ -757,6 +833,11 @@ func (w *Window) applyChangesLocked(changes []scene.Change, root *scene.Node) {
 				continue
 			}
 			s := scalarString(c.Value)
+			// video 播放控制属性走命令式通道。
+			if w.applyVideoPropLocked(m, c.Key, s) {
+				m.attrs[c.Key] = s
+				continue
+			}
 			w.driver.SetAttr(m.elem, c.Key, s)
 			m.attrs[c.Key] = s
 			// canvas 分流：v2 命令优先；命令式 canvas 的 v1 ops 双写被忽略，

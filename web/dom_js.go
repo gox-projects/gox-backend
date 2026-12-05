@@ -36,6 +36,9 @@ type jsDriver struct {
 	rafOnce      js.Func
 	rafQueue     []func()
 	rafScheduled bool
+	// playCatch 是 video.play() Promise 的 .catch 空回调，保活防止被 GC 后失效。
+	playCatch      js.Func
+	playCatchReady bool
 }
 
 type jsElem struct {
@@ -1040,6 +1043,78 @@ func (s *jsCanvasSink) StrokePath(d, stroke string, lineWidth float32) {
 
 // CanvasCmds 接收 v2 位图命令流（JSON），在持久画布上按游标增量执行。
 // 与 CanvasOps（v1 全量重放）互斥：命令式 canvas 走这里，静态矢量走 CanvasOps。
+// VideoControl 对真实 <video> 元素执行播放控制。play() 在浏览器可能因自动播放
+// 策略返回 rejected Promise，用 .catch(()=>{}) 吞掉，避免未捕获异常。
+func (d *jsDriver) VideoControl(e ElemID, op, value string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	el := d.elements[e]
+	if el == nil || !strings.EqualFold(el.kind, "video") {
+		return
+	}
+	v := el.v
+	switch op {
+	case videoControlPlay:
+		p := v.Call("play")
+		if p.Truthy() && p.Type() == js.TypeObject {
+			if !d.playCatchReady {
+				d.playCatch = js.FuncOf(func(this js.Value, args []js.Value) any { return nil })
+				d.playCatchReady = true
+			}
+			p.Call("catch", d.playCatch)
+		}
+	case videoControlPause:
+		v.Call("pause")
+	case videoControlLoad:
+		v.Call("load")
+	case videoControlSeek:
+		f, _ := strconv.ParseFloat(value, 64)
+		if f > 0 {
+			v.Set("currentTime", f)
+		}
+	case videoControlMuted:
+		v.Set("muted", value == "true" || value == "1")
+	case videoControlLoop:
+		v.Set("loop", value == "true" || value == "1")
+	case videoControlRate:
+		f, _ := strconv.ParseFloat(value, 64)
+		if f > 0 {
+			v.Set("playbackRate", f)
+		}
+	case videoControlVolume:
+		f, _ := strconv.ParseFloat(value, 64)
+		if f >= 0 && f <= 1 {
+			v.Set("volume", f)
+		}
+	}
+}
+
+// VideoState 读真实 <video> 元素的播放状态。
+func (d *jsDriver) VideoState(e ElemID) (VideoStateData, bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	el := d.elements[e]
+	if el == nil || !strings.EqualFold(el.kind, "video") {
+		return VideoStateData{}, false
+	}
+	v := el.v
+	dur := v.Get("duration")
+	duration := 0.0
+	if dur.Type() == js.TypeNumber {
+		duration = dur.Float() // NaN（元数据未就绪）时保持 0
+	}
+	return VideoStateData{
+		CurrentTime:  v.Get("currentTime").Float(),
+		Duration:     duration,
+		Volume:       v.Get("volume").Float(),
+		PlaybackRate: v.Get("playbackRate").Float(),
+		Paused:       v.Get("paused").Bool(),
+		Ended:        v.Get("ended").Bool(),
+		Muted:        v.Get("muted").Bool(),
+		Loop:         v.Get("loop").Bool(),
+	}, true
+}
+
 func (d *jsDriver) CanvasCmds(e ElemID, cmdsJSON string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()

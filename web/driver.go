@@ -57,6 +57,36 @@ type Driver interface {
 	// CanvasCmds 把 v2 位图命令流（JSON）交给驱动解释（命令式 getContext）。
 	// js 驱动在持久画布上按游标增量执行；mem 驱动记录命令流供断言。
 	CanvasCmds(e ElemID, cmdsJSON string)
+	// VideoControl 对 video 元素执行命令式播放控制。op 取值见 videoControl* 常量：
+	// play/pause/load/seek/muted/loop/rate/volume。js 驱动调 HTMLVideoElement 的
+	// 对应方法与属性；mem 驱动镜像到 VideoState 供 native 断言。
+	VideoControl(e ElemID, op, value string)
+	// VideoState 读 video 元素的实时播放状态。ok=false 表示元素无效/非 video。
+	VideoState(e ElemID) (VideoStateData, bool)
+}
+
+// VideoControl 操作码（对齐 VideoHandle 的写方法与 gxvideo Prop*）。
+const (
+	videoControlPlay   = "play"
+	videoControlPause  = "pause"
+	videoControlLoad   = "load"
+	videoControlSeek   = "seek"   // value=秒
+	videoControlMuted  = "muted"  // value=true/false
+	videoControlLoop   = "loop"   // value=true/false
+	videoControlRate   = "rate"   // value=倍率
+	videoControlVolume = "volume" // value=0..1
+)
+
+// VideoStateData 是驱动层读回的 video 实时状态，字段对齐 scene.VideoState。
+type VideoStateData struct {
+	CurrentTime  float64
+	Duration     float64
+	Volume       float64
+	PlaybackRate float64
+	Paused       bool
+	Ended        bool
+	Muted        bool
+	Loop         bool
 }
 
 // FiredEvent 是浏览器事件回投到 Go 的统一载荷。字段与 scene.SyntheticEvent 对齐，

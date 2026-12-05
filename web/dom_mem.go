@@ -3,6 +3,7 @@
 package web
 
 import (
+	"strconv"
 	"strings"
 	"sync"
 
@@ -41,6 +42,9 @@ type memElem struct {
 	listeners map[string]func(FiredEvent)
 	focused  bool
 	rect     memRect
+	// video 命令式状态镜像：native 下没有真实播放器，VideoControl 改这里，
+	// VideoState 读这里，供 ref VideoHandle 端到端断言。
+	video VideoStateData
 }
 
 type memRect struct{ x, y, w, h float32; ok bool }
@@ -338,6 +342,63 @@ func (d *memDriver) CanvasCmds(e ElemID, cmdsJSON string) {
 	defer d.mu.Unlock()
 	if el := d.elements[e]; el != nil {
 		el.canvasCmd = append(el.canvasCmd, cmdsJSON)
+	}
+}
+
+// VideoControl 在内存镜像上记录命令式播放控制，供 native 单测断言。
+func (d *memDriver) VideoControl(e ElemID, op, value string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	el := d.elements[e]
+	if el == nil || !strings.EqualFold(el.kind, "video") {
+		return
+	}
+	f, _ := strconv.ParseFloat(value, 64)
+	switch op {
+	case videoControlPlay:
+		el.video.Paused = false
+	case videoControlPause:
+		el.video.Paused = true
+	case videoControlLoad:
+		el.video.CurrentTime = 0
+		el.video.Ended = false
+		el.video.Paused = true
+		if el.video.PlaybackRate == 0 {
+			el.video.PlaybackRate = 1
+		}
+	case videoControlSeek:
+		el.video.CurrentTime = f
+		el.video.Ended = false
+	case videoControlMuted:
+		el.video.Muted = value == "true" || value == "1"
+	case videoControlLoop:
+		el.video.Loop = value == "true" || value == "1"
+	case videoControlRate:
+		if f > 0 {
+			el.video.PlaybackRate = f
+		}
+	case videoControlVolume:
+		el.video.Volume = f
+	}
+}
+
+// VideoState 读内存镜像的播放状态。ok=false 表示元素无效/非 video。
+func (d *memDriver) VideoState(e ElemID) (VideoStateData, bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	el := d.elements[e]
+	if el == nil || !strings.EqualFold(el.kind, "video") {
+		return VideoStateData{}, false
+	}
+	return el.video, true
+}
+
+// SetVideoState 测试辅助：直接注入镜像的播放状态（模拟播放进度/元数据就绪）。
+func (d *memDriver) SetVideoState(e ElemID, st VideoStateData) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if el := d.elements[e]; el != nil {
+		el.video = st
 	}
 }
 
