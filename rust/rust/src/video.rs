@@ -52,6 +52,8 @@ struct Decoder {
     stop: Arc<RwLock<bool>>,
     events: Arc<Mutex<Vec<VideoEvent>>>,
     child: Arc<Mutex<Option<Child>>>,
+    /// 共享总时长（spawn_decode probe 后写入），供 ref 状态查询读取。
+    duration: Arc<RwLock<f64>>,
 }
 
 /// 判断两个 spec 是否需要重启解码进程（playing 变化只需暂停/恢复）。
@@ -187,6 +189,7 @@ pub fn sync(specs: &[(String, VideoSpec)]) {
         let stop = Arc::new(RwLock::new(false));
         let events = Arc::new(Mutex::new(Vec::new()));
         let child: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
+        let duration: Arc<RwLock<f64>> = Arc::new(RwLock::new(0.0));
         let decoder = Decoder {
             spec: spec.clone(),
             frame: frame.clone(),
@@ -194,6 +197,7 @@ pub fn sync(specs: &[(String, VideoSpec)]) {
             stop: stop.clone(),
             events: events.clone(),
             child: child.clone(),
+            duration: duration.clone(),
         };
         if bin.is_empty() || spec.src.trim().is_empty() {
             events.lock().unwrap().push(VideoEvent {
@@ -211,6 +215,7 @@ pub fn sync(specs: &[(String, VideoSpec)]) {
                 stop,
                 events,
                 child,
+                duration,
             );
         }
         manager().lock().unwrap().decoders.insert(id, decoder);
@@ -237,6 +242,22 @@ pub fn take_events() -> Vec<VideoEvent> {
     out
 }
 
+/// 播放状态 JSON（供 ref VideoHandle 读实时值）。无该解码器返回 None。
+/// 字段对齐 scene.VideoState：currentTime/duration/volume/rate/paused/ended/muted/loop。
+pub fn state_json(id: &str) -> Option<String> {
+    let m = manager().lock().unwrap();
+    let d = m.decoders.get(id)?;
+    let pts = d.frame.read().unwrap().as_ref().map(|f| f.pts).unwrap_or(0.0);
+    let duration = *d.duration.read().unwrap();
+    let paused = *d.paused.read().unwrap();
+    let stop = *d.stop.read().unwrap();
+    let frame_none = d.frame.read().unwrap().is_none();
+    Some(format!(
+        "{{\"currentTime\":{},\"duration\":{},\"volume\":1,\"playbackRate\":1,\"paused\":{},\"ended\":{},\"muted\":{},\"loop\":{}}}",
+        pts, duration, paused, (stop && frame_none), d.spec.muted, d.spec.loop_
+    ))
+}
+
 /// 当前帧序号（每次新帧 +1）。render() 比较它判断是否需要重绘。
 pub fn frame_seq() -> u64 {
     manager().lock().unwrap().frame_seq
@@ -257,6 +278,43 @@ fn bump_seq() {
     m.frame_seq = m.frame_seq.wrapping_add(1);
 }
 
+/// 组装 ffmpeg 解码参数（纯函数，便于单测验证 -re 防快放）。
+fn build_decode_args(spec: &VideoSpec, w: u32, h: u32) -> Vec<String> {
+    // -re：按源帧率真实时间喂帧，避免全速解码导致"快放"（与 Skia 后端一致）。
+    let mut args: Vec<String> = vec![
+        "-hide_banner".into(),
+        "-loglevel".into(),
+        "error".into(),
+        "-nostdin".into(),
+        "-re".into(),
+    ];
+    if spec.loop_ {
+        args.push("-stream_loop".into());
+        args.push("-1".into());
+    }
+    if let Ok(seek) = spec.seek.parse::<f64>() {
+        if seek > 0.0 {
+            args.push("-ss".into());
+            args.push(seek.to_string());
+        }
+    }
+    args.push("-i".into());
+    args.push(spec.src.clone());
+    if spec.muted {
+        args.push("-an".into());
+    }
+    args.push("-vf".into());
+    args.push(format!("scale={}:{}", w, h));
+    args.push("-f".into());
+    args.push("rawvideo".into());
+    args.push("-pix_fmt".into());
+    args.push("rgba".into());
+    args.push("-vsync".into());
+    args.push("0".into());
+    args.push("pipe:1".into());
+    args
+}
+
 /// 启动一个 ffmpeg 解码线程。
 fn spawn_decode(
     bin: String,
@@ -267,31 +325,13 @@ fn spawn_decode(
     stop: Arc<RwLock<bool>>,
     events: Arc<Mutex<Vec<VideoEvent>>>,
     child_slot: Arc<Mutex<Option<Child>>>,
+    duration_out: Arc<RwLock<f64>>,
 ) {
     std::thread::spawn(move || {
-        let mut args: Vec<String> = vec![
-            "-hide_banner".into(),
-            "-loglevel".into(),
-            "error".into(),
-            "-nostdin".into(),
-        ];
-        if spec.loop_ {
-            args.push("-stream_loop".into());
-            args.push("-1".into());
-        }
-        if let Ok(seek) = spec.seek.parse::<f64>() {
-            if seek > 0.0 {
-                args.push("-ss".into());
-                args.push(seek.to_string());
-            }
-        }
-        args.push("-i".into());
-        args.push(spec.src.clone());
-        if spec.muted {
-            args.push("-an".into());
-        }
-        // 尺寸由 probe 得到；失败用默认。
-        let (w, h, duration) = probe(&bin, &spec.src);
+        // 尺寸/时长/帧率由 probe 得到；失败用默认。
+        let (w, h, duration, fps) = probe(&bin, &spec.src);
+        let fps = if fps > 0.0 { fps } else { 30.0 };
+        *duration_out.write().unwrap() = duration;
         if let Some(meta) = serde_json::to_string(&serde_json::json!({
             "duration": duration, "w": w, "h": h,
         }))
@@ -304,15 +344,7 @@ fn spawn_decode(
             });
         }
         let (w, h) = if w > 0 && h > 0 { (w, h) } else { (640, 360) };
-        args.push("-vf".into());
-        args.push(format!("scale={}:{}", w, h));
-        args.push("-f".into());
-        args.push("rawvideo".into());
-        args.push("-pix_fmt".into());
-        args.push("rgba".into());
-        args.push("-vsync".into());
-        args.push("0".into());
-        args.push("pipe:1".into());
+        let args = build_decode_args(&spec, w, h);
 
         let result = Command::new(&bin)
             .args(&args)
@@ -352,6 +384,7 @@ fn spawn_decode(
         let mut buf = vec![0u8; frame_size];
         let mut idx = 0u64;
         let mut last_time = Instant::now();
+        let mut play_start: Option<Instant> = None; // 首帧时刻：按 pts 对齐墙钟节流
         loop {
             if *stop.read().unwrap() {
                 break;
@@ -367,8 +400,24 @@ fn spawn_decode(
             if filled < frame_size {
                 break;
             }
-            let pts = idx as f64 / 30.0;
+            if play_start.is_none() {
+                play_start = Some(Instant::now());
+            }
+            let pts = idx as f64 / fps;
             idx += 1;
+
+            // 按真实时间节流（兜底）：即使 ffmpeg 吐帧偏快，front 也只在 pts
+            // 对应墙钟时刻更新，避免播放"快放"。-re 通常已对齐，此处仅补突发。
+            if let Some(start) = play_start {
+                let target = start + Duration::from_secs_f64(pts);
+                let now = Instant::now();
+                if now < target {
+                    std::thread::sleep(target - now);
+                }
+            }
+            if *stop.read().unwrap() {
+                break;
+            }
             if !*paused.read().unwrap() {
                 *frame.write().unwrap() = Some(VideoFrame {
                     data: buf.clone(),
@@ -394,8 +443,8 @@ fn spawn_decode(
     });
 }
 
-/// probe 视频宽高与时长（ffprobe）。
-fn probe(bin: &str, src: &str) -> (u32, u32, f64) {
+/// probe 视频宽高、时长与帧率（ffprobe）。
+fn probe(bin: &str, src: &str) -> (u32, u32, f64, f64) {
     let probe_bin = bin.replacen("ffmpeg", "ffprobe", 1);
     let out = Command::new(&probe_bin)
         .args([
@@ -404,21 +453,25 @@ fn probe(bin: &str, src: &str) -> (u32, u32, f64) {
             "-select_streams",
             "v:0",
             "-show_entries",
-            "stream=width,height",
+            "stream=width,height,avg_frame_rate,r_frame_rate",
             "-of",
             "json",
             src,
         ])
         .output();
-    let (w, h) = match out {
+    let (w, h, fps) = match out {
         Ok(o) if o.status.success() => {
             let txt = String::from_utf8_lossy(&o.stdout);
             // 极简 JSON 提取（避免依赖 serde_json::Value 之外的解析）。
             let width = extract_num(&txt, "width");
             let height = extract_num(&txt, "height");
-            (width, height)
+            let fps = extract_rate(&txt, "avg_frame_rate")
+                .filter(|f| *f > 0.0)
+                .or_else(|| extract_rate(&txt, "r_frame_rate"))
+                .unwrap_or(0.0);
+            (width, height, fps)
         }
-        _ => (0, 0),
+        _ => (0, 0, 0.0),
     };
     let duration = Command::new(&probe_bin)
         .args([
@@ -439,7 +492,7 @@ fn probe(bin: &str, src: &str) -> (u32, u32, f64) {
                 .ok()
         })
         .unwrap_or(0.0);
-    (w, h, duration)
+    (w, h, duration, fps)
 }
 
 fn extract_num(json: &str, key: &str) -> u32 {
@@ -456,6 +509,26 @@ fn extract_num(json: &str, key: &str) -> u32 {
     0
 }
 
+/// 解析 ffprobe 的帧率字符串（"24/1"、"30000/1001"），失败返回 None。
+fn extract_rate(json: &str, key: &str) -> Option<f64> {
+    let needle = format!("\"{}\":", key);
+    let i = json.find(&needle)?;
+    let rest = &json[i + needle.len()..];
+    let raw: String = rest
+        .chars()
+        .skip_while(|c| c.is_whitespace() || *c == '"')
+        .take_while(|c| c.is_ascii_digit() || *c == '/' || *c == '.')
+        .collect();
+    let mut parts = raw.split('/');
+    let num = parts.next()?.parse::<f64>().ok()?;
+    let den = parts.next().and_then(|d| d.parse::<f64>().ok()).unwrap_or(1.0);
+    if num > 0.0 && den > 0.0 {
+        Some(num / den)
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -468,6 +541,40 @@ mod tests {
         );
         assert_eq!(extract_num(r#"{"width":160,"height":120}"#, "height"), 120);
         assert_eq!(extract_num("no json", "width"), 0);
+    }
+
+    #[test]
+    fn build_args_has_re_before_input() {
+        let spec = VideoSpec {
+            src: "a.mp4".into(),
+            playback_id: "1".into(),
+            seek: "0".into(),
+            playing: true,
+            autoplay: true,
+            loop_: true,
+            muted: true,
+        };
+        let args = build_decode_args(&spec, 160, 120);
+        let re = args.iter().position(|a| a == "-re");
+        let input = args.iter().position(|a| a == "-i");
+        assert!(re.is_some(), "解码参数必须含 -re（防快放）: {:?}", args);
+        assert!(input.is_some() && re.unwrap() < input.unwrap(), "-re 必须在 -i 之前: {:?}", args);
+    }
+
+    #[test]
+    fn extract_rate_basic() {
+        assert_eq!(extract_rate(r#"{"avg_frame_rate":"24/1"}"#, "avg_frame_rate"), Some(24.0));
+        let r = extract_rate(r#"{"r_frame_rate":"30000/1001"}"#, "r_frame_rate").unwrap();
+        assert!((r - 30000.0 / 1001.0).abs() < 0.01, "got {}", r);
+        assert_eq!(extract_rate("no json", "avg_frame_rate"), None);
+        assert_eq!(extract_rate(r#"{"avg_frame_rate":"0/0"}"#, "avg_frame_rate"), None);
+    }
+
+    #[test]
+    fn state_json_no_decoder_returns_none() {
+        // 未同步任何解码器时查询一个随机节点应返回 None（Go 侧据此回退 Props）。
+        sync(&[]); // 清空所有解码器
+        assert!(state_json("__nonexistent_video_node__").is_none());
     }
 
     #[test]

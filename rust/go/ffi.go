@@ -35,6 +35,7 @@ extern int         gx_window_get_vsync(void* handle);
 extern const char* gx_window_version();
 extern char* gx_window_debug_info(void* handle);
 extern void gx_window_debug_free(char* ptr);
+extern char* gx_video_state(const char* node_id);
 extern char* gx_window_perf_info(void* handle, unsigned int limit);
 extern char* gx_window_mem_info(void* handle, unsigned int limit);
 // Inspector 蒙层（gxinspect 联动调试）。
@@ -331,6 +332,18 @@ func cNodeProps(handle unsafe.Pointer, nodeID string) string {
 	cstr := C.CString(nodeID)
 	defer C.free(unsafe.Pointer(cstr))
 	ptr := C.gx_window_node_props(handle, cstr)
+	defer C.gx_window_debug_free(ptr)
+	return C.GoString(ptr)
+}
+
+// cVideoState 读取 video 节点实时播放状态 JSON；空串表示无该解码器。
+func cVideoState(nodeID string) string {
+	cstr := C.CString(nodeID)
+	defer C.free(unsafe.Pointer(cstr))
+	ptr := C.gx_video_state(cstr)
+	if ptr == nil {
+		return ""
+	}
 	defer C.gx_window_debug_free(ptr)
 	return C.GoString(ptr)
 }

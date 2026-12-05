@@ -1771,6 +1771,22 @@ pub unsafe extern "C" fn gx_window_debug_free(ptr: *mut c_char) {ffi_guard!({
     }
 })}
 
+/// 读取 video 节点的实时播放状态 JSON，供 ref VideoHandle 读 currentTime/
+/// duration/paused 等。无该解码器返回空串。用 gx_window_debug_free 释放。
+#[no_mangle]
+#[cfg(not(target_os = "android"))]
+pub extern "C" fn gx_video_state(node_id: *const c_char) -> *mut c_char {ffi_guard!(std::ptr::null_mut(), {
+    if node_id.is_null() {
+        return CString::default().into_raw();
+    }
+    let id = unsafe { CStr::from_ptr(node_id) }.to_string_lossy();
+    let json = video::state_json(&id).unwrap_or_default();
+    match CString::new(json) {
+        Ok(c) => c.into_raw(),
+        Err(_) => CString::default().into_raw(),
+    }
+})}
+
 /// Inspector 性能采样导出：最近帧的 CPU 耗时 / 图元数 / FPS 汇总（JSON）。
 /// 仅 GX_INSPECT=1 时采集；未启用返回 enabled:false。用 gx_window_debug_free 释放。
 #[no_mangle]

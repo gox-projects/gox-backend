@@ -217,6 +217,7 @@ func (ev inputEvent) toPublic() InputEvent {
 var (
 	_ app.FramePresenter = (*Window)(nil)
 	_ app.Focuser        = (*Window)(nil)
+	_ app.VideoStater    = (*Window)(nil)
 	_ app.HostedWindow   = (*Window)(nil)
 	_ app.IdleWaker      = (*Window)(nil)
 )
@@ -554,6 +555,45 @@ func (w *Window) Focus(id scene.NodeID) {
 		return // 零值 Window（测试构造）
 	}
 	w.postEvent(inputEvent{Kind: "focus", NodeID: id.String()})
+}
+
+// VideoState 实现 app.VideoStater：从 Rust 解码器读 video 节点实时播放状态。
+// 无解码器 / 无原生 handle（零值测试窗口）时返回 ok=false，Element 回退 Props。
+func (w *Window) VideoState(id scene.NodeID) (scene.VideoState, bool) {
+	if w.handle == nil || id == scene.NoNode {
+		return scene.VideoState{}, false
+	}
+	return parseVideoStateJSON(cVideoState(id.String()))
+}
+
+// parseVideoStateJSON 解析 Rust gx_video_state 返回的 JSON；空串/非法 JSON 降级 ok=false。
+func parseVideoStateJSON(raw string) (scene.VideoState, bool) {
+	if raw == "" {
+		return scene.VideoState{}, false
+	}
+	var d struct {
+		CurrentTime  float64 `json:"currentTime"`
+		Duration     float64 `json:"duration"`
+		Volume       float64 `json:"volume"`
+		PlaybackRate float64 `json:"playbackRate"`
+		Paused       bool    `json:"paused"`
+		Ended        bool    `json:"ended"`
+		Muted        bool    `json:"muted"`
+		Loop         bool    `json:"loop"`
+	}
+	if err := json.Unmarshal([]byte(raw), &d); err != nil {
+		return scene.VideoState{}, false
+	}
+	return scene.VideoState{
+		CurrentTime:  d.CurrentTime,
+		Duration:     d.Duration,
+		Volume:       d.Volume,
+		PlaybackRate: d.PlaybackRate,
+		Paused:       d.Paused,
+		Ended:        d.Ended,
+		Muted:        d.Muted,
+		Loop:         d.Loop,
+	}, true
 }
 
 // SetIMEAllowed 按焦点开关 IME（P1-3）：应用只在文本输入节点获焦时传 true，
