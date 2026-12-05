@@ -971,6 +971,8 @@ impl DisplayList {
                         autoplay: truthy("autoplay"),
                         loop_: truthy("loop"),
                         muted: truthy("muted"),
+                        volume: crate::video::parse_volume(g("volume")),
+                        rate: crate::video::parse_rate(g("playback-rate")),
                     },
                 ));
             }

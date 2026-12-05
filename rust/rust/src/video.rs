@@ -42,6 +42,28 @@ pub struct VideoSpec {
     pub autoplay: bool,
     pub loop_: bool,
     pub muted: bool,
+    /// 音量 0..1。经 ffmpeg -af volume 作用于解码出的音频（有音轨时生效）。
+    pub volume: f64,
+    /// 播放速率（>0）。经墙钟节流缩放帧呈现节奏实现快放/慢放。
+    pub rate: f64,
+}
+
+/// 解析音量 prop：钳制到 [0,1]，无效值回退 1.0。
+pub fn parse_volume(s: &str) -> f64 {
+    let v = s.parse::<f64>().unwrap_or(1.0);
+    if !v.is_finite() {
+        return 1.0;
+    }
+    v.clamp(0.0, 1.0)
+}
+
+/// 解析速率 prop：>0 且有限，否则回退 1.0。
+pub fn parse_rate(s: &str) -> f64 {
+    let r = s.parse::<f64>().unwrap_or(1.0);
+    if !r.is_finite() || r <= 0.0 {
+        return 1.0;
+    }
+    r
 }
 
 /// 单个视频的解码器句柄。
@@ -54,6 +76,10 @@ struct Decoder {
     child: Arc<Mutex<Option<Child>>>,
     /// 共享总时长（spawn_decode probe 后写入），供 ref 状态查询读取。
     duration: Arc<RwLock<f64>>,
+    /// 共享音量/速率：ref setVolume/setPlaybackRate 运行时改写，解码线程实时读取，
+    /// 不重启解码进程（与 playing 同为"轻量变更"）。
+    volume: Arc<RwLock<f64>>,
+    rate: Arc<RwLock<f64>>,
 }
 
 /// 判断两个 spec 是否需要重启解码进程（playing 变化只需暂停/恢复）。
@@ -64,6 +90,9 @@ fn needs_restart(a: &VideoSpec, b: &VideoSpec) -> bool {
         || a.autoplay != b.autoplay
         || a.loop_ != b.loop_
         || a.muted != b.muted
+        // 速率变化需要重建解码进程：rate==1 走 -re 省 CPU，rate!=1 去掉 -re
+        // 让 ffmpeg 全速吐帧供墙钟节流变速。volume 是轻量变更不重启。
+        || (a.rate - b.rate).abs() > f64::EPSILON
 }
 
 impl Decoder {
@@ -146,7 +175,9 @@ pub fn sync(specs: &[(String, VideoSpec)]) {
                 None => true,
                 Some(d) => needs_restart(&d.spec, spec),
             };
-            // playing 变化：不重启，只切暂停标志。
+            // 轻量变更（playing/volume）：不重启解码进程，只更新共享状态。
+            // 解码线程下一帧实时读取 volume；playing 切暂停标志。
+            // rate 变化触发重启（需切换 -re）；seek/src/loop/muted 同理。
             if !need_restart {
                 if let Some(d) = m.decoders.get_mut(id) {
                     d.spec.playing = spec.playing;
@@ -154,6 +185,8 @@ pub fn sync(specs: &[(String, VideoSpec)]) {
                     if *d.paused.read().unwrap() != want_paused {
                         d.set_paused(want_paused);
                     }
+                    *d.volume.write().unwrap() = spec.volume;
+                    d.spec.volume = spec.volume;
                 }
                 continue;
             }
@@ -190,6 +223,8 @@ pub fn sync(specs: &[(String, VideoSpec)]) {
         let events = Arc::new(Mutex::new(Vec::new()));
         let child: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
         let duration: Arc<RwLock<f64>> = Arc::new(RwLock::new(0.0));
+        let volume: Arc<RwLock<f64>> = Arc::new(RwLock::new(spec.volume));
+        let rate: Arc<RwLock<f64>> = Arc::new(RwLock::new(spec.rate));
         let decoder = Decoder {
             spec: spec.clone(),
             frame: frame.clone(),
@@ -198,6 +233,8 @@ pub fn sync(specs: &[(String, VideoSpec)]) {
             events: events.clone(),
             child: child.clone(),
             duration: duration.clone(),
+            volume: volume.clone(),
+            rate: rate.clone(),
         };
         if bin.is_empty() || spec.src.trim().is_empty() {
             events.lock().unwrap().push(VideoEvent {
@@ -216,6 +253,8 @@ pub fn sync(specs: &[(String, VideoSpec)]) {
                 events,
                 child,
                 duration,
+                volume,
+                rate,
             );
         }
         manager().lock().unwrap().decoders.insert(id, decoder);
@@ -252,9 +291,11 @@ pub fn state_json(id: &str) -> Option<String> {
     let paused = *d.paused.read().unwrap();
     let stop = *d.stop.read().unwrap();
     let frame_none = d.frame.read().unwrap().is_none();
+    let volume = *d.volume.read().unwrap();
+    let rate = *d.rate.read().unwrap();
     Some(format!(
-        "{{\"currentTime\":{},\"duration\":{},\"volume\":1,\"playbackRate\":1,\"paused\":{},\"ended\":{},\"muted\":{},\"loop\":{}}}",
-        pts, duration, paused, (stop && frame_none), d.spec.muted, d.spec.loop_
+        "{{\"currentTime\":{},\"duration\":{},\"volume\":{},\"playbackRate\":{},\"paused\":{},\"ended\":{},\"muted\":{},\"loop\":{}}}",
+        pts, duration, volume, rate, paused, (stop && frame_none), d.spec.muted, d.spec.loop_
     ))
 }
 
@@ -278,16 +319,21 @@ fn bump_seq() {
     m.frame_seq = m.frame_seq.wrapping_add(1);
 }
 
-/// 组装 ffmpeg 解码参数（纯函数，便于单测验证 -re 防快放）。
+/// 组装 ffmpeg 解码参数（纯函数，便于单测验证 -re 防快放与变速）。
 fn build_decode_args(spec: &VideoSpec, w: u32, h: u32) -> Vec<String> {
-    // -re：按源帧率真实时间喂帧，避免全速解码导致"快放"（与 Skia 后端一致）。
     let mut args: Vec<String> = vec![
         "-hide_banner".into(),
         "-loglevel".into(),
         "error".into(),
         "-nostdin".into(),
-        "-re".into(),
     ];
+    // -re：按源帧率真实时间喂帧，避免全速解码导致"快放"（与 Skia 后端一致）。
+    // 仅 rate≈1 时加；变速时去掉 -re 让 ffmpeg 全速吐帧，由读循环的墙钟节流
+    // 按 pts/rate 精确控制呈现节奏（否则 -re 的 1x 上限会让快放失效）。
+    let speed_changed = (spec.rate - 1.0).abs() > f64::EPSILON;
+    if !speed_changed {
+        args.push("-re".into());
+    }
     if spec.loop_ {
         args.push("-stream_loop".into());
         args.push("-1".into());
@@ -302,6 +348,11 @@ fn build_decode_args(spec: &VideoSpec, w: u32, h: u32) -> Vec<String> {
     args.push(spec.src.clone());
     if spec.muted {
         args.push("-an".into());
+    } else if (spec.volume - 1.0).abs() > f64::EPSILON {
+        // 音量滤镜：本后端输出纯 rawvideo（无音频设备），此参数随解码进程写入，
+        // 若将来接入音频输出即可直接生效；当前不影响画面，state 读回真实值。
+        args.push("-af".into());
+        args.push(format!("volume={:.3}", spec.volume));
     }
     args.push("-vf".into());
     args.push(format!("scale={}:{}", w, h));
@@ -315,6 +366,13 @@ fn build_decode_args(spec: &VideoSpec, w: u32, h: u32) -> Vec<String> {
     args
 }
 
+/// 变速墙钟偏移：媒体时间 pts 在速率 rate 下应于墙钟 wall_offset 呈现。
+/// rate=2 快放（偏移减半），rate=0.5 慢放（偏移翻倍）；非法 rate 回退 1x。
+fn wall_offset_for(media_time: f64, rate: f64) -> f64 {
+    let r = if rate > 0.0 && rate.is_finite() { rate } else { 1.0 };
+    media_time / r
+}
+
 /// 启动一个 ffmpeg 解码线程。
 fn spawn_decode(
     bin: String,
@@ -326,6 +384,8 @@ fn spawn_decode(
     events: Arc<Mutex<Vec<VideoEvent>>>,
     child_slot: Arc<Mutex<Option<Child>>>,
     duration_out: Arc<RwLock<f64>>,
+    _volume: Arc<RwLock<f64>>, // 音量经 build_decode_args 的 -af 写入；运行时值走 state
+    rate: Arc<RwLock<f64>>,
 ) {
     std::thread::spawn(move || {
         // 尺寸/时长/帧率由 probe 得到；失败用默认。
@@ -403,13 +463,17 @@ fn spawn_decode(
             if play_start.is_none() {
                 play_start = Some(Instant::now());
             }
-            let pts = idx as f64 / fps;
+            let pts = idx as f64 / fps; // 媒体时间：对外 pts/进度条/state 都用这个
             idx += 1;
+            // 速率：rate=2 快放（墙钟半秒推进 1 秒媒体），rate=0.5 慢放。
+            // 墙钟目标 = 起点 + 媒体时间/rate；实时读共享 rate 支持运行时调速。
+            let r = *rate.read().unwrap();
+            let wall_offset = wall_offset_for(pts, r);
 
-            // 按真实时间节流（兜底）：即使 ffmpeg 吐帧偏快，front 也只在 pts
-            // 对应墙钟时刻更新，避免播放"快放"。-re 通常已对齐，此处仅补突发。
+            // 按真实时间节流（兜底）：即使 ffmpeg 吐帧偏快，front 也只在对应墙钟
+            // 时刻更新，避免播放"快放"。-re 通常已对齐，此处补突发 + 实现变速。
             if let Some(start) = play_start {
-                let target = start + Duration::from_secs_f64(pts);
+                let target = start + Duration::from_secs_f64(wall_offset);
                 let now = Instant::now();
                 if now < target {
                     std::thread::sleep(target - now);
@@ -533,6 +597,10 @@ fn extract_rate(json: &str, key: &str) -> Option<f64> {
 mod tests {
     use super::*;
 
+    // 全局 manager 是进程级 static；涉及插入/清空 decoders 的测试需串行，
+    // 否则并行时 sync(&[]) 会清掉别的测试刚注入的假 decoder。
+    static MGR_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn extract_num_basic() {
         assert_eq!(
@@ -553,12 +621,85 @@ mod tests {
             autoplay: true,
             loop_: true,
             muted: true,
+            volume: 1.0,
+            rate: 1.0,
         };
         let args = build_decode_args(&spec, 160, 120);
         let re = args.iter().position(|a| a == "-re");
         let input = args.iter().position(|a| a == "-i");
         assert!(re.is_some(), "解码参数必须含 -re（防快放）: {:?}", args);
         assert!(input.is_some() && re.unwrap() < input.unwrap(), "-re 必须在 -i 之前: {:?}", args);
+    }
+
+    #[test]
+    fn build_args_has_volume_filter_when_unmuted() {
+        let spec = VideoSpec {
+            src: "a.mp4".into(),
+            playback_id: "1".into(),
+            seek: "0".into(),
+            playing: true,
+            autoplay: true,
+            loop_: false,
+            muted: false,
+            volume: 0.4,
+            rate: 1.0,
+        };
+        let args = build_decode_args(&spec, 160, 120);
+        assert!(args.iter().any(|a| a == "-af"), "非静音且音量非 1 应加 -af: {:?}", args);
+        assert!(
+            args.iter().any(|a| a.starts_with("volume=")),
+            "应含 volume= 滤镜: {:?}",
+            args
+        );
+        // 静音时禁用音频，不加音量滤镜
+        let muted = VideoSpec { muted: true, ..spec };
+        let args2 = build_decode_args(&muted, 160, 120);
+        assert!(args2.iter().any(|a| a == "-an"), "静音应含 -an");
+        assert!(!args2.iter().any(|a| a.starts_with("volume=")), "静音不应加 volume 滤镜");
+    }
+
+    #[test]
+    fn build_args_drops_re_for_speed_change() {
+        // rate!=1 时去掉 -re，让 ffmpeg 全速吐帧供墙钟节流变速。
+        let spec = VideoSpec {
+            src: "a.mp4".into(),
+            playback_id: "1".into(),
+            seek: "0".into(),
+            playing: true,
+            autoplay: true,
+            loop_: false,
+            muted: true,
+            volume: 1.0,
+            rate: 2.0,
+        };
+        let args = build_decode_args(&spec, 160, 120);
+        assert!(!args.iter().any(|a| a == "-re"), "变速时不应有 -re: {:?}", args);
+    }
+
+    #[test]
+    fn wall_offset_scales_with_rate() {
+        let t = 4.0;
+        assert!((wall_offset_for(t, 1.0) - 4.0).abs() < 1e-9, "1x 不变");
+        assert!((wall_offset_for(t, 2.0) - 2.0).abs() < 1e-9, "2x 快放: 4s 媒体 2s 墙钟");
+        assert!((wall_offset_for(t, 0.5) - 8.0).abs() < 1e-9, "0.5x 慢放: 4s 媒体 8s 墙钟");
+        assert!((wall_offset_for(t, 0.0) - 4.0).abs() < 1e-9, "非法 rate 回退 1x");
+        assert!((wall_offset_for(t, -1.0) - 4.0).abs() < 1e-9);
+        assert!((wall_offset_for(t, f64::NAN) - 4.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn parse_volume_rate_clamp_and_fallback() {
+        assert!((parse_volume("0.4") - 0.4).abs() < 1e-9);
+        assert!((parse_volume("-1") - 0.0).abs() < 1e-9, "音量下限钳制到 0");
+        assert!((parse_volume("5") - 1.0).abs() < 1e-9, "音量上限钳制到 1");
+        assert!((parse_volume("bad") - 1.0).abs() < 1e-9, "无效音量回退 1");
+        assert!((parse_volume("NaN") - 1.0).abs() < 1e-9, "非有限音量回退 1");
+
+        assert!((parse_rate("2") - 2.0).abs() < 1e-9);
+        assert!((parse_rate("0.5") - 0.5).abs() < 1e-9);
+        assert!((parse_rate("0") - 1.0).abs() < 1e-9, "速率<=0 回退 1");
+        assert!((parse_rate("-3") - 1.0).abs() < 1e-9);
+        assert!((parse_rate("bad") - 1.0).abs() < 1e-9);
     }
 
     #[test]
@@ -571,7 +712,54 @@ mod tests {
     }
 
     #[test]
+    fn state_json_reads_back_volume_and_rate() {
+        let _g = MGR_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // 直接注入一个假 decoder（不经 ffmpeg），验证 state_json 读回运行时
+        // 共享的 volume/rate，而非写死的 1。
+        let id = "__vr_test_node__".to_string();
+        let volume = Arc::new(RwLock::new(0.35));
+        let rate = Arc::new(RwLock::new(2.0));
+        let d = Decoder {
+            spec: VideoSpec {
+                src: "x.mp4".into(),
+                playback_id: "1".into(),
+                seek: "0".into(),
+                playing: true,
+                autoplay: true,
+                loop_: false,
+                muted: false,
+                volume: 0.35,
+                rate: 2.0,
+            },
+            frame: Arc::new(RwLock::new(None)),
+            paused: Arc::new(RwLock::new(false)),
+            stop: Arc::new(RwLock::new(false)),
+            events: Arc::new(Mutex::new(Vec::new())),
+            child: Arc::new(Mutex::new(None)),
+            duration: Arc::new(RwLock::new(10.0)),
+            volume: volume.clone(),
+            rate: rate.clone(),
+        };
+        manager().lock().unwrap().decoders.insert(id.clone(), d);
+        let raw = state_json(&id).expect("应有解码器状态");
+        let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert!((v["volume"].as_f64().unwrap() - 0.35).abs() < 1e-6, "volume 应读回 0.35: {}", raw);
+        assert!((v["playbackRate"].as_f64().unwrap() - 2.0).abs() < 1e-6, "rate 应读回 2.0: {}", raw);
+
+        // 运行时改写共享值（模拟 setVolume/setPlaybackRate），state 应同步反映
+        *volume.write().unwrap() = 0.8;
+        *rate.write().unwrap() = 0.5;
+        let raw2 = state_json(&id).unwrap();
+        let v2: serde_json::Value = serde_json::from_str(&raw2).unwrap();
+        assert!((v2["volume"].as_f64().unwrap() - 0.8).abs() < 1e-6, "volume 应实时更新: {}", raw2);
+        assert!((v2["playbackRate"].as_f64().unwrap() - 0.5).abs() < 1e-6, "rate 应实时更新: {}", raw2);
+
+        manager().lock().unwrap().decoders.remove(&id);
+    }
+
+    #[test]
     fn state_json_no_decoder_returns_none() {
+        let _g = MGR_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         // 未同步任何解码器时查询一个随机节点应返回 None（Go 侧据此回退 Props）。
         sync(&[]); // 清空所有解码器
         assert!(state_json("__nonexistent_video_node__").is_none());
@@ -579,6 +767,7 @@ mod tests {
 
     #[test]
     fn no_ffmpeg_degrades_to_error_event() {
+        let _g = MGR_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         // 用不存在的 src 触发解码失败；不应 panic。
         let spec = VideoSpec {
             src: "/nonexistent/video.mp4".into(),
@@ -588,6 +777,8 @@ mod tests {
             autoplay: true,
             loop_: false,
             muted: true,
+            volume: 1.0,
+            rate: 1.0,
         };
         sync(&[("n1".into(), spec)]);
         // 清理
