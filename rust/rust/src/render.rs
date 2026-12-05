@@ -15,61 +15,6 @@ use wgpu::{
     PresentMode, RequestAdapterOptions, SurfaceConfiguration, TextureFormat, TextureUsages,
 };
 
-/// 基于**真实字形几何**计算逐字覆盖掩码，供绘制端把被不透明浮层面板
-/// 盖住的字形设透明色。返回与 `text.chars()` 一一对应的 bool 切片。
-///
-/// 为何不用 paint 层的 `text_cover_mask`：那层没有字体度量，只能按
-/// ASCII≈0.6em / 其他≈1em 估算字宽，与 glyphon 实际测量的字形位置差异
-/// 很大（尤其 CJK 标点、字偶距），边界字会被误判——典型症状是气泡框内
-/// 仍透出标题行的 "tip"（估算把它算到气泡右缘之外，真实字形却落在框内）。
-/// 这里直接用 shape 后的 `g.x / g.w`（buffer 内相对行首的逻辑坐标），加上
-/// 文字绘制原点 `t.x`，得到字形在画布上的真实水平区间，与浮层矩形求交。
-///
-/// - `b`：已 shape 的 Buffer（先 set_text + shape_until_scroll 拿真实几何）。
-/// - `t.x, t.y`：文字绘制原点（画布绝对逻辑坐标）；y 是行盒顶部。
-/// - `line_h`：行盒高度，覆盖行盒内所有字形（不依赖字形基线偏移）。
-/// - `covers`：不透明浮层矩形（画布绝对逻辑坐标）。
-pub(crate) fn glyph_cover_mask(
-    b: &Buffer,
-    text: &str,
-    ox: f32,
-    oy: f32,
-    line_h: f32,
-    covers: &[(f32, f32, f32, f32)],
-) -> Vec<bool> {
-    if covers.is_empty() {
-        return Vec::new();
-    }
-    let n = text.chars().count();
-    let mut mask = vec![false; n];
-    // 字形 start/end 是字节索引；建立 字节区间 → 字符索引 的映射。
-    let char_byte: Vec<(usize, usize)> = text
-        .char_indices()
-        .map(|(i, c)| (i, i + c.len_utf8()))
-        .collect();
-    for run in b.layout_runs() {
-        for g in run.glyphs {
-            // 真实字形水平区间（画布绝对逻辑坐标）：buffer 内 g.x 相对行首，
-            // 多行时 run 内字形共享同一行，g.x 已是行内累加值。
-            let gx = ox + g.x;
-            let gw = g.w;
-            let hit = covers.iter().any(|&(cx, cy, cw, ch)| {
-                gx < cx + cw && gx + gw > cx && oy < cy + ch && oy + line_h > cy
-            });
-            if !hit {
-                continue;
-            }
-            // 字形覆盖的字节区间 [start,end) 映射到字符索引并标记。
-            for (ci, &(bs, be)) in char_byte.iter().enumerate() {
-                if bs < g.end && be > g.start && ci < mask.len() {
-                    mask[ci] = true;
-                }
-            }
-        }
-    }
-    mask
-}
-
 /// 滚动条淡出目标 alpha（纯函数，便于单测覆盖淡出时序契约）。
 /// 滚动后 ~1.2s 保持不透明，1.2~1.7s 线性淡出，之后归零（滚动条消失）。
 /// 无滚动条时恒为 0。注意调用方需在 idle 推进时每帧重算并置 need_rebuild，
@@ -201,6 +146,13 @@ pub(crate) struct TextAreaSpec {
 #[derive(Default)]
 pub(crate) struct FrameText {
     pub(crate) specs: Vec<TextAreaSpec>,
+    /// 分层绘制边界：每层结束处对应的 prim 累计数（frame.prims 切片终点）与
+    /// spec 累计数（specs 切片终点）。present 端据此按层交替绘制 quad/text：
+    /// 第 i 层先画 frame.prims[prev_prim..prim_ends[i]]，再画
+    /// specs[prev_spec..spec_ends[i]]。这样上层面板 quad 画在下层文字之后，
+    /// 天然遮挡，替代旧的事后透明掩码补丁。长度 = 层数（通常 3：主树/scrim/浮层）。
+    pub(crate) prim_ends: Vec<usize>,
+    pub(crate) spec_ends: Vec<usize>,
 }
 
 pub struct Renderer {
@@ -213,8 +165,13 @@ pub struct Renderer {
     /// wgpu surface（P4.6 present 线程化：创建后由 take_surface_parts 移交
     /// 专用渲染线程，本端 prepare 不再触碰）。
     surface: Option<wgpu::Surface<'static>>,
-    /// GPU quad 管线（gx_gpu crate：三端统一 WGSL，GPU 优先）。
+    /// GPU quad 管线（gx_gpu crate：三端统一 WGSL，GPU 优先）。layer 0 用本实例，
+    /// 上层（scrim/浮层）用 layer_gpus——各自独立顶点缓冲，避免同 pass 多次 draw
+    /// 覆盖共享缓冲（wgpu write_buffer 在 submit 时按序执行，多次写同一 buffer
+    /// 会让先编码的 draw 读到最后一版数据）。
     pub(crate) gpu: gx_gpu::QuadGpu,
+    /// 上层 quad 管线（layer 1..），按需惰性创建，与 gpu 共享 device/queue/format。
+    layer_gpus: Vec<gx_gpu::QuadGpu>,
     /// 纹理一级缓存：内容 key → 条目。
     tex_cache: std::collections::HashMap<u64, TexEntry>,
     /// 逻辑键（图片源指针 / 视频节点 id 哈希 / canvas 内容哈希）→ 纹理 id。
@@ -235,6 +192,10 @@ pub struct Renderer {
     pub(crate) viewport: Viewport,
     pub(crate) atlas: TextAtlas,
     pub(crate) text_renderer: TextRenderer,
+    /// 上层文字管线（layer 1..）：与 text_renderer 共享 atlas/font_system，但各自
+    /// 独立顶点缓冲。glyphon 0.9 单个 TextRenderer 只有一个顶点缓冲，同 pass 多次
+    /// prepare 会互相覆盖——分层绘制必须为每层配独立实例（离屏验证已确认可行）。
+    layer_text_renderers: Vec<TextRenderer>,
 
     /// 常驻镜像场景树（Zed 式）：首帧快照建立，后续增量动作打补丁
     scene: Option<crate::scene::SceneNode>,
@@ -466,6 +427,7 @@ impl Renderer {
             present_modes,
             surface,
             gpu,
+            layer_gpus: Vec::new(),
             tex_cache: std::collections::HashMap::new(),
             tex_ids: std::collections::HashMap::new(),
             next_tex_id: 1,
@@ -477,6 +439,7 @@ impl Renderer {
             viewport,
             atlas,
             text_renderer,
+            layer_text_renderers: Vec::new(),
             scene: None,
             layout_cache: crate::layout::LayoutCache::new(),
             bg: (11, 16, 32),
@@ -895,7 +858,7 @@ impl Renderer {
     /// 把 DisplayList 编译成 GpuFrame。绘制序与旧 tiny-skia 管线逐 shape 一致：
     /// shadow → bg → gradient → img/video → canvas → border；随后 selection
     /// 背景、滚动条 thumb（overlay）；glyphon 文本由 render 在同一 pass 最后叠加。
-    fn build_gpu_frame(&mut self, dl: &DisplayList) -> gx_gpu::GpuFrame {
+    fn build_gpu_frame(&mut self, dl: &DisplayList) -> (gx_gpu::GpuFrame, Vec<usize>) {
         let mut f = gx_gpu::GpuFrame::new(
             self.width,
             self.height,
@@ -904,7 +867,19 @@ impl Renderer {
         let mut used_keys: Vec<u64> = Vec::new();
         // P2-6：本帧活跃 canvas 节点集合，末尾据此淘汰已销毁节点的持久位图。
         let mut active_canvases: std::collections::HashSet<String> = std::collections::HashSet::new();
-        for s in &dl.shapes {
+        // 分层 prim 边界：shape_layer_ends 记录每层结束后的 shape 累计数；
+        // 一个 shape 可产出多个 prim，故在遍历到第 k 个 shape 边界时记录当时
+        // 的 prims.len()，得到每层结束的 prim 累计位置。
+        let mut prim_ends: Vec<usize> = Vec::with_capacity(dl.shape_layer_ends.len());
+        let mut layer_idx = 0usize;
+        for (shape_i, s) in dl.shapes.iter().enumerate() {
+            // 到达某层 shape 边界：先记录（此刻本层所有 shape 的 prim 已追加完）。
+            while layer_idx < dl.shape_layer_ends.len()
+                && shape_i == dl.shape_layer_ends[layer_idx]
+            {
+                prim_ends.push(f.prims.len());
+                layer_idx += 1;
+            }
             if s.w <= 0.0 || s.h <= 0.0 {
                 continue;
             }
@@ -1214,9 +1189,14 @@ impl Renderer {
         // P2-6：淘汰已从场景树移除的 canvas 节点的持久 Pixmap，避免内存常驻。
         // 静止帧 src=上一帧 display，仍含全部 canvas 节点，不会误淘汰活跃项。
         crate::canvas_bitmap::retain_active(&active_canvases);
+        // 收尾：若层边界落在 shapes.len()（遍历内无法命中），在此补齐 prim 边界。
+        while layer_idx < dl.shape_layer_ends.len() {
+            prim_ends.push(f.prims.len());
+            layer_idx += 1;
+        }
         // 逻辑坐标 → 物理像素（hiDPI）。GpuFrame.w/h 保持物理尺寸供 cull/scissor。
         f.scale(self.scale);
-        f
+        (f, prim_ends)
     }
 
     /// 事件驱动重绘：渲染完成后判断场景是否仍有"会随时间自行变化"的内容。
@@ -1419,45 +1399,10 @@ impl Renderer {
                     attrs
                 };
                 if t.spans.is_empty() {
-                    // 先按普通单色文字 shape 一次，拿到真实字形几何（g.x/g.w）。
-                    // 覆盖判定必须在 shape 之后用真实度量——paint 层的估算字宽
-                    // 与 glyphon 实测差异会让边界字（气泡内的 "tip"）漏判穿透。
+                    // 普通单色文字一次 shape。遮挡不再靠事后给字形打透明掩码——
+                    // 绘制端按 z 分层交替画 quad/text，上层面板天然盖住下层文字
+                    // （含半字边界），无需二次 shape 或字形几何判定。
                     b.set_text(&mut self.font_system, &t.text, &attrs, Shaping::Advanced);
-                    b.shape_until_scroll(&mut self.font_system, false);
-
-                    let real_covered = if t.cover_rects.is_empty() {
-                        Vec::new()
-                    } else {
-                        glyph_cover_mask(&b, &t.text, t.x, t.y, lh, &t.cover_rects)
-                    };
-                    if real_covered.iter().any(|&c| c) {
-                        // 字形级覆盖（Tooltip/Popover 面板只盖住一行的一部分）：
-                        // 按真实几何掩码把文本切成段，被覆盖段设透明色 glyph.color_opt，
-                        // 其余段沿用 attrs（None→走 default_color）。第二次 shape 只是
-                        // 给字形上色，位置与布局完全不变，气泡外的文字照常显示。
-                        let transparent = Color::rgba(0, 0, 0, 0);
-                        let styled: Vec<(&str, Attrs)> = cover_segments(&t.text, &real_covered)
-                            .into_iter()
-                            .map(|(seg, hidden)| {
-                                let seg_attrs = if hidden {
-                                    attrs.clone().color(transparent)
-                                } else {
-                                    attrs.clone()
-                                };
-                                (seg, seg_attrs)
-                            })
-                            .collect();
-                        b.set_rich_text(
-                            &mut self.font_system,
-                            styled,
-                            &attrs,
-                            Shaping::Advanced,
-                            None,
-                        );
-                        b.shape_until_scroll(&mut self.font_system, false);
-                    }
-                    // 无 cover_rects 或真实掩码全 false：沿用上面的普通 shape，
-                    // 颜色走 TextArea.default_color（快路径，仍只 shape 一次）。
                 } else {
                     // 统一渐变文字：按 ch 分段逐 span 着色。段内颜色编进 Attrs，
                     // glyphon 渲染时优先读 glyph.color_opt（见 text_render.rs:245）。
@@ -1533,7 +1478,7 @@ impl Renderer {
 
         // GpuFrame：GPU 形状纯数据（shadow/bg/渐变/纹理/描边/selection/滚动条），
         // 由 gx_gpu 的 GPU 管线执行；CPU 后端可接管同一份数据（打包期选型）。
-        let mut frame = self.build_gpu_frame(&src);
+        let (mut frame, prim_ends) = self.build_gpu_frame(&src);
 
         // 从当前 DisplayList + 按 ID 缓存的 buffers 组装文本规格（有无变化都要
         // 做，因为每帧消费）。所有权化（Arc<Buffer>），随帧入队给 present 线程。
@@ -1545,14 +1490,18 @@ impl Renderer {
         // 现在载荷随帧走，present 线程 render_frame_text 内严格原子配对。
         let phys_w = (self.logical.0 * self.scale).round().max(1.0) as i32;
         let phys_h = (self.logical.1 * self.scale).round().max(1.0) as i32;
+        let (specs, spec_ends) = Self::build_text_specs(
+            &self.glyph_cache,
+            &self.display.texts,
+            &self.display.text_layer_ends,
+            phys_w,
+            phys_h,
+            self.scale,
+        );
         let mut text = FrameText {
-            specs: Self::build_text_specs(
-                &self.glyph_cache,
-                &self.display.texts,
-                phys_w,
-                phys_h,
-                self.scale,
-            ),
+            specs,
+            prim_ends,
+            spec_ends,
         };
         // Inspector 蒙层：在场景图元之后追加暗化环/描边/角标/标签，保证盖在最上层。
         // 需 &mut self 以 shape 标签 buffer；此时 src 已 clone、frame/text 为局部变量，
@@ -1573,6 +1522,19 @@ impl Renderer {
         // Inspector 内存采样（旁路、节流）：仅到期帧遍历场景树统计节点数并读 RSS。
         // 其余帧只做一次 due() 时间戳比较（~几 ns），不触碰 scene、不制造帧。
         self.sample_mem();
+        // 收尾：inspector overlay 在层边界计算之后追加图元/文字，把它们并入最上层
+        // （保证绘制端切片时最后一层覆盖到全部，overlay 自然在最上）。空场景（无
+        // 层边界）补一层，以免绘制端无区间可画。
+        if let Some(last) = text.prim_ends.last_mut() {
+            *last = frame.prims.len();
+        } else {
+            text.prim_ends.push(frame.prims.len());
+        }
+        if let Some(last) = text.spec_ends.last_mut() {
+            *last = text.specs.len();
+        } else {
+            text.spec_ends.push(text.specs.len());
+        }
         Some((frame, text))
     }
 
@@ -1651,18 +1613,24 @@ impl Renderer {
         }).to_string()
     }
 
-    /// present 侧文本渲染：glyphon prepare → render → trim 背靠背原子配对。
-    /// 必须在持有 renderer 锁的线程上、与形状 pass 紧邻调用
-    /// （present_loop / render_now / render_offscreen_rgba 三路共用）。
-    /// prepare 与 render 之间的任何插入帧都会导致文本与形状错帧——这是
-    /// P4.7 之前「文本时有时无」的根因，勿拆开调用。
-    pub(crate) fn render_frame_text(
-        &mut self,
+    /// 用指定 TextRenderer 绘制一段 specs（prepare → render 背靠背原子配对）。
+    /// 关联函数（非 &mut self 方法）以便与 quad 分层绘制交替调用而不产生借用冲突。
+    /// 层 i 使用独立实例（独立顶点缓冲），避免同 pass 多次 prepare 互相覆盖。
+    fn render_text_layer(
         pass: &mut wgpu::RenderPass<'_>,
-        text: &FrameText,
+        renderer: &mut TextRenderer,
+        specs: &[TextAreaSpec],
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        font_system: &mut FontSystem,
+        atlas: &mut TextAtlas,
+        viewport: &Viewport,
+        swash_cache: &mut SwashCache,
     ) -> Result<(), String> {
-        let areas: Vec<TextArea> = text
-            .specs
+        if specs.is_empty() {
+            return Ok(());
+        }
+        let areas: Vec<TextArea> = specs
             .iter()
             .map(|s| TextArea {
                 buffer: &s.buffer,
@@ -1674,19 +1642,87 @@ impl Renderer {
                 custom_glyphs: &[],
             })
             .collect();
-        self.text_renderer
-            .prepare(
-                &self.device,
-                &self.queue,
-                &mut self.font_system,
-                &mut self.atlas,
-                &self.viewport,
-                areas,
-                &mut self.swash_cache,
-            )
+        renderer
+            .prepare(device, queue, font_system, atlas, viewport, areas, swash_cache)
             .map_err(|e| e.to_string())?;
-        let _ = self.text_renderer.render(&self.atlas, &self.viewport, pass);
-        // trim 只在 render 之后做：正在绘制/在途的帧引用的字形不会被驱逐。
+        let _ = renderer.render(atlas, viewport, pass);
+        Ok(())
+    }
+
+    /// 兼容旧调用：单层绘制全部文本（layer 0）。新路径走 draw_frame。
+    pub(crate) fn render_frame_text(
+        &mut self,
+        pass: &mut wgpu::RenderPass<'_>,
+        text: &FrameText,
+    ) -> Result<(), String> {
+        Self::render_text_layer(
+            pass, &mut self.text_renderer, &text.specs,
+            &self.device, &self.queue, &mut self.font_system, &mut self.atlas,
+            &self.viewport, &mut self.swash_cache,
+        )?;
+        // trim 只在全部 render 之后做：正在绘制/在途的帧引用的字形不会被驱逐。
+        self.atlas.trim();
+        Ok(())
+    }
+
+    /// 分层绘制整帧：按 text.prim_ends/spec_ends 把 shapes 与 texts 分成 N 层，
+    /// 每层先画该层 quad（独立 QuadGpu 实例），再画该层文字（独立 TextRenderer），
+    /// 层按 emit 顺序（主树 → scrim → 浮层）叠加。上层面板 quad 画在下层文字
+    /// 之后，天然遮挡——不再需要给下层文字打覆盖掩码。
+    pub(crate) fn draw_frame(
+        &mut self,
+        pass: &mut wgpu::RenderPass<'_>,
+        frame: &gx_gpu::GpuFrame,
+        text: &FrameText,
+    ) -> Result<(), String> {
+        let n = text.prim_ends.len().max(text.spec_ends.len()).max(1);
+        // 惰性创建上层实例（按帧层数扩展，通常一次性到 3 层）。
+        while self.layer_gpus.len() + 1 < n {
+            let g = gx_gpu::QuadGpu::new(self.device.clone(), self.queue.clone(), self.config.format);
+            self.layer_gpus.push(g);
+        }
+        while self.layer_text_renderers.len() + 1 < n {
+            let r = TextRenderer::new(&mut self.atlas, &self.device, MultisampleState::default(), None);
+            self.layer_text_renderers.push(r);
+        }
+        let mut pp = 0usize;
+        let mut ps = 0usize;
+        for i in 0..n {
+            let pe = text.prim_ends.get(i).copied().unwrap_or(frame.prims.len()).min(frame.prims.len()).max(pp);
+            let se = text.spec_ends.get(i).copied().unwrap_or(text.specs.len()).min(text.specs.len()).max(ps);
+            // 本层 quad：layer 0 用 self.gpu，上层用 layer_gpus[i-1]（独立缓冲）。
+            if i == 0 {
+                self.gpu.draw_range(pass, frame, pp, pe);
+            } else {
+                self.layer_gpus[i - 1].draw_range(pass, frame, pp, pe);
+            }
+            // 本层文字：用本层独占的 TextRenderer，与 quad 交替绘制实现天然遮挡。
+            let (tr, specs) = if i == 0 {
+                (&mut self.text_renderer, &text.specs[ps..se])
+            } else {
+                (&mut self.layer_text_renderers[i - 1], &text.specs[ps..se])
+            };
+            Self::render_text_layer(
+                pass, tr, specs,
+                &self.device, &self.queue, &mut self.font_system, &mut self.atlas,
+                &self.viewport, &mut self.swash_cache,
+            )?;
+            pp = pe;
+            ps = se;
+        }
+        // 兜底：区间未覆盖到的尾部图元/文字（防御，正常 ends 末项已覆盖全部）。
+        if pp < frame.prims.len() {
+            if n <= 1 { self.gpu.draw_range(pass, frame, pp, frame.prims.len()); }
+            else { self.layer_gpus[n - 2].draw_range(pass, frame, pp, frame.prims.len()); }
+        }
+        if ps < text.specs.len() {
+            let tr = if n <= 1 { &mut self.text_renderer } else { &mut self.layer_text_renderers[n - 2] };
+            Self::render_text_layer(
+                pass, tr, &text.specs[ps..],
+                &self.device, &self.queue, &mut self.font_system, &mut self.atlas,
+                &self.viewport, &mut self.swash_cache,
+            )?;
+        }
         self.atlas.trim();
         Ok(())
     }
@@ -1725,23 +1761,29 @@ impl Renderer {
     fn build_text_specs(
         glyphs: &std::collections::HashMap<u64, GlyphEntry>,
         texts: &[crate::paint::TextDraw],
+        text_layer_ends: &[usize],
         win_w: i32,
         win_h: i32,
         scale: f32,
-    ) -> Vec<TextAreaSpec> {
-        texts
-            .iter()
-            .filter_map(|t| {
-                let b = match glyphs.get(&t.id) {
-                    Some(e) => e.buffer.clone(),
-                    None => return None, // 理论上不会发生；防御性跳过缺字形的项
-                };
+    ) -> (Vec<TextAreaSpec>, Vec<usize>) {
+        let mut specs = Vec::with_capacity(texts.len());
+        let mut spec_ends = Vec::with_capacity(text_layer_ends.len());
+        let mut layer_idx = 0usize;
+        for (text_i, t) in texts.iter().enumerate() {
+            // 到达层边界：记录此刻 spec 累计数（本层所有 text 已转成 spec）。
+            while layer_idx < text_layer_ends.len() && text_i == text_layer_ends[layer_idx] {
+                spec_ends.push(specs.len());
+                layer_idx += 1;
+            }
+            let Some(b) = glyphs.get(&t.id).map(|e| e.buffer.clone()) else {
+                continue; // 理论上不会发生；防御性跳过缺字形的项
+            };
                 // 逻辑坐标 → 物理像素：left/top/bounds 均在物理空间。
                 // glyphon 内部按 scale 放大字形栅格化与相对位移，buffer 保持逻辑字号。
                 let left = t.x * scale;
                 let top = t.y * scale;
                 let bounds = Self::compute_text_bounds(t.clip, win_w, win_h, scale);
-                Some(TextAreaSpec {
+                specs.push(TextAreaSpec {
                     buffer: b,
                     left,
                     top,
@@ -1758,9 +1800,14 @@ impl Renderer {
                             (a * 255.0) as u8,
                         )
                     },
-                })
-            })
-            .collect()
+                });
+        }
+        // 收尾：层边界落在 texts.len() 时循环内无法命中，在此补齐。
+        while layer_idx < text_layer_ends.len() {
+            spec_ends.push(specs.len());
+            layer_idx += 1;
+        }
+        (specs, spec_ends)
     }
 
     /// 点击命中 → 生成 click 事件 JSON
@@ -2236,10 +2283,9 @@ impl Renderer {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
-            self.gpu.draw(&mut pass, &frame);
-            // 同线程配对路径：prepare → render → trim 背靠背（P4.7 契约）。
-            if let Err(e) = self.render_frame_text(&mut pass, &text) {
-                eprintln!("[rust-backend] render_frame_text: {e}");
+            // 分层绘制：每层 quad→text 交替，上层面板天然遮挡下层文字。
+            if let Err(e) = self.draw_frame(&mut pass, &frame, &text) {
+                eprintln!("[rust-backend] draw_frame: {e}");
             }
         }
         self.queue.submit(Some(enc.finish()));
@@ -2303,11 +2349,9 @@ impl Renderer {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
-            // 与 render_now 完全同源：先形状，后 render_frame_text（prepare→render→trim
-            // 背靠背配对，P4.7 契约）——文本 pass 不可省。
-            self.gpu.draw(&mut pass, frame);
-            if let Err(e) = self.render_frame_text(&mut pass, text) {
-                eprintln!("[rust-backend] offscreen render_frame_text: {e}");
+            // 与 render_now 完全同源：分层 quad→text 交替绘制，上层天然遮挡下层文字。
+            if let Err(e) = self.draw_frame(&mut pass, frame, text) {
+                eprintln!("[rust-backend] offscreen draw_frame: {e}");
             }
         }
         self.queue.submit(Some(enc.finish()));
@@ -2517,44 +2561,6 @@ mod parity_tests {
     use super::*;
     use crate::binprotocol::NodeType;
     use crate::scene::SceneNode;
-
-    /// 字形级覆盖：set_rich_text 分段着色后，只有命中段的 glyph.color_opt
-    /// 是透明色，其余段为 None（走 default_color）。回归「气泡只盖一半却把
-    /// 整段文字全抹掉」——若可见段也被着色，说明分段逻辑错误。
-    #[test]
-    fn cover_segments_keep_visible_glyphs_default_color() {
-        let mut fs = FontSystem::new();
-        let mut b = Buffer::new(&mut fs, Metrics::new(13.0, 17.55));
-        b.set_size(&mut fs, None, None);
-        let attrs = Attrs::new().family(Family::SansSerif);
-        let text = "ABCDEFGHIJ";
-        let covered = [false, false, false, false, false, true, true, true, true, true];
-        let transparent = Color::rgba(0, 0, 0, 0);
-        let styled: Vec<(&str, Attrs)> = cover_segments(text, &covered)
-            .into_iter()
-            .map(|(seg, hidden)| {
-                let a = if hidden { attrs.clone().color(transparent) } else { attrs.clone() };
-                (seg, a)
-            })
-            .collect();
-        assert_eq!(styled, vec![
-            ("ABCDE", attrs.clone()),
-            ("FGHIJ", attrs.clone().color(transparent)),
-        ], "分段应按字符边界切成 可见/透明 两段");
-        b.set_rich_text(&mut fs, styled, &attrs, Shaping::Advanced, None);
-        b.shape_until_scroll(&mut fs, false);
-        let colors: Vec<Option<(u8,u8,u8,u8)>> = b.layout_runs()
-            .flat_map(|r| r.glyphs.iter().map(|g| g.color_opt.map(|c| (c.r(),c.g(),c.b(),c.a()))))
-            .collect();
-        assert_eq!(colors.len(), 10, "字形数应等于字符数");
-        for (i, c) in colors.iter().enumerate() {
-            if i < 5 {
-                assert!(c.is_none(), "可见段第 {} 字应走 default_color(None), 实际 {:?}", i, c);
-            } else {
-                assert_eq!(*c, Some((0,0,0,0)), "透明段第 {} 字应为透明, 实际 {:?}", i, c);
-            }
-        }
-    }
 
     /// 回归：glyphon 0.9 的 TextBounds 必须是绝对屏幕坐标。overflow 容器内的
     /// 文本（clip 非全屏、x/y 较大）其 bounds 必须实际覆盖 glyph 的绝对坐标，
@@ -2861,8 +2867,6 @@ mod parity_tests {
             strikethrough: false,
             underline: false,
             letter_spacing: 0.0,
-            covered: Vec::new(),
-            cover_rects: Vec::new(),
         };
         assert!(!text_sig(&t).contains("@w"));
         t.weight = Some(700);
@@ -3945,52 +3949,5 @@ mod frame_text_tests {
             rows,
             bands
         );
-    }
-}
-
-
-#[cfg(test)]
-mod glyph_cover_tests {
-    use super::*;
-
-    /// 回归：气泡盖住标题行前段时，"tip" 的真实字形落在气泡框内必须被隐藏。
-    /// paint 层按 ASCII≈0.6em、中点"·"按 1em 估算字宽，累加误差把 'i'/'p'
-    /// 算到气泡右缘之外，导致这三个字穿透气泡叠在提示文字上（用户反馈
-    /// 「文字盖在 tooltip 内容里面」）。绘制端改用真实字形几何后不再漏判。
-    #[test]
-    fn real_geometry_catches_glyphs_that_width_estimate_misses() {
-        let mut fs = FontSystem::new();
-        let mut b = Buffer::new(&mut fs, Metrics::new(13.0, 17.55));
-        b.set_size(&mut fs, None, None);
-        let text = "08 · Tooltip / Popover / Modal";
-        let attrs = Attrs::new().family(Family::SansSerif);
-        b.set_text(&mut fs, text, &attrs, Shaping::Advanced);
-        b.shape_until_scroll(&mut fs, false);
-
-        // 气泡框：x448..537, y95..122 — 真实盖住标题行前段（含 "tip"）。
-        let covers = [(448.0, 95.0, 89.0, 27.0)];
-        let mask = glyph_cover_mask(&b, text, 454.0, 95.0, 17.55, &covers);
-
-        let chars: Vec<char> = text.chars().collect();
-        assert_eq!(mask.len(), chars.len());
-        let i = chars.iter().position(|&c| c == 'i').unwrap();
-        let p = chars.iter().position(|&c| c == 'p').unwrap();
-        assert!(mask[i], "'i' 真实字形在气泡框内须隐藏: {:?}", mask);
-        assert!(mask[p], "'p' 真实字形在气泡框内须隐藏: {:?}", mask);
-        // 气泡框外的结尾 "Modal" 必须保持可见。
-        let m = chars.iter().rposition(|&c| c == 'M').unwrap();
-        assert!(!mask[m], "气泡外的 'M' 不能被隐藏: {:?}", mask);
-    }
-
-    /// 空 covers / 空文本返回空掩码（走 default_color 快路径）。
-    #[test]
-    fn glyph_cover_mask_empty_inputs() {
-        let mut fs = FontSystem::new();
-        let mut b = Buffer::new(&mut fs, Metrics::new(13.0, 17.55));
-        b.set_size(&mut fs, None, None);
-        let attrs = Attrs::new().family(Family::SansSerif);
-        b.set_text(&mut fs, "abc", &attrs, Shaping::Advanced);
-        b.shape_until_scroll(&mut fs, false);
-        assert!(glyph_cover_mask(&b, "abc", 0.0, 0.0, 17.55, &[]).is_empty());
     }
 }

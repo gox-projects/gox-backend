@@ -539,11 +539,10 @@ fn present_loop(
                                 timestamp_writes: None,
                                 occlusion_query_set: None,
                             });
-                            r.gpu.draw(&mut pass, &frame);
-                            // P4.7 文本随帧走：prepare→render→trim 在 renderer 锁内
-                            // 背靠背原子配对，本帧文本绝不与本帧形状错帧。
-                            if let Err(e) = r.render_frame_text(&mut pass, &text) {
-                                eprintln!("[rust-backend] render_frame_text: {e}");
+                            // 分层绘制：每层 quad→text 交替，上层面板天然遮挡下层文字；
+                            // prepare→render→trim 在 renderer 锁内背靠背原子配对。
+                            if let Err(e) = r.draw_frame(&mut pass, &frame, &text) {
+                                eprintln!("[rust-backend] draw_frame: {e}");
                             }
                         }
                         r.queue.submit(Some(enc.finish()));

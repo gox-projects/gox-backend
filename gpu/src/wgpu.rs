@@ -315,9 +315,23 @@ impl QuadGpu {
     /// 把一帧 quad/纹理图元渲染进给定 render pass（pass 已 Clear 为清屏色）。
     /// 调用方在同一 pass 后续叠加 glyphon 文本。
     pub fn draw(&mut self, pass: &mut wgpu::RenderPass<'_>, frame: &GpuFrame) {
+        self.draw_range(pass, frame, 0, frame.prims.len());
+    }
+
+    /// 只绘制 frame.prims[start..end] 区间（分层绘制：每层 quad 由独立 QuadGpu
+    /// 实例调用本方法，避免同 pass 多次写同一顶点缓冲互相覆盖）。sync_textures
+    /// 仍消费整帧 uploads，保证该层引用的纹理已上传。
+    pub fn draw_range(
+        &mut self,
+        pass: &mut wgpu::RenderPass<'_>,
+        frame: &GpuFrame,
+        start: usize,
+        end: usize,
+    ) {
         self.sync_textures(frame);
-        let n = frame.prims.len();
-        if n == 0 {
+        let start = start.min(frame.prims.len());
+        let end = end.min(frame.prims.len()).max(start);
+        if start == end {
             return;
         }
         let w = frame.w as f32;
@@ -353,7 +367,7 @@ impl QuadGpu {
                 }
             }
         };
-        for prim in &frame.prims {
+        for prim in &frame.prims[start..end] {
             match prim {
                 Prim::Quad(q) => {
                     if cull(q.rect, w, h) {
