@@ -24,7 +24,7 @@ import (
 
 var procMainStart = time.Now()
 
-func buildScene() scene.Node {
+func buildScene() *scene.Instance {
 	ops := []scene.Op{
 		{Code: scene.OpElem, Arg: "div"},
 		{Code: scene.OpAttr, Key: "flex-direction", Arg: "column"},
@@ -56,7 +56,7 @@ func buildScene() scene.Node {
 		)
 	}
 	ops = append(ops, scene.Op{Code: scene.OpClose}, scene.Op{Code: scene.OpClose})
-	return *scene.Render(scene.Template{Ops: ops}).Root()
+	return scene.Render(scene.Template{Ops: ops})
 }
 
 func main() {
@@ -71,8 +71,7 @@ func main() {
 		os.Exit(1)
 	}
 	tOpen := time.Now()
-	root := buildScene()
-	_ = app.Render(func() any { return &root })
+	_ = app.Render(func() any { return buildScene() })
 	tRender := time.Now()
 
 	// rustbackend 专属扩展（SetDispatcher 首帧探针）经 WindowOf 取回。
