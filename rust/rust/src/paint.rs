@@ -91,6 +91,71 @@ pub(crate) fn text_covered_by(t: &TextDraw, covers: &[(f32, f32, f32, f32)]) -> 
     })
 }
 
+/// 逐字形覆盖掩码：返回与 `t.text.chars()` 一一对应的 bool 切片，true 表示该
+/// 字形的估算包围盒与某个不透明浮层面板相交（应透明隐藏），false 保留可见。
+///
+/// 为什么必须逐字而非整段：Tooltip/Popover 只盖住一行文字的局部时，
+/// `text_covered_by` 的整段判定会把整条 TextDraw 全部剔除——气泡外的文字
+/// 也一起消失（用户反馈「把后面的文字全部挡完了」）。改为按字符累加估算
+/// 宽度（与 `text_visual_box` 同口径：ASCII≈0.6×size / 其他≈1×size，纵向
+/// 整行盒 y..y+line_height），逐字判断，绘制端据此只把命中的字形设透明。
+/// 多行文本按 `\n` 重置 x 并下移一行，换行符本身永不可见故标 false。
+pub(crate) fn text_cover_mask(t: &TextDraw, covers: &[(f32, f32, f32, f32)]) -> Vec<bool> {
+    if covers.is_empty() {
+        return Vec::new();
+    }
+    let line_h = if t.line_height > 0.0 {
+        t.line_height
+    } else {
+        t.size * 1.35
+    };
+    let mut mask = Vec::with_capacity(t.text.chars().count());
+    let mut cx = t.x;
+    let mut cy = t.y;
+    for ch in t.text.chars() {
+        if ch == '\n' {
+            mask.push(false);
+            cx = t.x;
+            cy += line_h;
+            continue;
+        }
+        let cw = if ch.is_ascii() { t.size * 0.6 } else { t.size };
+        let hit = covers.iter().any(|&(ux, uy, uw, uh)| {
+            cx < ux + uw && cx + cw > ux && cy < uy + uh && cy + line_h > uy
+        });
+        mask.push(hit);
+        cx += cw;
+    }
+    mask
+}
+
+/// 按覆盖掩码把文本切成连续段，供绘制端 `set_rich_text` 逐段设色。
+/// 返回 (子串, 是否被覆盖)，相邻同状态合并；切片落在字符边界上（按 char_indices）。
+/// 空掩码返回整段 false（走普通 set_text 快路径）。
+pub(crate) fn cover_segments<'a>(text: &'a str, covered: &[bool]) -> Vec<(&'a str, bool)> {
+    if covered.is_empty() {
+        return vec![(text, false)];
+    }
+    let mut segs = Vec::new();
+    let mut byte_start = 0usize;
+    let mut ci = 0usize;
+    let mut cur = covered.first().copied().unwrap_or(false);
+    for (off, _) in text.char_indices() {
+        if ci >= covered.len() {
+            break;
+        }
+        let hid = covered[ci];
+        if hid != cur {
+            segs.push((&text[byte_start..off], cur));
+            byte_start = off;
+            cur = hid;
+        }
+        ci += 1;
+    }
+    segs.push((&text[byte_start..], cur));
+    segs
+}
+
 /// 视口居中浮层左上角（与 Skia placeCentered 对齐）。
 pub(crate) fn place_centered(pw: f32, ph: f32, avail_w: f32, avail_h: f32) -> (f32, f32) {
     let pw = pw.min(avail_w);
@@ -381,6 +446,12 @@ pub(crate) struct TextDraw {
     /// letter-spacing 字间距（像素，0=无间距）。cosmic-text Attrs 以 EM 为单位，
     /// 绘制端换算成 px/size；纳入 text_sig 触发重新 shape。
     pub(crate) letter_spacing: f32,
+    /// 逐字形覆盖掩码：与 text.chars() 一一对应，true 表示该字被不透明浮层面板
+    /// 盖住、绘制端须设透明色。空表示无覆盖走快路径。
+    /// **字形级而非整段级**：气泡只盖住一行文字的一部分时只隐藏被盖住的字，
+    /// 其余字原位保留（旧实现整段剔除会抹掉气泡外所有文字）。
+    /// 纳入 text_sig：掩码变化（浮层开合）须重新 shape 以刷新 glyph.color_opt。
+    pub(crate) covered: Vec<bool>,
 }
 
 /// object-fit：图片如何映射进布局盒（与 Skia 端 image.go 语义一致）。
@@ -477,6 +548,14 @@ pub(crate) fn text_sig(t: &TextDraw) -> String {
                 "@sel{}:{}:{:02x}{:02x}{:02x}",
                 sel.start, sel.end, r, g, b
             ));
+        }
+    }
+    // 字形级覆盖掩码决定哪些 glyph 设透明色：浮层开合使掩码变化时须重新
+    // shape（刷新 glyph.color_opt），否则复用缓存会让变化不生效。
+    if !t.covered.is_empty() {
+        s.push_str("@cov");
+        for &c in &t.covered {
+            s.push(if c { '1' } else { '0' });
         }
     }
     s
@@ -2044,6 +2123,7 @@ impl DisplayList {
                         strikethrough: my_tinh.strikethrough,
                         underline: my_tinh.underline,
                         letter_spacing: my_tinh.letter_spacing,
+                        covered: Vec::new(),
                     });
                     // 行盒顶部 + 字号 ≈ 基线（与 glyphon Metrics 口径近似）。
                     let baseline_y = y + size;
@@ -2487,23 +2567,23 @@ impl DisplayList {
         }
         // 不透明浮层面板遮挡下层文字：glyphon 统一在 quad 之后画所有文字，
         // 主树里落在面板矩形内的文字会透到面板上。收集第三遍浮层产出的
-        // 不透明 bg 矩形，剔除主树文字段中锚点被覆盖的项（浮层自身文字保留）。
+        // 不透明 bg 矩形，为主树文字逐字打覆盖掩码（浮层自身文字不打掩码）。
+        //
+        // 字形级而非整段级：旧实现用 text_covered_by 命中即把整条 TextDraw
+        // 删除，气泡只盖住一行的一部分时，气泡外的文字也一起消失（用户反馈
+        // 「把后面的文字全部挡完了」）。现在只把真正落在面板内的字形标为
+        // 透明，其余文字原位保留。
         let covers: Vec<(f32, f32, f32, f32)> = dl.shapes[content_shape_start..]
             .iter()
             .filter(|s| s.bg_present && s.alpha >= 0.85 && s.w > 0.0 && s.h > 0.0)
             .map(|s| (s.x, s.y, s.w, s.h))
             .collect();
         if !covers.is_empty() {
-            let mut kept = Vec::with_capacity(dl.texts.len());
-            for (i, t) in dl.texts.drain(..).enumerate() {
-                let hidden = i >= main_text_start
-                    && i < content_text_start
-                    && text_covered_by(&t, &covers);
-                if !hidden {
-                    kept.push(t);
+            for (i, t) in dl.texts.iter_mut().enumerate() {
+                if i >= main_text_start && i < content_text_start {
+                    t.covered = text_cover_mask(t, &covers);
                 }
             }
-            dl.texts = kept;
         }
         // 帧结束：淘汰本帧未出现的槽（滚出视口 / 删除的子树）。
         cache.emit.end_frame();
@@ -2819,6 +2899,7 @@ mod text_sig_tests {
             strikethrough: false,
             underline: false,
             letter_spacing: 0.0,
+            covered: Vec::new(),
         }
     }
 
@@ -3040,6 +3121,7 @@ mod overlay_tests {
             strikethrough: false,
             underline: false,
             letter_spacing: 0.0,
+            covered: Vec::new(),
         };
 
         // 锚点在面板左边界(100)之外，但字形延伸进面板——核心回归。
@@ -3059,6 +3141,54 @@ mod overlay_tests {
             !text_covered_by(&outside, &panel),
             "与面板无交集的文字不能被剔除"
         );
+    }
+
+    /// 字形级掩码：面板只压住文字右半段时，只有落在面板内的字被标记，
+    /// 左侧字保持可见。回归「气泡只盖一部分却把整行文字全抹掉」。
+    #[test]
+    fn cover_mask_only_marks_glyphs_inside_panel() {
+        let panel = [(100.0, 100.0, 40.0, 30.0)]; // x:100..140
+        // 10 个 ASCII 字，size=10 → 每字宽 6px，起点 x=70：
+        // 字 0..4 在 70..100（面板外），字 5..9 在 100..130（面板内）。
+        let t = TextDraw {
+            id: 1,
+            text: "ABCDEFGHIJ".into(),
+            x: 70.0,
+            y: 105.0,
+            size: 10.0,
+            color: (0, 0, 0),
+            clip: None,
+            spans: vec![],
+            selection: None,
+            family: None,
+            weight: None,
+            line_height: 0.0,
+            alpha: 1.0,
+            align: 0,
+            multiline: false,
+            strikethrough: false,
+            underline: false,
+            letter_spacing: 0.0,
+            covered: Vec::new(),
+        };
+        let mask = text_cover_mask(&t, &panel);
+        assert_eq!(mask.len(), 10, "掩码逐字等长");
+        assert_eq!(&mask[..5], &[false; 5], "面板左侧 5 字必须可见");
+        assert_eq!(&mask[5..], &[true; 5], "面板内 5 字应被标覆盖");
+        assert!(text_covered_by(&t, &panel), "整段相交判定仍为真（供兼容）");
+    }
+
+    /// cover_segments：把逐字掩码合并成连续段，透明段只覆盖命中字形，
+    /// 保证绘制端 set_rich_text 不改变字形数量与位置。
+    #[test]
+    fn cover_segments_merge_runs_on_char_boundaries() {
+        let segs = cover_segments("ABCDE", &[false, false, true, true, false]);
+        assert_eq!(segs, vec![("AB", false), ("CD", true), ("E", false)]);
+        // CJK 多字节字符按 char 边界切片，不能 panic。
+        let segs = cover_segments("你a好", &[true, false, true]);
+        assert_eq!(segs, vec![("你", true), ("a", false), ("好", true)]);
+        // 空掩码走整段快路径。
+        assert_eq!(cover_segments("abc", &[]), vec![("abc", false)]);
     }
 
     /// 集成回归：不透明浮层面板（popover/tooltip）覆盖的主树文字必须被剔除。
@@ -3083,10 +3213,11 @@ mod overlay_tests {
         };
         // 主树标题文字，绝对定位在 (20,20)，单行。
         let title = mk_text(4002, "08 Tooltip 标题文字", "20", "20");
-        // popover 浮层：absolute 覆盖 (0,0)-(400,200)，bg 不透明，无 anchor → emit 用布局原点。
+        // popover 浮层：absolute 覆盖 (100,0)-(200,60)，只压住标题文字的右半段，
+        // bg 不透明，无 anchor → emit 用布局原点。左半段文字应继续保持可见。
         let panel = hit_node(4003, "popover", &[
-            ("width", "400"), ("height", "200"),
-            ("bg", "#1e1e1ef2"), ("position", "absolute"), ("left", "0"), ("top", "0"),
+            ("width", "100"), ("height", "60"),
+            ("bg", "#1e1e1ef2"), ("position", "absolute"), ("left", "100"), ("top", "0"),
         ], &[], vec![mk_text(4004, "提示气泡内容", "10", "40")]);
         let root = SceneNode {
             typ: NodeType::Div, kind: "div".into(), id: String::new(), nid: 4000,
@@ -3096,10 +3227,15 @@ mod overlay_tests {
         let dl = DisplayList::from_scene(&root, 800.0, 600.0, &mut crate::layout::LayoutCache::new());
         assert!(dl.shapes.iter().any(|ss| ss.bg_present && ss.alpha >= 0.85),
             "应有不透明浮层面板 shape");
-        assert!(dl.texts.iter().all(|t| t.id != 4002),
-            "被浮层面板覆盖的主树文字应被剔除: {:?}",
-            dl.texts.iter().filter(|t| t.id == 4002).map(|t| (t.x, t.y)).collect::<Vec<_>>());
-        assert!(dl.texts.iter().any(|t| t.id == 4004), "浮层自身文字应保留");
+        // 字形级：被覆盖的主树文字仍保留在列表里（不再整段删除），
+        // 只有真正落在面板矩形内的字形被标掩码。
+        let t = dl.texts.iter().find(|t| t.id == 4002).expect("主树文字应保留");
+        assert_eq!(t.covered.len(), t.text.chars().count(), "掩码逐字对齐");
+        assert!(t.covered.iter().any(|&c| c), "落在面板内的字应被标覆盖");
+        assert!(t.covered.iter().any(|&c| !c), "面板外的字必须保持可见（不再整段抹除）");
+        assert!(dl.texts.iter().any(|t| t.id == 4004), "浮层自身文字应保留且无掩码");
+        assert!(dl.texts.iter().find(|t| t.id == 4004).unwrap().covered.is_empty(),
+            "浮层自身文字不应被标覆盖");
     }
 
     /// Tooltip 浮层(gx-role=tooltip)必须与 popover 共用锚点浮层协议：
@@ -3408,6 +3544,7 @@ mod selection_tests {
             strikethrough: false,
             underline: false,
             letter_spacing: 0.0,
+            covered: Vec::new(),
         };
         let mut a = base.clone();
         let mut b = base;
@@ -3500,6 +3637,7 @@ mod selection_tests {
             strikethrough: false,
             underline: false,
             letter_spacing: 0.0,
+            covered: Vec::new(),
         };
         let mut mono = base.clone();
         mono.family = Some("DejaVu Sans Mono".into());
@@ -4081,3 +4219,4 @@ mod wrap_integration_tests {
         assert!(text.contains('\n'), "窄盒应折行");
     }
 }
+

@@ -218,6 +218,7 @@ mod tests {
             strikethrough: false,
             underline: false,
             letter_spacing: 0.0,
+            covered: Vec::new(),
         }
     }
 

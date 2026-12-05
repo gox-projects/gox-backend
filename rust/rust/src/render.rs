@@ -1364,8 +1364,35 @@ impl Renderer {
                     attrs
                 };
                 if t.spans.is_empty() {
-                    // 快路径：普通单色文字，颜色走 TextArea.default_color。
-                    b.set_text(&mut self.font_system, &t.text, &attrs, Shaping::Advanced);
+                    if t.covered.iter().any(|&c| c) {
+                        // 字形级覆盖（Tooltip/Popover 面板只盖住一行的一部分）：
+                        // 按掩码把文本切成段，被覆盖段用透明色 glyph.color_opt，
+                        // 其余段沿用 attrs（None→走 default_color）。同一份 buffer、
+                        // 同一批字形，位置与布局完全不变，只是被盖住的字透明——
+                        // 不再整段删除，气泡外的文字照常显示。
+                        let transparent = Color::rgba(0, 0, 0, 0);
+                        let styled: Vec<(&str, Attrs)> = cover_segments(&t.text, &t.covered)
+                            .into_iter()
+                            .map(|(seg, hidden)| {
+                                let seg_attrs = if hidden {
+                                    attrs.clone().color(transparent)
+                                } else {
+                                    attrs.clone()
+                                };
+                                (seg, seg_attrs)
+                            })
+                            .collect();
+                        b.set_rich_text(
+                            &mut self.font_system,
+                            styled,
+                            &attrs,
+                            Shaping::Advanced,
+                            None,
+                        );
+                    } else {
+                        // 快路径：普通单色文字，颜色走 TextArea.default_color。
+                        b.set_text(&mut self.font_system, &t.text, &attrs, Shaping::Advanced);
+                    }
                     b.shape_until_scroll(&mut self.font_system, false);
                 } else {
                     // 统一渐变文字：按 ch 分段逐 span 着色。段内颜色编进 Attrs，
@@ -2427,6 +2454,44 @@ mod parity_tests {
     use crate::binprotocol::NodeType;
     use crate::scene::SceneNode;
 
+    /// 字形级覆盖：set_rich_text 分段着色后，只有命中段的 glyph.color_opt
+    /// 是透明色，其余段为 None（走 default_color）。回归「气泡只盖一半却把
+    /// 整段文字全抹掉」——若可见段也被着色，说明分段逻辑错误。
+    #[test]
+    fn cover_segments_keep_visible_glyphs_default_color() {
+        let mut fs = FontSystem::new();
+        let mut b = Buffer::new(&mut fs, Metrics::new(13.0, 17.55));
+        b.set_size(&mut fs, None, None);
+        let attrs = Attrs::new().family(Family::SansSerif);
+        let text = "ABCDEFGHIJ";
+        let covered = [false, false, false, false, false, true, true, true, true, true];
+        let transparent = Color::rgba(0, 0, 0, 0);
+        let styled: Vec<(&str, Attrs)> = cover_segments(text, &covered)
+            .into_iter()
+            .map(|(seg, hidden)| {
+                let a = if hidden { attrs.clone().color(transparent) } else { attrs.clone() };
+                (seg, a)
+            })
+            .collect();
+        assert_eq!(styled, vec![
+            ("ABCDE", attrs.clone()),
+            ("FGHIJ", attrs.clone().color(transparent)),
+        ], "分段应按字符边界切成 可见/透明 两段");
+        b.set_rich_text(&mut fs, styled, &attrs, Shaping::Advanced, None);
+        b.shape_until_scroll(&mut fs, false);
+        let colors: Vec<Option<(u8,u8,u8,u8)>> = b.layout_runs()
+            .flat_map(|r| r.glyphs.iter().map(|g| g.color_opt.map(|c| (c.r(),c.g(),c.b(),c.a()))))
+            .collect();
+        assert_eq!(colors.len(), 10, "字形数应等于字符数");
+        for (i, c) in colors.iter().enumerate() {
+            if i < 5 {
+                assert!(c.is_none(), "可见段第 {} 字应走 default_color(None), 实际 {:?}", i, c);
+            } else {
+                assert_eq!(*c, Some((0,0,0,0)), "透明段第 {} 字应为透明, 实际 {:?}", i, c);
+            }
+        }
+    }
+
     /// 回归：glyphon 0.9 的 TextBounds 必须是绝对屏幕坐标。overflow 容器内的
     /// 文本（clip 非全屏、x/y 较大）其 bounds 必须实际覆盖 glyph 的绝对坐标，
     /// 否则 prepare 阶段 `x > bounds_max` 会把字形全部剔除（GPU 离屏丢字根因）。
@@ -2732,6 +2797,7 @@ mod parity_tests {
             strikethrough: false,
             underline: false,
             letter_spacing: 0.0,
+            covered: Vec::new(),
         };
         assert!(!text_sig(&t).contains("@w"));
         t.weight = Some(700);
