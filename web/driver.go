@@ -63,6 +63,11 @@ type Driver interface {
 	VideoControl(e ElemID, op, value string)
 	// VideoState 读 video 元素的实时播放状态。ok=false 表示元素无效/非 video。
 	VideoState(e ElemID) (VideoStateData, bool)
+	// AudioControl 对 audio 元素执行命令式播放控制。op 取值见 audioControl* 常量。
+	// js 驱动调 HTMLAudioElement 的对应方法与属性；mem 驱动镜像到 AudioStateData。
+	AudioControl(e ElemID, op, value string)
+	// AudioState 读 audio 元素的实时播放状态。ok=false 表示元素无效/非 audio。
+	AudioState(e ElemID) (AudioStateData, bool)
 }
 
 // VideoControl 操作码（对齐 VideoHandle 的写方法与 gxvideo Prop*）。
@@ -79,6 +84,30 @@ const (
 
 // VideoStateData 是驱动层读回的 video 实时状态，字段对齐 scene.VideoState。
 type VideoStateData struct {
+	CurrentTime  float64
+	Duration     float64
+	Volume       float64
+	PlaybackRate float64
+	Paused       bool
+	Ended        bool
+	Muted        bool
+	Loop         bool
+}
+
+// AudioControl 操作码（对齐 AudioHandle 的写方法与 gxaudio Prop*）。
+const (
+	audioControlPlay   = "play"
+	audioControlPause  = "pause"
+	audioControlLoad   = "load"
+	audioControlSeek   = "seek"   // value=秒
+	audioControlMuted  = "muted"  // value=true/false
+	audioControlLoop   = "loop"   // value=true/false
+	audioControlRate   = "rate"   // value=倍率
+	audioControlVolume = "volume" // value=0..1
+)
+
+// AudioStateData 是驱动层读回的 audio 实时状态，字段对齐 scene.AudioState。
+type AudioStateData struct {
 	CurrentTime  float64
 	Duration     float64
 	Volume       float64

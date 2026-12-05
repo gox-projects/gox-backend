@@ -142,6 +142,8 @@ func (p *painter) paintWithLayout(root *scene.Node) {
 	// video 节点：确保解码器与当前树同步（src/playing 变化重建，消失的清理）。
 	// key 未变时是廉价的树遍历，多次调用（脏区分遍）无副作用。
 	videos.syncFromTree(root)
+	// audio 节点：确保播放器与当前树同步（无视觉输出，仅驱动进程与状态）。
+	audios.syncFromTree(root)
 	// 主树：按矩形逐个调用 Skia 绘制原语。
 	p.paintTree(root, defaultTextStyle())
 	// 浮层：按"普通内容 → 遮罩 → 浮层"补画，保证层级正确。

@@ -1115,6 +1115,78 @@ func (d *jsDriver) VideoState(e ElemID) (VideoStateData, bool) {
 	}, true
 }
 
+// AudioControl 对真实 <audio> 元素执行播放控制。与 video 同构：play() 的
+// Promise 用共享的 catch 吞掉，避免自动播放策略导致的未捕获异常。
+func (d *jsDriver) AudioControl(e ElemID, op, value string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	el := d.elements[e]
+	if el == nil || !strings.EqualFold(el.kind, "audio") {
+		return
+	}
+	v := el.v
+	switch op {
+	case audioControlPlay:
+		p := v.Call("play")
+		if p.Truthy() && p.Type() == js.TypeObject {
+			if !d.playCatchReady {
+				d.playCatch = js.FuncOf(func(this js.Value, args []js.Value) any { return nil })
+				d.playCatchReady = true
+			}
+			p.Call("catch", d.playCatch)
+		}
+	case audioControlPause:
+		v.Call("pause")
+	case audioControlLoad:
+		v.Call("load")
+	case audioControlSeek:
+		f, _ := strconv.ParseFloat(value, 64)
+		if f >= 0 {
+			v.Set("currentTime", f)
+		}
+	case audioControlMuted:
+		v.Set("muted", value == "true" || value == "1")
+	case audioControlLoop:
+		v.Set("loop", value == "true" || value == "1")
+	case audioControlRate:
+		f, _ := strconv.ParseFloat(value, 64)
+		if f > 0 {
+			v.Set("playbackRate", f)
+		}
+	case audioControlVolume:
+		f, _ := strconv.ParseFloat(value, 64)
+		if f >= 0 && f <= 1 {
+			v.Set("volume", f)
+		}
+	}
+}
+
+// AudioState 读真实 <audio> 元素的播放状态。
+func (d *jsDriver) AudioState(e ElemID) (AudioStateData, bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	el := d.elements[e]
+	if el == nil || !strings.EqualFold(el.kind, "audio") {
+		return AudioStateData{}, false
+	}
+	v := el.v
+	dur := v.Get("duration")
+	duration := 0.0
+	if dur.Type() == js.TypeNumber {
+		duration = dur.Float() // NaN（元数据未就绪）时保持 0
+	}
+	return AudioStateData{
+		CurrentTime:  v.Get("currentTime").Float(),
+		Duration:     duration,
+		Volume:       v.Get("volume").Float(),
+		PlaybackRate: v.Get("playbackRate").Float(),
+		Paused:       v.Get("paused").Bool(),
+		Ended:        v.Get("ended").Bool(),
+		Muted:        v.Get("muted").Bool(),
+		Loop:         v.Get("loop").Bool(),
+	}, true
+}
+
 func (d *jsDriver) CanvasCmds(e ElemID, cmdsJSON string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()

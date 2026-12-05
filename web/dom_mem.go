@@ -45,6 +45,8 @@ type memElem struct {
 	// video 命令式状态镜像：native 下没有真实播放器，VideoControl 改这里，
 	// VideoState 读这里，供 ref VideoHandle 端到端断言。
 	video VideoStateData
+	// audio 命令式状态镜像（同 video，供 ref AudioHandle native 断言）。
+	audio AudioStateData
 }
 
 type memRect struct{ x, y, w, h float32; ok bool }
@@ -399,6 +401,63 @@ func (d *memDriver) SetVideoState(e ElemID, st VideoStateData) {
 	defer d.mu.Unlock()
 	if el := d.elements[e]; el != nil {
 		el.video = st
+	}
+}
+
+// AudioControl 改内存镜像的播放状态（同 VideoControl）。
+func (d *memDriver) AudioControl(e ElemID, op, value string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	el := d.elements[e]
+	if el == nil || !strings.EqualFold(el.kind, "audio") {
+		return
+	}
+	f, _ := strconv.ParseFloat(value, 64)
+	switch op {
+	case audioControlPlay:
+		el.audio.Paused = false
+	case audioControlPause:
+		el.audio.Paused = true
+	case audioControlLoad:
+		el.audio.CurrentTime = 0
+		el.audio.Ended = false
+		el.audio.Paused = true
+		if el.audio.PlaybackRate == 0 {
+			el.audio.PlaybackRate = 1
+		}
+	case audioControlSeek:
+		el.audio.CurrentTime = f
+		el.audio.Ended = false
+	case audioControlMuted:
+		el.audio.Muted = value == "true" || value == "1"
+	case audioControlLoop:
+		el.audio.Loop = value == "true" || value == "1"
+	case audioControlRate:
+		if f > 0 {
+			el.audio.PlaybackRate = f
+		}
+	case audioControlVolume:
+		el.audio.Volume = f
+	}
+}
+
+// AudioState 读内存镜像的播放状态。ok=false 表示元素无效/非 audio。
+func (d *memDriver) AudioState(e ElemID) (AudioStateData, bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	el := d.elements[e]
+	if el == nil || !strings.EqualFold(el.kind, "audio") {
+		return AudioStateData{}, false
+	}
+	return el.audio, true
+}
+
+// SetAudioState 测试辅助：直接注入镜像的播放状态。
+func (d *memDriver) SetAudioState(e ElemID, st AudioStateData) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if el := d.elements[e]; el != nil {
+		el.audio = st
 	}
 }
 

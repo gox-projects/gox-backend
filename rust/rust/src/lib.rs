@@ -42,6 +42,7 @@ mod style;
 mod text_effects;
 mod util;
 mod video;
+mod audio;
 mod wrap;
 // 平台 SurfaceProvider（阶段 5/6）：由外部宿主（NDK/JNI、iOS 工程、浏览器
 // JS glue）构造与消费，本 crate 内部（除测试）不构造——抑制 dead_code。
@@ -1153,6 +1154,20 @@ impl winit::application::ApplicationHandler<GxEvent> for WinitApp {
                     };
                     fire(&self.cb, &self.cb_ctx, &ev.to_json());
                 }
+                // audio 事件（state/meta/time）：播放器线程产出，同构回传 Host。
+                for ae in audio::take_events() {
+                    let ev = protocol::InputEvent {
+                        kind: ae.kind,
+                        node_id: ae.node_id,
+                        event: String::new(),
+                        text: ae.text,
+                        x: 0.0,
+                        y: 0.0,
+                        mods: String::new(),
+                        ..Default::default()
+                    };
+                    fire(&self.cb, &self.cb_ctx, &ev.to_json());
+                }
                 if self.probe && !self.first_frame_done {
                     self.first_frame_done = true;
                     let t_first = std::time::Instant::now();
@@ -1781,6 +1796,20 @@ pub extern "C" fn gx_video_state(node_id: *const c_char) -> *mut c_char {ffi_gua
     }
     let id = unsafe { CStr::from_ptr(node_id) }.to_string_lossy();
     let json = video::state_json(&id).unwrap_or_default();
+    match CString::new(json) {
+        Ok(c) => c.into_raw(),
+        Err(_) => CString::default().into_raw(),
+    }
+})}
+
+/// audio 节点实时播放状态 JSON（供 ref AudioHandle）。空串表示无播放器。
+#[no_mangle]
+pub extern "C" fn gx_audio_state(node_id: *const c_char) -> *mut c_char {ffi_guard!(std::ptr::null_mut(), {
+    if node_id.is_null() {
+        return CString::default().into_raw();
+    }
+    let id = unsafe { CStr::from_ptr(node_id) }.to_string_lossy();
+    let json = audio::state_json(&id).unwrap_or_default();
     match CString::new(json) {
         Ok(c) => c.into_raw(),
         Err(_) => CString::default().into_raw(),

@@ -596,6 +596,44 @@ func parseVideoStateJSON(raw string) (scene.VideoState, bool) {
 	}, true
 }
 
+// AudioState 实现 app.AudioStater：从 Rust 播放器读 audio 节点实时播放状态。
+func (w *Window) AudioState(id scene.NodeID) (scene.AudioState, bool) {
+	if w.handle == nil || id == scene.NoNode {
+		return scene.AudioState{}, false
+	}
+	return parseAudioStateJSON(cAudioState(id.String()))
+}
+
+// parseAudioStateJSON 解析 Rust gx_audio_state 返回的 JSON；空串/非法 JSON 降级 ok=false。
+func parseAudioStateJSON(raw string) (scene.AudioState, bool) {
+	if raw == "" {
+		return scene.AudioState{}, false
+	}
+	var d struct {
+		CurrentTime  float64 `json:"currentTime"`
+		Duration     float64 `json:"duration"`
+		Volume       float64 `json:"volume"`
+		PlaybackRate float64 `json:"playbackRate"`
+		Paused       bool    `json:"paused"`
+		Ended        bool    `json:"ended"`
+		Muted        bool    `json:"muted"`
+		Loop         bool    `json:"loop"`
+	}
+	if err := json.Unmarshal([]byte(raw), &d); err != nil {
+		return scene.AudioState{}, false
+	}
+	return scene.AudioState{
+		CurrentTime:  d.CurrentTime,
+		Duration:     d.Duration,
+		Volume:       d.Volume,
+		PlaybackRate: d.PlaybackRate,
+		Paused:       d.Paused,
+		Ended:        d.Ended,
+		Muted:        d.Muted,
+		Loop:         d.Loop,
+	}, true
+}
+
 // SetIMEAllowed 按焦点开关 IME（P1-3）：应用只在文本输入节点获焦时传 true，
 // 失焦传 false。旧版建窗即全窗口开启 IME，画布/按钮焦点也吞键、候选窗乱飘。
 // 这是命令式下发（Go→Rust），与 IME 事件回投（Rust→Go）是两个方向。

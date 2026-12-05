@@ -1015,6 +1015,46 @@ impl DisplayList {
         collect_videos(root, &mut vspecs);
         crate::video::sync(&vspecs);
 
+        // audio 原语：与 video 同构，收集 audio 节点的播放意图并同步播放器进程。
+        fn collect_audios(
+            n: &crate::scene::SceneNode,
+            out: &mut Vec<(String, crate::audio::AudioSpec)>,
+        ) {
+            if !n.kind.eq_ignore_ascii_case("audio") {
+                for c in &n.children { collect_audios(c, out); }
+                return;
+            }
+            let aid = if !n.id.is_empty() {
+                n.id.clone()
+            } else if n.nid != 0 {
+                n.nid.to_string()
+            } else {
+                String::new()
+            };
+            if !aid.is_empty() {
+                let g = |k: &str| n.props.get(k).map(|s| s.as_str()).unwrap_or("");
+                let truthy = |k: &str| matches!(g(k), "true" | "1");
+                out.push((
+                    aid,
+                    crate::audio::AudioSpec {
+                        src: g("src").to_string(),
+                        playback_id: g("playback-id").to_string(),
+                        seek: g("seek-to").to_string(),
+                        playing: truthy("playing"),
+                        autoplay: truthy("autoplay"),
+                        loop_: truthy("loop"),
+                        muted: truthy("muted"),
+                        volume: crate::audio::parse_volume(g("volume")),
+                        rate: crate::audio::parse_rate(g("playback-rate")),
+                    },
+                ));
+            }
+            for c in &n.children { collect_audios(c, out); }
+        }
+        let mut aspecs = Vec::new();
+        collect_audios(root, &mut aspecs);
+        crate::audio::sync(&aspecs);
+
         // ---- 布局缓存（layout.rs）：签名命中复用上帧 Taffy 树，跳过 build+compute ----
         let sig = crate::layout::layout_signature(root, avail_w, avail_h);
         if cache.sig == sig && cache.tree.is_some() {

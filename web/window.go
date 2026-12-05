@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	app "github.com/robertpanvip/gox-core/runtime/app"
+	gxaudio "github.com/robertpanvip/gox-core/runtime/audio"
 	gxdownload "github.com/robertpanvip/gox-core/runtime/download"
 	scene "github.com/robertpanvip/gox-core/runtime/scene"
 	gxvideo "github.com/robertpanvip/gox-core/runtime/video"
@@ -369,6 +370,31 @@ func (w *Window) VideoState(id scene.NodeID) (scene.VideoState, bool) {
 	}, true
 }
 
+// AudioState 实现 app.AudioStater：audio 节点 ref 的实时状态读取入口。
+// 读真实 HTMLAudioElement（js）或镜像（mem）的播放状态，供 ref AudioHandle 用。
+func (w *Window) AudioState(id scene.NodeID) (scene.AudioState, bool) {
+	w.mu.Lock()
+	m := w.nodes[id]
+	w.mu.Unlock()
+	if m == nil || !strings.EqualFold(m.kind, gxaudio.Kind) {
+		return scene.AudioState{}, false
+	}
+	d, ok := w.driver.AudioState(m.elem)
+	if !ok {
+		return scene.AudioState{}, false
+	}
+	return scene.AudioState{
+		CurrentTime:  d.CurrentTime,
+		Duration:     d.Duration,
+		Volume:       d.Volume,
+		PlaybackRate: d.PlaybackRate,
+		Paused:       d.Paused,
+		Ended:        d.Ended,
+		Muted:        d.Muted,
+		Loop:         d.Loop,
+	}, true
+}
+
 // NewDownloadSink 实现 app.DownloadSinkProvider（可选落盘能力）。
 // 返回一个全新的 Web 落盘 sink：js 版用 StreamSaver 把字节流写进浏览器下载器，
 // native 版为可断言的内存镜像。下载引擎通过 DownloadManager.SetSinkProvider(win)
@@ -428,6 +454,48 @@ func (w *Window) applyVideoPropLocked(m *mirrorNode, key, value string) bool {
 		return false
 	}
 	w.driver.VideoControl(m.elem, op, val)
+	return true
+}
+
+// audioControlForProp 把 GX audio 语义属性映射为驱动控制操作（与 video 同构）。
+func audioControlForProp(key, value string) (op, val string, ok bool) {
+	switch key {
+	case gxaudio.PropPlaying:
+		if strings.EqualFold(value, "true") || value == "1" {
+			return audioControlPlay, "", true
+		}
+		return audioControlPause, "", true
+	case gxaudio.PropAutoplay:
+		if strings.EqualFold(value, "true") || value == "1" {
+			return audioControlPlay, "", true
+		}
+		return "", "", false
+	case gxaudio.PropSeekTo:
+		return audioControlSeek, value, true
+	case gxaudio.PropMuted:
+		return audioControlMuted, value, true
+	case gxaudio.PropLoop:
+		return audioControlLoop, value, true
+	case gxaudio.PropRate:
+		return audioControlRate, value, true
+	case gxaudio.PropVolume:
+		return audioControlVolume, value, true
+	case gxaudio.PropPlaybackID:
+		return audioControlLoad, "", true
+	}
+	return "", "", false
+}
+
+// applyAudioPropLocked 若 m 是 audio 节点且 key 是播放控制属性，走命令式通道。
+func (w *Window) applyAudioPropLocked(m *mirrorNode, key, value string) bool {
+	if m == nil || !strings.EqualFold(m.kind, gxaudio.Kind) {
+		return false
+	}
+	op, val, ok := audioControlForProp(key, value)
+	if !ok {
+		return false
+	}
+	w.driver.AudioControl(m.elem, op, val)
 	return true
 }
 
@@ -698,8 +766,8 @@ func (w *Window) buildLocked(n *scene.Node, parent ElemID, before ElemID) ElemID
 		if s == "" {
 			continue
 		}
-		// video 播放控制属性走命令式通道（play/pause/seek/...），其余仍写 DOM 属性。
-		if w.applyVideoPropLocked(m, k, s) {
+		// video/audio 播放控制属性走命令式通道（play/pause/seek/...），其余仍写 DOM 属性。
+		if w.applyVideoPropLocked(m, k, s) || w.applyAudioPropLocked(m, k, s) {
 			m.attrs[k] = s
 			continue
 		}
@@ -851,8 +919,8 @@ func (w *Window) applyChangesLocked(changes []scene.Change, root *scene.Node) {
 				continue
 			}
 			s := scalarString(c.Value)
-			// video 播放控制属性走命令式通道。
-			if w.applyVideoPropLocked(m, c.Key, s) {
+			// video/audio 播放控制属性走命令式通道。
+			if w.applyVideoPropLocked(m, c.Key, s) || w.applyAudioPropLocked(m, c.Key, s) {
 				m.attrs[c.Key] = s
 				continue
 			}
