@@ -91,10 +91,11 @@ type videoDecoder struct {
 	loop, muted             bool
 	seek                    float64
 
-	mu     sync.RWMutex
-	front  *videoFrame
-	paused bool
-	stopped bool
+	mu       sync.RWMutex
+	front    *videoFrame
+	paused   bool
+	stopped  bool
+	duration float64 // probe 到的总时长（秒），供 ref 状态查询
 
 	cmd    *exec.Cmd
 	cancel chan struct{}
@@ -200,6 +201,9 @@ func (d *videoDecoder) run() {
 	defer close(d.done)
 
 	w, h, duration, fps := d.probe()
+	d.mu.Lock()
+	d.duration = duration
+	d.mu.Unlock()
 	meta := gxvideo.Meta{Duration: duration, W: w, H: h}
 	d.emit(gxvideo.EventMeta, gxvideo.EncodeMeta(meta))
 	if w <= 0 || h <= 0 {
@@ -295,6 +299,19 @@ func (d *videoDecoder) currentFrame() (videoFrame, bool) {
 		return videoFrame{}, false
 	}
 	return *d.front, true
+}
+
+// state 返回解码器当前的播放状态快照，供 ref VideoHandle 读取。
+func (d *videoDecoder) state() (pts, duration float64, paused, ended bool) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if d.front != nil {
+		pts = d.front.pts
+	}
+	duration = d.duration
+	paused = d.paused
+	ended = d.stopped && d.front == nil
+	return
 }
 
 // setPaused 暂停/恢复（仅切标志，不碰进程）。

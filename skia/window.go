@@ -54,8 +54,9 @@ type Window struct {
 }
 
 var (
-	_ app.Window  = (*Window)(nil) // 满足 host 后端契约
-	_ app.Focuser = (*Window)(nil) // 可选焦点能力：记录焦点目标供 GUI 集成层消费
+	_ app.Window      = (*Window)(nil) // 满足 host 后端契约
+	_ app.Focuser     = (*Window)(nil) // 可选焦点能力：记录焦点目标供 GUI 集成层消费
+	_ app.VideoStater = (*Window)(nil) // 可选 video 状态能力：ref getVideo 读实时值
 )
 
 // NewWindow 创建一个 Skia 后端实例。零配置，Open 时按 WindowConfig 分配画布。

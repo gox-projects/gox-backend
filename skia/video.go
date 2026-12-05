@@ -116,6 +116,36 @@ func (m *videoManager) frameFor(id scene.NodeID) (videoFrame, bool) {
 	return dec.currentFrame()
 }
 
+// stateFor 返回节点对应解码器的播放状态，供 ref VideoHandle 读取。
+// 无解码器时 ok=false，Element 回退到从 Props 还原控制意图。
+func (m *videoManager) stateFor(id scene.NodeID) (scene.VideoState, bool) {
+	m.mu.Lock()
+	key, ok := m.byNode[id]
+	var dec *videoDecoder
+	if ok {
+		dec = m.streams[key]
+	}
+	m.mu.Unlock()
+	if dec == nil {
+		return scene.VideoState{}, false
+	}
+	pts, duration, paused, ended := dec.state()
+	return scene.VideoState{
+		CurrentTime:  pts,
+		Duration:     duration,
+		Volume:       1,
+		PlaybackRate: 1,
+		Paused:       paused,
+		Ended:        ended,
+	}, true
+}
+
+// VideoState 实现 app.VideoStater：视频节点 ref 的实时状态读取入口。
+// 由 app.installElementCaps 按可选接口动态探测注入，无需 Window 额外字段。
+func (w *Window) VideoState(id scene.NodeID) (scene.VideoState, bool) {
+	return videos.stateFor(id)
+}
+
 func videoProp(m map[string]any, k string) string {
 	if m == nil {
 		return ""
