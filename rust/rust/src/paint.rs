@@ -60,17 +60,23 @@ pub(crate) fn is_content_overlay(n: &crate::scene::SceneNode) -> bool {
     is_popover(n) || is_modal(n) || is_portal(n)
 }
 
-/// 估算文本的字形包围盒 (x, y, w, h)：x 为绘制起点、y 为 baseline。
-/// 宽度按字符累加（CJK/全角约 1×size，ASCII 约 0.6×size）；高度取 baseline
-/// 上方约 0.82×size、下方约 0.2×size，覆盖常见字体的 ascender/descender。
+/// 估算文本占据的矩形 (x, y, w, h)：x 为绘制起点，y 为 **Taffy 行盒顶部**
+/// （不是 baseline——emit 里 TextDraw.y 直接取行盒顶部，glyphon 自行在行盒内
+/// 排基线）。宽度按字符累加（CJK/全角约 1×size，ASCII 约 0.6×size）；垂直方向
+/// 用整个行盒高度 line_height（缺省 1.35×size），覆盖行盒内所有字形。
+/// 回归：旧实现把 y 当 baseline 用 y-0.82s..y+0.2s，包围盒整体偏上一行，
+/// 气泡覆盖的字形落在盒外而漏剔（Tooltip/Popover 浮层被下层文字穿透）。
 pub(crate) fn text_visual_box(t: &TextDraw) -> (f32, f32, f32, f32) {
     let mut w = 0.0f32;
     for c in t.text.chars() {
         w += if c.is_ascii() { t.size * 0.6 } else { t.size };
     }
-    let top = t.y - t.size * 0.82;
-    let bottom = t.y + t.size * 0.2;
-    (t.x, top, w, (bottom - top).max(1.0))
+    let h = if t.line_height > 0.0 {
+        t.line_height
+    } else {
+        t.size * 1.35
+    };
+    (t.x, t.y, w, h.max(1.0))
 }
 
 /// 主树文字是否被不透明浮层面板覆盖（应剔除，避免 glyphon 把文字画在面板之上）。
@@ -3013,6 +3019,47 @@ mod overlay_tests {
             !text_covered_by(&outside, &panel),
             "与面板无交集的文字不能被剔除"
         );
+    }
+
+    /// 集成回归：不透明浮层面板（popover/tooltip）覆盖的主树文字必须被剔除。
+    /// 直接跑完整 from_scene 流程，覆盖 anchor 定位 + 三遍绘制 + 文字剔除整条链路，
+    /// 防止「纯函数单测通过但集成链路漏剔」的假绿。
+    #[test]
+    fn overlay_panel_hides_covered_main_text() {
+        use crate::binprotocol::NodeType;
+        use crate::scene::SceneNode;
+        let mk_text = |nid: u64, text: &str, left: &str, top: &str| SceneNode {
+            typ: NodeType::Text,
+            kind: "#text".into(),
+            id: String::new(),
+            nid,
+            text: text.into(),
+            props: [("font-size", "16"), ("color", "#ffffff"),
+                    ("white-space", "nowrap"), ("width", "200"),
+                    ("position", "absolute"), ("left", left), ("top", top)]
+                .into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            events: vec![],
+            children: vec![],
+        };
+        // 主树标题文字，绝对定位在 (20,20)，单行。
+        let title = mk_text(4002, "08 Tooltip 标题文字", "20", "20");
+        // popover 浮层：absolute 覆盖 (0,0)-(400,200)，bg 不透明，无 anchor → emit 用布局原点。
+        let panel = hit_node(4003, "popover", &[
+            ("width", "400"), ("height", "200"),
+            ("bg", "#1e1e1ef2"), ("position", "absolute"), ("left", "0"), ("top", "0"),
+        ], &[], vec![mk_text(4004, "提示气泡内容", "10", "40")]);
+        let root = SceneNode {
+            typ: NodeType::Div, kind: "div".into(), id: String::new(), nid: 4000,
+            text: String::new(), props: std::collections::HashMap::new(),
+            events: vec![], children: vec![title, panel],
+        };
+        let dl = DisplayList::from_scene(&root, 800.0, 600.0, &mut crate::layout::LayoutCache::new());
+        assert!(dl.shapes.iter().any(|ss| ss.bg_present && ss.alpha >= 0.85),
+            "应有不透明浮层面板 shape");
+        assert!(dl.texts.iter().all(|t| t.id != 4002),
+            "被浮层面板覆盖的主树文字应被剔除: {:?}",
+            dl.texts.iter().filter(|t| t.id == 4002).map(|t| (t.x, t.y)).collect::<Vec<_>>());
+        assert!(dl.texts.iter().any(|t| t.id == 4004), "浮层自身文字应保留");
     }
 
     /// Tooltip 浮层(gx-role=tooltip)必须与 popover 共用锚点浮层协议：
