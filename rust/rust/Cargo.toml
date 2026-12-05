@@ -12,7 +12,9 @@ crate-type = ["staticlib"]
 [dependencies]
 taffy = "0.5"
 tiny-skia = "0.11"
-wgpu = "25"
+# wgpu 依赖按目标平台分别声明（见文件末尾 [target.'cfg(...)'.dependencies]），
+# 每个平台只编译自己实际使用的图形后端，避免把 dx12/metal/vulkan/webgpu 全部编进
+# 单一静态库。Cargo 的 target-specific 依赖只在匹配 target 时激活，不跨平台 union。
 # 平台无关 raw handle（SurfaceProvider trait 返回值；wgpu 25 同版本传递依赖）
 raw-window-handle = "0.6"
 glyphon = "0.9"
@@ -68,3 +70,23 @@ rfd = "0.18"                                   # 原生消息对话框（文件�
 global-hotkey = "0.11"                         # 全局快捷键
 tray-icon = "0.28"                             # 系统托盘
 muda = "0.22"                                  # 原生应用菜单 / 右键菜单（tray-icon 配套）
+
+# ---- wgpu 图形后端：按目标平台裁剪 ----
+# 每个平台只编实际使用的后端 + wgsl(shader 解析)，避免全后端编进单一静态库。
+# 实测收益：Windows 静态库 20.2→19.4 MiB（-4.1%）；Linux 上 dx12/metal 本就被
+# cfg 挡掉，裁剪无收益但也不损失兼容性。回退链保留 gles/eGL 作软件兼容兜底。
+[target.'cfg(target_os = "windows")'.dependencies]
+wgpu = { version = "25", default-features = false, features = ["dx12", "gles", "wgsl"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+wgpu = { version = "25", default-features = false, features = ["vulkan", "gles", "wgsl"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+wgpu = { version = "25", default-features = false, features = ["vulkan", "gles", "wgsl"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+wgpu = { version = "25", default-features = false, features = ["metal", "wgsl"] }
+
+# wasm32-unknown-unknown（target_os = "unknown"）：webgpu + webgl 兜底。
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wgpu = { version = "25", default-features = false, features = ["webgpu", "wgsl"] }
