@@ -452,6 +452,10 @@ pub(crate) struct TextDraw {
     /// 其余字原位保留（旧实现整段剔除会抹掉气泡外所有文字）。
     /// 纳入 text_sig：掩码变化（浮层开合）须重新 shape 以刷新 glyph.color_opt。
     pub(crate) covered: Vec<bool>,
+    /// 不透明浮层面板矩形（画布绝对逻辑坐标 x,y,w,h），供绘制端用真实
+    /// 字形几何（glyph.x/w）判定逐字覆盖。`covered` 是 paint 层的估算掩码，
+    /// 字体度量不一致会误判边界字；绘制端优先用本字段重算真实掩码。
+    pub(crate) cover_rects: Vec<(f32, f32, f32, f32)>,
 }
 
 /// object-fit：图片如何映射进布局盒（与 Skia 端 image.go 语义一致）。
@@ -552,10 +556,18 @@ pub(crate) fn text_sig(t: &TextDraw) -> String {
     }
     // 字形级覆盖掩码决定哪些 glyph 设透明色：浮层开合使掩码变化时须重新
     // shape（刷新 glyph.color_opt），否则复用缓存会让变化不生效。
+    // 绘制端以 cover_rects（真实字形几何）为准，两者都纳入签名：浮层矩形
+    // 移动但估算掩码恰好不变时，仍须重新 shape 刷新真实几何判定结果。
     if !t.covered.is_empty() {
         s.push_str("@cov");
         for &c in &t.covered {
             s.push(if c { '1' } else { '0' });
+        }
+    }
+    if !t.cover_rects.is_empty() {
+        s.push_str("@covr");
+        for &(x, y, w, h) in &t.cover_rects {
+            s.push_str(&format!("{}:{}:{}:{};", x as i32, y as i32, w as i32, h as i32));
         }
     }
     s
@@ -2124,6 +2136,7 @@ impl DisplayList {
                         underline: my_tinh.underline,
                         letter_spacing: my_tinh.letter_spacing,
                         covered: Vec::new(),
+            cover_rects: Vec::new(),
                     });
                     // 行盒顶部 + 字号 ≈ 基线（与 glyphon Metrics 口径近似）。
                     let baseline_y = y + size;
@@ -2581,6 +2594,10 @@ impl DisplayList {
         if !covers.is_empty() {
             for (i, t) in dl.texts.iter_mut().enumerate() {
                 if i >= main_text_start && i < content_text_start {
+                    // 保存原始浮层矩形供绘制端用真实字形几何精算；paint 层估算
+                    // 掩码仅作兼容/无字体度量时的兜底（字宽估算与真实字体不一致
+                    // 会误判边界字，如气泡内的 "tip" 漏判穿透）。
+                    t.cover_rects = covers.clone();
                     t.covered = text_cover_mask(t, &covers);
                 }
             }
@@ -2900,6 +2917,7 @@ mod text_sig_tests {
             underline: false,
             letter_spacing: 0.0,
             covered: Vec::new(),
+            cover_rects: Vec::new(),
         }
     }
 
@@ -3122,6 +3140,7 @@ mod overlay_tests {
             underline: false,
             letter_spacing: 0.0,
             covered: Vec::new(),
+            cover_rects: Vec::new(),
         };
 
         // 锚点在面板左边界(100)之外，但字形延伸进面板——核心回归。
@@ -3170,6 +3189,7 @@ mod overlay_tests {
             underline: false,
             letter_spacing: 0.0,
             covered: Vec::new(),
+            cover_rects: Vec::new(),
         };
         let mask = text_cover_mask(&t, &panel);
         assert_eq!(mask.len(), 10, "掩码逐字等长");
@@ -3545,6 +3565,7 @@ mod selection_tests {
             underline: false,
             letter_spacing: 0.0,
             covered: Vec::new(),
+            cover_rects: Vec::new(),
         };
         let mut a = base.clone();
         let mut b = base;
@@ -3638,6 +3659,7 @@ mod selection_tests {
             underline: false,
             letter_spacing: 0.0,
             covered: Vec::new(),
+            cover_rects: Vec::new(),
         };
         let mut mono = base.clone();
         mono.family = Some("DejaVu Sans Mono".into());

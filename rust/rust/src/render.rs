@@ -15,6 +15,61 @@ use wgpu::{
     PresentMode, RequestAdapterOptions, SurfaceConfiguration, TextureFormat, TextureUsages,
 };
 
+/// 基于**真实字形几何**计算逐字覆盖掩码，供绘制端把被不透明浮层面板
+/// 盖住的字形设透明色。返回与 `text.chars()` 一一对应的 bool 切片。
+///
+/// 为何不用 paint 层的 `text_cover_mask`：那层没有字体度量，只能按
+/// ASCII≈0.6em / 其他≈1em 估算字宽，与 glyphon 实际测量的字形位置差异
+/// 很大（尤其 CJK 标点、字偶距），边界字会被误判——典型症状是气泡框内
+/// 仍透出标题行的 "tip"（估算把它算到气泡右缘之外，真实字形却落在框内）。
+/// 这里直接用 shape 后的 `g.x / g.w`（buffer 内相对行首的逻辑坐标），加上
+/// 文字绘制原点 `t.x`，得到字形在画布上的真实水平区间，与浮层矩形求交。
+///
+/// - `b`：已 shape 的 Buffer（先 set_text + shape_until_scroll 拿真实几何）。
+/// - `t.x, t.y`：文字绘制原点（画布绝对逻辑坐标）；y 是行盒顶部。
+/// - `line_h`：行盒高度，覆盖行盒内所有字形（不依赖字形基线偏移）。
+/// - `covers`：不透明浮层矩形（画布绝对逻辑坐标）。
+pub(crate) fn glyph_cover_mask(
+    b: &Buffer,
+    text: &str,
+    ox: f32,
+    oy: f32,
+    line_h: f32,
+    covers: &[(f32, f32, f32, f32)],
+) -> Vec<bool> {
+    if covers.is_empty() {
+        return Vec::new();
+    }
+    let n = text.chars().count();
+    let mut mask = vec![false; n];
+    // 字形 start/end 是字节索引；建立 字节区间 → 字符索引 的映射。
+    let char_byte: Vec<(usize, usize)> = text
+        .char_indices()
+        .map(|(i, c)| (i, i + c.len_utf8()))
+        .collect();
+    for run in b.layout_runs() {
+        for g in run.glyphs {
+            // 真实字形水平区间（画布绝对逻辑坐标）：buffer 内 g.x 相对行首，
+            // 多行时 run 内字形共享同一行，g.x 已是行内累加值。
+            let gx = ox + g.x;
+            let gw = g.w;
+            let hit = covers.iter().any(|&(cx, cy, cw, ch)| {
+                gx < cx + cw && gx + gw > cx && oy < cy + ch && oy + line_h > cy
+            });
+            if !hit {
+                continue;
+            }
+            // 字形覆盖的字节区间 [start,end) 映射到字符索引并标记。
+            for (ci, &(bs, be)) in char_byte.iter().enumerate() {
+                if bs < g.end && be > g.start && ci < mask.len() {
+                    mask[ci] = true;
+                }
+            }
+        }
+    }
+    mask
+}
+
 /// 滚动条淡出目标 alpha（纯函数，便于单测覆盖淡出时序契约）。
 /// 滚动后 ~1.2s 保持不透明，1.2~1.7s 线性淡出，之后归零（滚动条消失）。
 /// 无滚动条时恒为 0。注意调用方需在 idle 推进时每帧重算并置 need_rebuild，
@@ -1364,14 +1419,24 @@ impl Renderer {
                     attrs
                 };
                 if t.spans.is_empty() {
-                    if t.covered.iter().any(|&c| c) {
+                    // 先按普通单色文字 shape 一次，拿到真实字形几何（g.x/g.w）。
+                    // 覆盖判定必须在 shape 之后用真实度量——paint 层的估算字宽
+                    // 与 glyphon 实测差异会让边界字（气泡内的 "tip"）漏判穿透。
+                    b.set_text(&mut self.font_system, &t.text, &attrs, Shaping::Advanced);
+                    b.shape_until_scroll(&mut self.font_system, false);
+
+                    let real_covered = if t.cover_rects.is_empty() {
+                        Vec::new()
+                    } else {
+                        glyph_cover_mask(&b, &t.text, t.x, t.y, lh, &t.cover_rects)
+                    };
+                    if real_covered.iter().any(|&c| c) {
                         // 字形级覆盖（Tooltip/Popover 面板只盖住一行的一部分）：
-                        // 按掩码把文本切成段，被覆盖段用透明色 glyph.color_opt，
-                        // 其余段沿用 attrs（None→走 default_color）。同一份 buffer、
-                        // 同一批字形，位置与布局完全不变，只是被盖住的字透明——
-                        // 不再整段删除，气泡外的文字照常显示。
+                        // 按真实几何掩码把文本切成段，被覆盖段设透明色 glyph.color_opt，
+                        // 其余段沿用 attrs（None→走 default_color）。第二次 shape 只是
+                        // 给字形上色，位置与布局完全不变，气泡外的文字照常显示。
                         let transparent = Color::rgba(0, 0, 0, 0);
-                        let styled: Vec<(&str, Attrs)> = cover_segments(&t.text, &t.covered)
+                        let styled: Vec<(&str, Attrs)> = cover_segments(&t.text, &real_covered)
                             .into_iter()
                             .map(|(seg, hidden)| {
                                 let seg_attrs = if hidden {
@@ -1389,11 +1454,10 @@ impl Renderer {
                             Shaping::Advanced,
                             None,
                         );
-                    } else {
-                        // 快路径：普通单色文字，颜色走 TextArea.default_color。
-                        b.set_text(&mut self.font_system, &t.text, &attrs, Shaping::Advanced);
+                        b.shape_until_scroll(&mut self.font_system, false);
                     }
-                    b.shape_until_scroll(&mut self.font_system, false);
+                    // 无 cover_rects 或真实掩码全 false：沿用上面的普通 shape，
+                    // 颜色走 TextArea.default_color（快路径，仍只 shape 一次）。
                 } else {
                     // 统一渐变文字：按 ch 分段逐 span 着色。段内颜色编进 Attrs，
                     // glyphon 渲染时优先读 glyph.color_opt（见 text_render.rs:245）。
@@ -2798,6 +2862,7 @@ mod parity_tests {
             underline: false,
             letter_spacing: 0.0,
             covered: Vec::new(),
+            cover_rects: Vec::new(),
         };
         assert!(!text_sig(&t).contains("@w"));
         t.weight = Some(700);
@@ -3880,5 +3945,52 @@ mod frame_text_tests {
             rows,
             bands
         );
+    }
+}
+
+
+#[cfg(test)]
+mod glyph_cover_tests {
+    use super::*;
+
+    /// 回归：气泡盖住标题行前段时，"tip" 的真实字形落在气泡框内必须被隐藏。
+    /// paint 层按 ASCII≈0.6em、中点"·"按 1em 估算字宽，累加误差把 'i'/'p'
+    /// 算到气泡右缘之外，导致这三个字穿透气泡叠在提示文字上（用户反馈
+    /// 「文字盖在 tooltip 内容里面」）。绘制端改用真实字形几何后不再漏判。
+    #[test]
+    fn real_geometry_catches_glyphs_that_width_estimate_misses() {
+        let mut fs = FontSystem::new();
+        let mut b = Buffer::new(&mut fs, Metrics::new(13.0, 17.55));
+        b.set_size(&mut fs, None, None);
+        let text = "08 · Tooltip / Popover / Modal";
+        let attrs = Attrs::new().family(Family::SansSerif);
+        b.set_text(&mut fs, text, &attrs, Shaping::Advanced);
+        b.shape_until_scroll(&mut fs, false);
+
+        // 气泡框：x448..537, y95..122 — 真实盖住标题行前段（含 "tip"）。
+        let covers = [(448.0, 95.0, 89.0, 27.0)];
+        let mask = glyph_cover_mask(&b, text, 454.0, 95.0, 17.55, &covers);
+
+        let chars: Vec<char> = text.chars().collect();
+        assert_eq!(mask.len(), chars.len());
+        let i = chars.iter().position(|&c| c == 'i').unwrap();
+        let p = chars.iter().position(|&c| c == 'p').unwrap();
+        assert!(mask[i], "'i' 真实字形在气泡框内须隐藏: {:?}", mask);
+        assert!(mask[p], "'p' 真实字形在气泡框内须隐藏: {:?}", mask);
+        // 气泡框外的结尾 "Modal" 必须保持可见。
+        let m = chars.iter().rposition(|&c| c == 'M').unwrap();
+        assert!(!mask[m], "气泡外的 'M' 不能被隐藏: {:?}", mask);
+    }
+
+    /// 空 covers / 空文本返回空掩码（走 default_color 快路径）。
+    #[test]
+    fn glyph_cover_mask_empty_inputs() {
+        let mut fs = FontSystem::new();
+        let mut b = Buffer::new(&mut fs, Metrics::new(13.0, 17.55));
+        b.set_size(&mut fs, None, None);
+        let attrs = Attrs::new().family(Family::SansSerif);
+        b.set_text(&mut fs, "abc", &attrs, Shaping::Advanced);
+        b.shape_until_scroll(&mut fs, false);
+        assert!(glyph_cover_mask(&b, "abc", 0.0, 0.0, 17.55, &[]).is_empty());
     }
 }
