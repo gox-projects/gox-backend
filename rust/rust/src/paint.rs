@@ -3916,6 +3916,160 @@ mod abs_text_tests {
             clip
         );
     }
+
+    /// 复现 design.md 记录的历史 bug：column flex 舞台里的 position:absolute
+    /// 浮层必须相对容器定位（top=20 贴容器顶部），不得被 flex 流/居中推到中部。
+    #[test]
+    fn abs_child_in_flex_container_anchors_to_container() {
+        let stage = node(
+            NodeType::Div,
+            "stage",
+            1,
+            "",
+            vec![
+                ("width", "100%"),
+                ("height", "100%"),
+                ("flex-direction", "column"),
+            ],
+            vec![
+                node(NodeType::Div, "info", 2, "", vec![("height", "60"), ("bg", "#111111")], vec![]),
+                node(NodeType::Div, "video", 3, "", vec![("flex", "1"), ("bg", "#222222")], vec![]),
+                node(NodeType::Div, "ctrl", 4, "", vec![("height", "80"), ("bg", "#333333")], vec![]),
+                node(
+                    NodeType::Div,
+                    "title",
+                    5,
+                    "",
+                    vec![
+                        ("position", "absolute"),
+                        ("top", "20"),
+                        ("left", "20"),
+                        ("width", "200"),
+                        ("height", "30"),
+                        ("bg", "#00ff00"),
+                    ],
+                    vec![],
+                ),
+            ],
+        );
+        let dl = run(stage);
+        let s = dl
+            .shapes
+            .iter()
+            .find(|s| s.bg_present && s.bg == (0, 255, 0))
+            .expect("abs 浮层 shape 应存在");
+        assert!(
+            (s.x - 20.0).abs() < 1.0,
+            "abs left=20 应相对容器, got x={}",
+            s.x
+        );
+        assert!(
+            (s.y - 20.0).abs() < 1.0,
+            "abs top=20 应贴容器顶部(而非 flex 中部), got y={}",
+            s.y
+        );
+    }
+
+    /// 稳定态证明：flex 容器里带 inset 的 abs 浮层，无论布局重建帧还是
+    /// 缓存复用帧（只改纯绘制属性），坐标都必须精确一致——这是影院舞台
+    /// 「控制条贴底、片名贴顶」改用 position:absolute 浮层的前提。
+    #[test]
+    fn abs_in_flex_stays_stable_across_cached_frames() {
+        fn stage(title_bg: &str) -> crate::scene::SceneNode {
+            node(
+                NodeType::Div, "root", 1, "", vec![("width", "800"), ("height", "600")], vec![
+                    node(NodeType::Div, "stage", 2, "", vec![
+                        ("width", "100%"), ("height", "100%"), ("flex-direction", "column"),
+                    ], vec![
+                        // 画面区：flex:1 + 居中，与影院舞台一致
+                        node(NodeType::Div, "video", 3, "", vec![
+                            ("flex", "1"), ("bg", "#222222"), ("justify-content", "center"), ("align-items", "center"),
+                        ], vec![]),
+                        // 片名浮层：top=0 left=0 贴顶，显式 inset
+                        node(NodeType::Div, "title", 4, "", vec![
+                            ("position", "absolute"), ("top", "0"), ("left", "0"),
+                            ("width", "200"), ("height", "30"), ("bg", title_bg),
+                        ], vec![]),
+                        // 控制条浮层：bottom=0 left=0 贴底，显式 inset
+                        node(NodeType::Div, "ctrl", 5, "", vec![
+                            ("position", "absolute"), ("bottom", "0"), ("left", "0"),
+                            ("width", "800"), ("height", "80"), ("bg", "#00ff00"),
+                        ], vec![]),
+                    ]),
+                ],
+            )
+        }
+
+        let mut cache = crate::layout::LayoutCache::new();
+        // 帧 1：重建
+        let a = DisplayList::from_scene(&stage("#ff0000"), 800.0, 600.0, &mut cache);
+        // 帧 2：只改片名 bg（纯绘制属性）→ 布局复用路径
+        let b = DisplayList::from_scene(&stage("#0000ff"), 800.0, 600.0, &mut cache);
+        assert_eq!(cache.rebuilds, 1, "纯 bg 变化不得重建布局");
+        assert!(cache.reuses >= 1, "第二帧应命中布局复用");
+
+        for (label, dl) in [("重建帧", &a), ("复用帧", &b)] {
+            let title = dl.shapes.iter()
+                .find(|s| s.bg_present && (s.bg == (255, 0, 0) || s.bg == (0, 0, 255)))
+                .expect("片名浮层 shape 应存在");
+            let ctrl = dl.shapes.iter()
+                .find(|s| s.bg_present && s.bg == (0, 255, 0))
+                .expect("控制条浮层 shape 应存在");
+            assert!((title.x - 0.0).abs() < 0.5 && (title.y - 0.0).abs() < 0.5,
+                "{} 片名应贴容器左上 (0,0), got ({},{})", label, title.x, title.y);
+            assert!((ctrl.x - 0.0).abs() < 0.5 && (ctrl.y - 520.0).abs() < 0.5,
+                "{} 控制条应贴容器底 (0,520), got ({},{})", label, ctrl.x, ctrl.y);
+        }
+    }
+
+    /// 回归：还原 main.gx 影院舞台——三个浮层靠 inset stretch + width=auto 定位
+    /// （画面区四边=0 撑满；信息条 top/left/right=0；控制条 bottom/left/right=0）。
+    /// 现有 abs 测试用的是显式宽高 + 部分 inset，未覆盖此路径；这里锁定 Taffy 对
+    /// 「abs + 四边 inset=0」「abs + left/right=0 无 width」的 stretch 语义与 CSS 一致。
+    #[test]
+    fn abs_inset_stretch_fills_and_anchors() {
+        let root = node(
+            NodeType::Div, "root", 1, "",
+            vec![("width", "100%"), ("height", "100%")],
+            vec![
+                // 画面区：四边 inset=0，无 width/height → 撑满 800x600
+                node(NodeType::Div, "viewport", 10, "", vec![
+                    ("position", "absolute"), ("top", "0"), ("right", "0"),
+                    ("bottom", "0"), ("left", "0"), ("bg", "#111111"),
+                ], vec![]),
+                // 信息条：top/left/right=0，无 width/bottom → x=0/w=800 贴顶
+                node(NodeType::Div, "info", 11, "", vec![
+                    ("position", "absolute"), ("top", "0"), ("left", "0"), ("right", "0"),
+                    ("padding", "16 20"), ("bg", "#222222"),
+                ], vec![
+                    node(NodeType::Text, "ttl", 12, "片名", vec![("font-size", "26"), ("color", "#ffffff")], vec![]),
+                ]),
+                // 控制条：bottom/left/right=0，无 width/top → x=0/w=800 贴底
+                node(NodeType::Div, "ctrl", 13, "", vec![
+                    ("position", "absolute"), ("bottom", "0"), ("left", "0"), ("right", "0"),
+                    ("padding", "12 20 16"), ("bg", "#333333"),
+                ], vec![
+                    node(NodeType::Text, "ctl", 14, "播放", vec![("font-size", "11"), ("color", "#ffffff")], vec![]),
+                ]),
+            ],
+        );
+        let dl = run(root);
+        let by_bg = |bg: (u8, u8, u8)| {
+            dl.shapes.iter().find(|s| s.bg_present && s.bg == bg)
+                .expect("浮层 shape 应存在").clone()
+        };
+        let vp = by_bg((17, 17, 17));
+        assert!((vp.x).abs() < 0.5 && (vp.y).abs() < 0.5
+            && (vp.w - 800.0).abs() < 0.5 && (vp.h - 600.0).abs() < 0.5,
+            "画面区四边 inset=0 应撑满 (0,0,800,600), got ({},{},{},{})", vp.x, vp.y, vp.w, vp.h);
+        let info = by_bg((34, 34, 34));
+        assert!((info.x).abs() < 0.5 && (info.y).abs() < 0.5 && (info.w - 800.0).abs() < 0.5,
+            "信息条 top/left/right=0 应贴顶且横向撑满, got ({},{},{},{})", info.x, info.y, info.w, info.h);
+        let ctrl = by_bg((51, 51, 51));
+        assert!((ctrl.x).abs() < 0.5 && (ctrl.w - 800.0).abs() < 0.5
+            && ((ctrl.y + ctrl.h) - 600.0).abs() < 0.5,
+            "控制条 bottom/left/right=0 应贴底且横向撑满, got ({},{},{},{})", ctrl.x, ctrl.y, ctrl.w, ctrl.h);
+    }
 }
 
 #[cfg(test)]

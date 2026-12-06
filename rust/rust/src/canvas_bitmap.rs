@@ -394,6 +394,18 @@ pub fn surface_pixels(
 mod tests {
     use super::*;
 
+    // BITMAPS 是全局单例（进程内所有 canvas 节点共享）。以下测试都通过
+    // surface_pixels / retain_active / release 读写它；其中 retain_active 会
+    // retain 掉不在 active 集合里的**全部**节点。并行运行时，evict 测试清空
+    // 全局表会误伤 idle/incremental 测试刚建立的 surface（表现为 revision
+    // 从 0 重来、Arc 指针变化），造成 flaky。用一把测试内串行锁让这些测试
+    // 互斥——不动生产语义、不动任何断言，只恢复测试确定性。
+    static BITMAPS_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    fn lock_bitmaps() -> std::sync::MutexGuard<'static, ()> {
+        // 锁 poison 时恢复：测试 panic 后仍让后续测试继续，避免级联失败。
+        BITMAPS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     #[test]
     fn decode_cmds() {
         let s = r##"[{"op":"fillRect","m":{"a":1,"d":1},"alpha":1,"x":1,"y":2,"w":3,"h":4,"fill":"#f00"}]"##;
@@ -431,6 +443,7 @@ mod tests {
 
     #[test]
     fn incremental_frames_keep_old_pixels() {
+        let _g = lock_bitmaps();
         // 模拟 canvas 动画：帧1画红块 → 帧2追加绿块（红块应保留）→ 帧3追加局部 clear（只擦绿块区域）。
         // 验证持久位图的跨帧增量语义——这是 v1「每帧全量重放」做不到的。
         let id = "test_incremental_frames_unique_node";
@@ -476,6 +489,7 @@ mod tests {
     /// P2-6 回归：release 与 retain_active 必须回收节点位图，不常驻内存。
     #[test]
     fn release_and_retain_evict_bitmaps() {
+        let _g = lock_bitmaps();
         let id = "test_evict_unique_node";
         let f = decode(r##"[{"op":"fillRect","m":{"a":1,"d":1},"alpha":1,"x":0,"y":0,"w":5,"h":5,"fill":"#f00"}]"##);
         assert!(surface_pixels(id, &f, 20, 10).is_some(), "应先建立位图");
@@ -489,6 +503,7 @@ mod tests {
 
     #[test]
     fn release_single_node() {
+        let _g = lock_bitmaps();
         let id = "test_release_single_node";
         let f = decode(r##"[{"op":"fillRect","m":{"a":1,"d":1},"alpha":1,"x":0,"y":0,"w":5,"h":5,"fill":"#0f0"}]"##);
         assert!(surface_pixels(id, &f, 20, 10).is_some());
@@ -500,6 +515,7 @@ mod tests {
     /// 使渲染层 content key 稳定、GPU 零重传；新增命令才推进代数。
     #[test]
     fn idle_frames_reuse_revision_and_arc() {
+        let _g = lock_bitmaps();
         let id = "test_idle_revision_unique_node";
         let f1 = decode(r##"[{"op":"fillRect","m":{"a":1,"d":1},"alpha":1,"x":0,"y":0,"w":5,"h":5,"fill":"#f00"}]"##);
         let (_, _, p1, rev1) = surface_pixels(id, &f1, 20, 10).unwrap();
