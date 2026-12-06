@@ -73,10 +73,13 @@ struct DrawScratch {
 impl QuadGpu {
     /// 创建管线。`format` 为目标表面格式（约定 Bgra8Unorm）。
     pub fn new(device: wgpu::Device, queue: wgpu::Queue, format: wgpu::TextureFormat) -> Self {
+        let prof = std::env::var_os("GX_BOOT_PROFILE").is_some();
+        let t = std::time::Instant::now();
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("gx-quad"),
             source: wgpu::ShaderSource::Wgsl(WGSL.into()),
         });
+        if prof { eprintln!("[boot]   shader_module: {:.2}ms", t.elapsed().as_secs_f64()*1000.0); }
         // ---- quad 管线 ----
         let grad_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("gx-grad-bgl"),
@@ -129,6 +132,7 @@ impl QuadGpu {
             bind_group_layouts: &[&grad_bgl],
             push_constant_ranges: &[],
         });
+        let t = std::time::Instant::now();
         let quad_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("gx-quad-pipeline"),
             layout: Some(&quad_pl),
@@ -154,6 +158,7 @@ impl QuadGpu {
             cache: None,
             multiview: None,
         });
+        if prof { eprintln!("[boot]   quad_pipeline: {:.2}ms", t.elapsed().as_secs_f64()*1000.0); }
         // ---- tex 管线 ----
         let tex_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("gx-tex-bgl"),
@@ -197,6 +202,7 @@ impl QuadGpu {
             bind_group_layouts: &[&tex_bgl],
             push_constant_ranges: &[],
         });
+        let t = std::time::Instant::now();
         let tex_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("gx-tex-pipeline"),
             layout: Some(&tex_pl),
@@ -222,6 +228,7 @@ impl QuadGpu {
             cache: None,
             multiview: None,
         });
+        if prof { eprintln!("[boot]   tex_pipeline: {:.2}ms", t.elapsed().as_secs_f64()*1000.0); }
         let quad_buf = empty_buffer(&device, 1);
         let tex_buf = empty_buffer(&device, 1);
         QuadGpu {

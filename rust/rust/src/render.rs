@@ -261,9 +261,18 @@ pub struct Renderer {
     repaint: Option<crate::repaint::Tracker>,
 }
 
+/// 冷启动阶段计时：仅当 GX_BOOT_PROFILE 设置时打印到 stderr（默认零开销）。
+#[inline]
+fn boot_mark(label: &'static str, since: std::time::Instant) {
+    if std::env::var_os("GX_BOOT_PROFILE").is_some() {
+        eprintln!("[boot] {label}: {:.2}ms", since.elapsed().as_secs_f64() * 1000.0);
+    }
+}
+
 impl Renderer {
     /// 从平台注入的 SurfaceProvider 构建渲染器（不依赖任何窗口库）。
     pub async fn new(provider: std::sync::Arc<dyn SurfaceProvider>) -> Self {
+        let boot_total = std::time::Instant::now();
         let (raw_w, raw_h) = provider.pixel_size();
         let w = raw_w.max(1);
         let h = raw_h.max(1);
@@ -279,6 +288,7 @@ impl Renderer {
                 (lw, lh)
             }
         };
+        let t = std::time::Instant::now();
         // Android 软件渲染环境（模拟器 SwiftShader）只有 GLES adapter，没有 Vulkan。
         // 若 instance 同时启用 Vulkan+GL，create_surface_unsafe 用 ANativeWindow
         // 建 surface 时可能绑定到不被 GLES device 接受的路径 → Surface::configure
@@ -296,6 +306,7 @@ impl Renderer {
             .request_adapter(&RequestAdapterOptions::default())
             .await
             .expect("request_adapter");
+        boot_mark("adapter", t);
         eprintln!(
             "[rust-backend] adapter: {} ({:?})",
             adapter.get_info().name,
@@ -305,6 +316,7 @@ impl Renderer {
         // GLES）报告的 limits 低于 wgpu 默认值（典型：max_compute_workgroups_per_dimension
         // =0，而默认要求 65535），用 DeviceDescriptor::default() 会直接失败。
         // 先用默认 limits（保真正常设备行为），失败则退到设备实际支持的 limits 重试。
+        let t = std::time::Instant::now();
         let (device, queue) = match adapter.request_device(&DeviceDescriptor::default()).await {
             Ok(pair) => pair,
             Err(default_err) => {
@@ -321,6 +333,7 @@ impl Renderer {
                     .expect("request_device(adapter.limits 降级)")
             }
         };
+        boot_mark("device", t);
         // 平台原生化注入：raw handle 建 surface（§七）。句柄在 Renderer 存活期
         // 保持有效由 provider 的安全契约保证（Renderer 持有 provider 本体）。
         // 无窗口离屏提供者（offscreen=true）完全没有 surface——跳过创建与配置
@@ -426,8 +439,10 @@ impl Renderer {
         // 保证绘制字体 == 测量字体 == 族名存在性查询所依据的字体集合。
         // Windows/macOS 由 fontdb 自动扫描系统字体（Consolas/Menlo/PingFang），
         // Linux 精简环境由 load_extra_fonts 补 CJK/等宽兜底路径。
+        let t = std::time::Instant::now();
         let mut font_system = FontSystem::new();
         crate::util::load_extra_fonts(&mut font_system);
+        boot_mark("font_load", t);
         let swash_cache = SwashCache::new();
         let cache = Cache::new(&device);
         let viewport = Viewport::new(&device, &cache);
@@ -441,11 +456,16 @@ impl Renderer {
         } else {
             ColorMode::Web
         };
+        let t = std::time::Instant::now();
         let mut atlas = TextAtlas::with_color_mode(&device, &queue, &cache, fmt, atlas_color_mode);
         let text_renderer =
             TextRenderer::new(&mut atlas, &device, MultisampleState::default(), None);
+        boot_mark("text_pipeline", t);
 
+        let t = std::time::Instant::now();
         let gpu = gx_gpu::QuadGpu::new(device.clone(), queue.clone(), fmt);
+        boot_mark("gpu_pipeline", t);
+        boot_mark("TOTAL_renderer_new", boot_total);
         Renderer {
             logical,
             scale,
