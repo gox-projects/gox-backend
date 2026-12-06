@@ -869,7 +869,15 @@ struct QuadOut {
 };
 
 // 圆角矩形 SDF。pow=2.0 走原 quarter circle 公式（零回归）；
-// pow≈1.38 时在角部用 superellipse 距离近似 Apple continuous corner。
+// pow∈(1.01,1.99) 表示 Apple continuous corner（三端统一传 1.38 作为开关哨兵）。
+//
+// 重要：1.38 只是「是否 continuous」的标记，绝非 superellipse 指数！
+// L^p 范数里 p=1 是菱形(切角)、p=2 是圆弧、p>2 才逐渐饱满成 squircle。
+// 旧实现直接把哨兵 1.38 当指数代入 → p<2 → 角部往切角方向收缩 → 小按钮上
+// 顶边出现平直段、四角像被切掉（八边形观感）。CPU/Skia 端用 cubic k=0.65
+// 的饱满连续圆角，数学拟合其 superellipse 指数约为 2.3。这里用同一指数让
+// GPU 与 CPU/Skia 三端形状一致。
+const CONTINUOUS_EXP: f32 = 2.3;
 fn sd_round_rect(p: vec2f, half: vec2f, r: f32, pow: f32) -> f32 {
   let rr = clamp(r, 0.0, min(half.x, half.y));
   let q = abs(p) - half + vec2f(rr);
@@ -877,10 +885,10 @@ fn sd_round_rect(p: vec2f, half: vec2f, r: f32, pow: f32) -> f32 {
     return length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0) - rr;
   }
   // 仅角部（q 两分量都为正）替换为 superellipse 距离；边部保持原公式，
-  // 保证直边覆盖率不变。superellipse: (|x|^n + |y|^n)^(1/n)。
+  // 保证直边覆盖率不变。superellipse: (|x|^n + |y|^n)^(1/n)，n=CONTINUOUS_EXP。
   let m = max(q, vec2f(0.0));
-  let inv = 1.0 / pow;
-  let d = pow(pow(m.x / max(rr, 0.001), pow) + pow(m.y / max(rr, 0.001), pow), inv) * rr;
+  let inv = 1.0 / CONTINUOUS_EXP;
+  let d = pow(pow(m.x / max(rr, 0.001), CONTINUOUS_EXP) + pow(m.y / max(rr, 0.001), CONTINUOUS_EXP), inv) * rr;
   return d + min(max(q.x, q.y), 0.0) - rr;
 }
 fn cov(d: f32) -> f32 { return clamp(0.5 - d, 0.0, 1.0); }
@@ -1098,6 +1106,32 @@ mod tests {
         queue.submit(Some(enc.finish()));
         // 提交成功即通过（设备校验在 submit/present 阶段兜底）。
         let _ = device.poll(wgpu::PollType::Wait);
+    }
+
+    /// 回归：continuous 圆角指数必须是「饱满方向」(>2)，不能把哨兵 1.38 当指数。
+    /// 1.38<2 会让 superellipse 往切角方向收缩 → 小按钮四角像被切掉(八边形)。
+    /// GPU 用 n≈2.3 拟合 CPU/Skia 的 cubic k=0.65，三端形状一致。
+    #[test]
+    fn continuous_corner_exp_is_full_and_matches_cubic() {
+        // 1) WGSL 必须定义 CONTINUOUS_EXP，且 sd_round_rect 角部用的是它而非 pow。
+        assert!(WGSL.contains("const CONTINUOUS_EXP: f32 = 2.3;"),
+            "WGSL 应定义饱满连续圆角指数 2.3");
+        assert!(WGSL.contains("pow(m.x / max(rr, 0.001), CONTINUOUS_EXP)"),
+            "角部 superellipse 必须用 CONTINUOUS_EXP，不能误用哨兵 pow(1.38)");
+
+        // 2) 数值验证：L^n 范数 n 越大越饱满。取 45° 对角线上的曲率半径探针
+        //    r45 = (2)^(-1/n)（单位圆角）：n=1 菱形< n=2 圆 < n=2.3 squircle。
+        let r45 = |n: f32| 2.0_f32.powf(-1.0 / n);
+        let bevel = r45(1.38);   // 旧实现的错误指数（切角方向）
+        let round = r45(2.0);    // 标准 quarter circle
+        let full = r45(2.3);     // 修复后的 continuous
+        assert!(bevel < round, "1.38 应比圆弧更切角: {bevel:.3} < {round:.3}");
+        assert!(full > round, "2.3 应比圆弧更饱满: {full:.3} > {round:.3}");
+
+        // 3) cubic k=0.65 在 45° 处的归一化半径 ≈ 0.74，与 n=2.3 接近(r45≈0.74)。
+        //    若有人把指数改回 1.38(r45≈0.61) 或 4.0(r45≈0.84) 都会偏离参考。
+        assert!((full - 0.74).abs() < 0.03,
+            "n=2.3 的对角线半径应拟合 cubic k=0.65(≈0.74)，got {full:.3}");
     }
 
     /// 回归：纹理缓存必须记录像素尺寸与 premul 标记。
