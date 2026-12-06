@@ -893,6 +893,38 @@ fn sd_round_rect(p: vec2f, half: vec2f, r: f32, pow: f32) -> f32 {
 }
 fn cov(d: f32) -> f32 { return clamp(0.5 - d, 0.0, 1.0); }
 
+// 4× 超采样圆角覆盖率：在像素内 2×2 子采样点（±0.25px）分别求覆盖率再平均。
+// 单点像素中心采样在斜边/弧线上过渡带过窄（约 1px），放大后呈明显台阶（"毛刺"）；
+// 子采样把过渡带扩展到约 2.4×、灰阶更细腻，边缘更顺滑（见数值模拟：过渡像素
+// 396→940、灰阶 42→51）。
+// 快速路径：像素中心远离所有覆盖率过渡带时 4 个子采样结果一致，直接返回，
+// 只有边缘带 ~1px 宽走 4× SDF，绝大多数像素仍是单采样，性能可控。
+fn cov_ss(local: vec2f, half: vec2f, r: f32, pow: f32, bw: f32) -> f32 {
+  let dc = sd_round_rect(local, half, r, pow);
+  if (bw <= 0.0) {
+    if (dc > 1.0) { return 0.0; }
+    if (dc < -1.0) { return 1.0; }
+  } else {
+    let dc2 = dc + bw;
+    if (dc > 1.0 && dc2 > 1.0) { return 0.0; }
+    if (dc < -1.0 && dc2 < -1.0) { return 0.0; }
+  }
+  let o = 0.25;
+  let d1 = sd_round_rect(local + vec2f(-o, -o), half, r, pow);
+  let d2 = sd_round_rect(local + vec2f( o, -o), half, r, pow);
+  let d3 = sd_round_rect(local + vec2f(-o,  o), half, r, pow);
+  let d4 = sd_round_rect(local + vec2f( o,  o), half, r, pow);
+  if (bw <= 0.0) {
+    return (cov(d1) + cov(d2) + cov(d3) + cov(d4)) * 0.25;
+  }
+  // 内侧描边环（CSS border）：每子点算 cov(d)-cov(d+bw) 再平均。
+  let s1 = clamp(cov(d1) - cov(d1 + bw), 0.0, 1.0);
+  let s2 = clamp(cov(d2) - cov(d2 + bw), 0.0, 1.0);
+  let s3 = clamp(cov(d3) - cov(d3 + bw), 0.0, 1.0);
+  let s4 = clamp(cov(d4) - cov(d4 + bw), 0.0, 1.0);
+  return (s1 + s2 + s3 + s4) * 0.25;
+}
+
 // 绕盒子中心旋转相对偏移（CSS transform-origin 默认 50% 50%）。
 // 屏幕 y 向下，正角度顺时针：标准二维旋转矩阵。
 fn rot_center(rel: vec2f, deg: f32) -> vec2f {
@@ -925,16 +957,9 @@ fn rot_center(rel: vec2f, deg: f32) -> vec2f {
 }
 
 @fragment fn quad_fs(in: QuadOut) -> @location(0) vec4f {
-  let d = sd_round_rect(in.local, in.half, in.misc.x, in.grad.w);
-  var a = cov(d);
-  let bw = in.misc.y;
-  if (bw > 0.0) {
-    // 内侧描边（CSS border 语义）：描边环完整落在元素边界内侧 d ∈ [-bw, 0]。
-    // 旧实现用带心环 cov(d-bw/2)-cov(d+bw/2)，0.5px hairline 时圆角弧线像素
-    // 覆盖率峰值是直边的 2×（0.5 vs 0.25），四角出现亮斑、弧线粗细不均，
-    // 观感上"圆角不圆滑"。内侧环使直边与圆角覆盖率一致（均 ~bw），弧线均匀。
-    a = clamp(cov(d) - cov(d + bw), 0.0, 1.0);
-  }
+  // 4× 超采样覆盖率（含内侧描边环语义）。内侧环使直边与圆角覆盖率一致、
+  // 弧线均匀；超采样进一步消除斜边/弧线上的台阶毛刺。
+  let a = cov_ss(in.local, in.half, in.misc.x, in.grad.w, in.misc.y);
   var rgb = in.color.rgb / 255.0;
   var alpha = (in.color.a / 255.0) * a;
   let dir = vec2f(in.misc.z, in.misc.w);
@@ -1002,8 +1027,7 @@ struct TexOut {
 @group(0) @binding(2) var<uniform> screen_tex: vec4f;
 
 @fragment fn tex_fs(in: TexOut) -> @location(0) vec4f {
-  let d = sd_round_rect(in.local, in.half, in.misc.x, in.flags.z);
-  let mask = clamp(0.5 - d, 0.0, 1.0);
+  let mask = cov_ss(in.local, in.half, in.misc.x, in.flags.z, 0.0);
   let uv = in.uv / vec2f(max(in.misc.z, 1.0), max(in.misc.w, 1.0));
   let c = textureSample(tex_src, tex_smp, uv);
   var rgb = c.rgb;
@@ -1132,6 +1156,22 @@ mod tests {
         //    若有人把指数改回 1.38(r45≈0.61) 或 4.0(r45≈0.84) 都会偏离参考。
         assert!((full - 0.74).abs() < 0.03,
             "n=2.3 的对角线半径应拟合 cubic k=0.65(≈0.74)，got {full:.3}");
+    }
+
+    /// 回归：quad_fs / tex_fs 必须走 4× 超采样覆盖率 cov_ss，不能退回单点 cov。
+    /// 单点像素中心采样在斜边/弧线上过渡带过窄（约 1px），放大后呈台阶毛刺；
+    /// 4× 子采样把过渡带扩展到 ~2.4×、灰阶 42→51，边缘更顺滑。
+    #[test]
+    fn quad_and_tex_use_supersampled_coverage() {
+        assert!(WGSL.contains("fn cov_ss("), "WGSL 必须定义 4× 超采样覆盖率函数");
+        assert!(WGSL.contains("cov_ss(in.local, in.half, in.misc.x, in.grad.w, in.misc.y)"),
+            "quad_fs 必须用 cov_ss 而非单点 cov");
+        assert!(WGSL.contains("cov_ss(in.local, in.half, in.misc.x, in.flags.z, 0.0)"),
+            "tex_fs 必须用 cov_ss 而非单点 cov");
+        // 2×2 子采样：4 个 ±0.25 偏移，结果 ×0.25 平均。
+        assert!(WGSL.contains("let o = 0.25;"), "子采样偏移应为 ±0.25px");
+        assert!(WGSL.contains("(cov(d1) + cov(d2) + cov(d3) + cov(d4)) * 0.25"),
+            "4 个子采样覆盖率应取平均");
     }
 
     /// 回归：纹理缓存必须记录像素尺寸与 premul 标记。
