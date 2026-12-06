@@ -11,7 +11,7 @@ use glyphon::{
 use glyphon::cosmic_text::Align;
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 use wgpu::{
-    CompositeAlphaMode, DeviceDescriptor, Instance, InstanceDescriptor, MultisampleState,
+    Backends, CompositeAlphaMode, DeviceDescriptor, Instance, InstanceDescriptor, MultisampleState,
     PresentMode, RequestAdapterOptions, SurfaceConfiguration, TextureFormat, TextureUsages,
 };
 
@@ -279,7 +279,19 @@ impl Renderer {
                 (lw, lh)
             }
         };
-        let instance = Instance::new(&InstanceDescriptor::default());
+        // Android 软件渲染环境（模拟器 SwiftShader）只有 GLES adapter，没有 Vulkan。
+        // 若 instance 同时启用 Vulkan+GL，create_surface_unsafe 用 ANativeWindow
+        // 建 surface 时可能绑定到不被 GLES device 接受的路径 → Surface::configure
+        // 抛 "Invalid surface"。诊断确认只有 GL adapter 时，把 instance 限定到 GL，
+        // 让 surface/device 走同一后端。真机 Vulkan 路径不受影响（那里枚举到的是
+        // Vulkan adapter，条件不成立）。
+        let instance_desc = InstanceDescriptor::default();
+        #[cfg(target_os = "android")]
+        let instance_desc = InstanceDescriptor {
+            backends: Backends::GL,
+            ..instance_desc
+        };
+        let instance = Instance::new(&instance_desc);
         let adapter = instance
             .request_adapter(&RequestAdapterOptions::default())
             .await
@@ -289,10 +301,26 @@ impl Renderer {
             adapter.get_info().name,
             adapter.get_info().backend
         );
-        let (device, queue) = adapter
-            .request_device(&DeviceDescriptor::default())
-            .await
-            .expect("request_device");
+        // request_device 降级：部分软件/兼容适配器（如 Android 模拟器 SwiftShader
+        // GLES）报告的 limits 低于 wgpu 默认值（典型：max_compute_workgroups_per_dimension
+        // =0，而默认要求 65535），用 DeviceDescriptor::default() 会直接失败。
+        // 先用默认 limits（保真正常设备行为），失败则退到设备实际支持的 limits 重试。
+        let (device, queue) = match adapter.request_device(&DeviceDescriptor::default()).await {
+            Ok(pair) => pair,
+            Err(default_err) => {
+                eprintln!(
+                    "[rust-backend] request_device(默认 limits) 失败: {} —— 降级到 adapter.limits() 重试",
+                    default_err
+                );
+                adapter
+                    .request_device(&DeviceDescriptor {
+                        required_limits: adapter.limits(),
+                        ..DeviceDescriptor::default()
+                    })
+                    .await
+                    .expect("request_device(adapter.limits 降级)")
+            }
+        };
         // 平台原生化注入：raw handle 建 surface（§七）。句柄在 Renderer 存活期
         // 保持有效由 provider 的安全契约保证（Renderer 持有 provider 本体）。
         // 无窗口离屏提供者（offscreen=true）完全没有 surface——跳过创建与配置
