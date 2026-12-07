@@ -18,6 +18,21 @@ use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 use std::cell::Cell;
 use std::collections::HashMap;
 
+/// wgpu 后端选择。默认保持 wgpu 原始行为（各后端自动选择）。
+/// 环境变量 GX_GPU_BACKEND=vulkan|gl|dx12|default 可强制指定，仅用于
+/// 诊断/兜底。历史注记：wgpu 25 的 Dx12 绑定堆路径曾有 naga HLSL 翻译
+/// panic（gfx-rs/wgpu#7638，GTX 1050 Ti 实测必现），升级 wgpu 30 后已根治，
+/// 2026-12-07 实测 vulkan/dx12/gl 三后端离屏渲染全部通过。
+pub fn gx_gpu_backend_env_override() -> wgpu::InstanceDescriptor {
+    let desc = wgpu::InstanceDescriptor::new_without_display_handle();
+    match std::env::var("GX_GPU_BACKEND").as_deref() {
+        Ok("vulkan") => wgpu::InstanceDescriptor { backends: wgpu::Backends::VULKAN, ..desc },
+        Ok("gl") => wgpu::InstanceDescriptor { backends: wgpu::Backends::GL, ..desc },
+        Ok("dx12") => wgpu::InstanceDescriptor { backends: wgpu::Backends::DX12, ..desc },
+        _ => desc,
+    }
+}
+
 /// 每实例数据统一 16 个 f32（64B），两管线对齐，便于批量复用。
 const INST_FLOATS: usize = 16;
 
@@ -133,8 +148,8 @@ impl QuadGpu {
         });
         let quad_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("gx-quad-pl"),
-            bind_group_layouts: &[&grad_bgl],
-            push_constant_ranges: &[],
+            bind_group_layouts: &[Some(&grad_bgl)],
+            immediate_size: 0,
         });
         let t = std::time::Instant::now();
         let quad_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -144,7 +159,7 @@ impl QuadGpu {
                 module: &shader,
                 entry_point: Some("quad_vs"),
                 compilation_options: Default::default(),
-                buffers: &[inst_layout()],
+                buffers: &[Some(inst_layout())],
             },
             primitive: wgpu::PrimitiveState::default(),
             depth_stencil: None,
@@ -160,7 +175,7 @@ impl QuadGpu {
                 })],
             }),
             cache: None,
-            multiview: None,
+            multiview_mask: None,
         });
         if prof { eprintln!("[boot]   quad_pipeline: {:.2}ms", t.elapsed().as_secs_f64()*1000.0); }
         // ---- tex 管线 ----
@@ -203,8 +218,8 @@ impl QuadGpu {
         });
         let tex_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("gx-tex-pl"),
-            bind_group_layouts: &[&tex_bgl],
-            push_constant_ranges: &[],
+            bind_group_layouts: &[Some(&tex_bgl)],
+            immediate_size: 0,
         });
         let t = std::time::Instant::now();
         let tex_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -214,7 +229,7 @@ impl QuadGpu {
                 module: &shader,
                 entry_point: Some("tex_vs"),
                 compilation_options: Default::default(),
-                buffers: &[inst_layout()],
+                buffers: &[Some(inst_layout())],
             },
             primitive: wgpu::PrimitiveState::default(),
             depth_stencil: None,
@@ -230,7 +245,7 @@ impl QuadGpu {
                 })],
             }),
             cache: None,
-            multiview: None,
+            multiview_mask: None,
         });
         if prof { eprintln!("[boot]   tex_pipeline: {:.2}ms", t.elapsed().as_secs_f64()*1000.0); }
         let quad_buf = empty_buffer(&device, 1);
@@ -548,10 +563,10 @@ impl Standalone {
             return Err("no native window handle (GPU build requires one; use cpu feature for headless)".into());
         }
         let (dh, wh) = platform_handles(display_ptr, window_ptr)?;
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+        let instance = wgpu::Instance::new(gx_gpu_backend_env_override());
         let surface = unsafe {
             instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
-                raw_display_handle: dh,
+                raw_display_handle: Some(dh),
                 raw_window_handle: wh,
             })
         }
@@ -577,6 +592,7 @@ impl Standalone {
             height: h,
             present_mode: wgpu::PresentMode::Fifo,
             alpha_mode: wgpu::CompositeAlphaMode::Opaque,
+            color_space: wgpu::SurfaceColorSpace::Auto,
             view_formats: vec![],
             desired_maximum_frame_latency: 2,
         };
@@ -598,7 +614,11 @@ impl Standalone {
             self.config.height = frame.h;
             self.surface.configure(&self.device, &self.config);
         }
-        let Ok(f) = self.surface.get_current_texture() else { return 1 };
+        let f = match self.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(t) => t,
+            wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
+            other => { eprintln!("[gx-gpu] get_current_texture: {other:?}"); return 1; }
+        };
         let view = f.texture.create_view(&wgpu::TextureViewDescriptor::default());
         let mut enc = self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
         // screen uniform 必须在 begin_render_pass 之前写入：pass 内写入当前 pass 读不到。
@@ -609,6 +629,7 @@ impl Standalone {
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &view,
                     resolve_target: None,
+                    depth_slice: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color {
                             r: (frame.clear[0] / 255.0) as f64,
@@ -622,11 +643,12 @@ impl Standalone {
                 depth_stencil_attachment: None,
                 timestamp_writes: None,
                 occlusion_query_set: None,
+                multiview_mask: None,
             });
             self.gpu.draw(&mut pass, frame);
         }
         self.gpu.queue.submit(Some(enc.finish()));
-        f.present();
+        self.gpu.queue.present(f); // wgpu 30：显式 present，Drop 只会 discard
         0
     }
 }
@@ -661,7 +683,7 @@ impl Offscreen {
     pub fn new_with_format(w: u32, h: u32, format: wgpu::TextureFormat) -> Result<Self, String> {
         let w = w.max(1);
         let h = h.max(1);
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+        let instance = wgpu::Instance::new(gx_gpu_backend_env_override());
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
             .map_err(|e| format!("request_adapter(no surface): {e}"))?;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
@@ -710,7 +732,7 @@ impl Offscreen {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("gx-offscreen"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view, resolve_target: None,
+                    view: &view, resolve_target: None, depth_slice: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color {
                             r: (frame.clear[0] / 255.0) as f64,
@@ -724,6 +746,7 @@ impl Offscreen {
                 depth_stencil_attachment: None,
                 timestamp_writes: None,
                 occlusion_query_set: None,
+                multiview_mask: None,
             });
             self.gpu.draw(&mut pass, frame);
         }
@@ -744,13 +767,13 @@ impl Offscreen {
         });
         let mut enc = self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
         enc.copy_texture_to_buffer(
-            wgpu::ImageCopyTexture {
+            wgpu::TexelCopyTextureInfo {
                 texture: &self.texture, mip_level: 0, origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
-            wgpu::ImageCopyBuffer {
+            wgpu::TexelCopyBufferInfo {
                 buffer: &buf,
-                layout: wgpu::ImageDataLayout {
+                layout: wgpu::TexelCopyBufferLayout {
                     offset: 0, bytes_per_row: Some(padded), rows_per_image: Some(self.h),
                 },
             },
@@ -759,8 +782,8 @@ impl Offscreen {
         self.gpu.queue.submit(Some(enc.finish()));
         let slice = buf.slice(..);
         slice.map_async(wgpu::MapMode::Read, |_| {});
-        let _ = self.gpu.device.poll(wgpu::PollType::Wait);
-        let mapped = slice.get_mapped_range();
+        let _ = self.gpu.device.poll(wgpu::PollType::wait_indefinitely());
+        let mapped = slice.get_mapped_range().expect("buffer map");
         self.last.clear();
         self.last.reserve(bytes_per_row as usize * self.h as usize);
         let bgra = matches!(self.format, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb);
@@ -923,10 +946,10 @@ struct QuadOut {
 // 的饱满连续圆角，数学拟合其 superellipse 指数约为 2.3。这里用同一指数让
 // GPU 与 CPU/Skia 三端形状一致。
 const CONTINUOUS_EXP: f32 = 2.3;
-fn sd_round_rect(p: vec2f, half: vec2f, r: f32, pow: f32) -> f32 {
+fn sd_round_rect(p: vec2f, half: vec2f, r: f32, pexp: f32) -> f32 {
   let rr = clamp(r, 0.0, min(half.x, half.y));
   let q = abs(p) - half + vec2f(rr);
-  if (pow <= 1.01 || pow >= 1.99) {
+  if (pexp <= 1.01 || pexp >= 1.99) {
     return length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0) - rr;
   }
   // 仅角部（q 两分量都为正）替换为 superellipse 距离；边部保持原公式，
@@ -944,8 +967,8 @@ fn cov(d: f32) -> f32 { return clamp(0.5 - d, 0.0, 1.0); }
 // 396→940、灰阶 42→51）。
 // 快速路径：像素中心远离所有覆盖率过渡带时 4 个子采样结果一致，直接返回，
 // 只有边缘带 ~1px 宽走 4× SDF，绝大多数像素仍是单采样，性能可控。
-fn cov_ss(local: vec2f, half: vec2f, r: f32, pow: f32, bw: f32) -> f32 {
-  let dc = sd_round_rect(local, half, r, pow);
+fn cov_ss(local: vec2f, half: vec2f, r: f32, pexp: f32, bw: f32) -> f32 {
+  let dc = sd_round_rect(local, half, r, pexp);
   if (bw <= 0.0) {
     if (dc > 1.0) { return 0.0; }
     if (dc < -1.0) { return 1.0; }
@@ -955,10 +978,10 @@ fn cov_ss(local: vec2f, half: vec2f, r: f32, pow: f32, bw: f32) -> f32 {
     if (dc < -1.0 && dc2 < -1.0) { return 0.0; }
   }
   let o = 0.25;
-  let d1 = sd_round_rect(local + vec2f(-o, -o), half, r, pow);
-  let d2 = sd_round_rect(local + vec2f( o, -o), half, r, pow);
-  let d3 = sd_round_rect(local + vec2f(-o,  o), half, r, pow);
-  let d4 = sd_round_rect(local + vec2f( o,  o), half, r, pow);
+  let d1 = sd_round_rect(local + vec2f(-o, -o), half, r, pexp);
+  let d2 = sd_round_rect(local + vec2f( o, -o), half, r, pexp);
+  let d3 = sd_round_rect(local + vec2f(-o,  o), half, r, pexp);
+  let d4 = sd_round_rect(local + vec2f( o,  o), half, r, pexp);
   if (bw <= 0.0) {
     return (cov(d1) + cov(d2) + cov(d3) + cov(d4)) * 0.25;
   }
@@ -1092,7 +1115,7 @@ mod tests {
     use crate::TexUpload;
 
     async fn device_or_skip() -> Option<(wgpu::Device, wgpu::Queue)> {
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+        let instance = wgpu::Instance::new(gx_gpu_backend_env_override());
         let Ok(adapter) = instance.request_adapter(&wgpu::RequestAdapterOptions::default()).await else {
             eprintln!("[gx_gpu test] no GPU adapter, skip offscreen test");
             return None;
@@ -1161,6 +1184,7 @@ mod tests {
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &view,
                     resolve_target: None,
+                    depth_slice: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }),
                         store: wgpu::StoreOp::Store,
@@ -1169,12 +1193,13 @@ mod tests {
                 depth_stencil_attachment: None,
                 timestamp_writes: None,
                 occlusion_query_set: None,
+                multiview_mask: None,
             });
             gpu.draw(&mut pass, &f);
         }
         queue.submit(Some(enc.finish()));
         // 提交成功即通过（设备校验在 submit/present 阶段兜底）。
-        let _ = device.poll(wgpu::PollType::Wait);
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
     }
 
     /// 回归：continuous 圆角指数必须是「饱满方向」(>2)，不能把哨兵 1.38 当指数。
@@ -1302,7 +1327,7 @@ mod tests {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: None,
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view, resolve_target: None,
+                    view: &view, resolve_target: None, depth_slice: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }),
                         store: wgpu::StoreOp::Store,
@@ -1319,15 +1344,15 @@ mod tests {
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false,
         });
         enc.copy_texture_to_buffer(
-            wgpu::ImageCopyTexture { texture: &tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-            wgpu::ImageCopyBuffer { buffer: &buf, layout: wgpu::ImageDataLayout { offset: 0, bytes_per_row: Some(row_bytes), rows_per_image: Some(64) } },
+            wgpu::TexelCopyTextureInfo { texture: &tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            wgpu::TexelCopyBufferInfo { buffer: &buf, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row_bytes), rows_per_image: Some(64) } },
             wgpu::Extent3d { width: 64, height: 64, depth_or_array_layers: 1 },
         );
         queue.submit(Some(enc.finish()));
         let slice = buf.slice(..);
         slice.map_async(wgpu::MapMode::Read, |_| {});
-        device.poll(wgpu::PollType::Wait);
-        let data = slice.get_mapped_range();
+        device.poll(wgpu::PollType::wait_indefinitely());
+        let data = slice.get_mapped_range().expect("buffer map");
         // 中心像素 (16,16)
         let off = (32 * row_bytes + 32 * 4) as usize;
         let px = [data[off], data[off+1], data[off+2], data[off+3]];
@@ -1378,7 +1403,7 @@ mod tests {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: None,
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view, resolve_target: None,
+                    view: &view, resolve_target: None, depth_slice: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }),
                         store: wgpu::StoreOp::Store,
@@ -1394,7 +1419,7 @@ mod tests {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: None,
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view, resolve_target: None,
+                    view: &view, resolve_target: None, depth_slice: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }),
                         store: wgpu::StoreOp::Store,
@@ -1457,7 +1482,7 @@ mod tests {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: None,
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view, resolve_target: None,
+                    view: &view, resolve_target: None, depth_slice: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }),
                         store: wgpu::StoreOp::Store,
@@ -1495,7 +1520,7 @@ mod tests {
                 let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: None,
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &view, resolve_target: None,
+                        view: &view, resolve_target: None, depth_slice: None,
                         ops: wgpu::Operations {
                             load: wgpu::LoadOp::Clear(wgpu::Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }),
                             store: wgpu::StoreOp::Store,
@@ -1512,15 +1537,15 @@ mod tests {
                 mapped_at_creation: false,
             });
             enc.copy_texture_to_buffer(
-                wgpu::ImageCopyTexture { texture: &tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-                wgpu::ImageCopyBuffer { buffer: &buf, layout: wgpu::ImageDataLayout { offset: 0, bytes_per_row: Some(row_bytes), rows_per_image: Some(64) } },
+                wgpu::TexelCopyTextureInfo { texture: &tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                wgpu::TexelCopyBufferInfo { buffer: &buf, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row_bytes), rows_per_image: Some(64) } },
                 wgpu::Extent3d { width: 64, height: 64, depth_or_array_layers: 1 },
             );
             queue.submit(Some(enc.finish()));
             let slice = buf.slice(..);
             slice.map_async(wgpu::MapMode::Read, |_| {});
-            device.poll(wgpu::PollType::Wait);
-            let data = slice.get_mapped_range();
+            device.poll(wgpu::PollType::wait_indefinitely());
+            let data = slice.get_mapped_range().expect("buffer map");
             let off = (32 * row_bytes + 32 * 4) as usize;
             let px = [data[off], data[off+1], data[off+2], data[off+3]];
             drop(data);
@@ -1599,7 +1624,7 @@ mod tests {
                 let mut p = $enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: None,
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &view, resolve_target: None,
+                        view: &view, resolve_target: None, depth_slice: None,
                         ops: wgpu::Operations {
                             load: wgpu::LoadOp::Clear(wgpu::Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }),
                             store: wgpu::StoreOp::Store,
@@ -1729,7 +1754,7 @@ mod tests {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: None,
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view, resolve_target: None,
+                    view: &view, resolve_target: None, depth_slice: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }),
                         store: wgpu::StoreOp::Store,
@@ -1744,7 +1769,7 @@ mod tests {
             gpu.draw(&mut pass, &f2);
         }
         queue.submit(Some(enc.finish()));
-        let _ = device.poll(wgpu::PollType::Wait);
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
 
         // 用 Offscreen 无法直接读这张自建 texture，改用 copy_texture_to_buffer 回读右下角。
         let bytes_per_row = 64u32 * 4;
@@ -1757,15 +1782,15 @@ mod tests {
         });
         let mut enc2 = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
         enc2.copy_texture_to_buffer(
-            wgpu::ImageCopyTexture { texture: &tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-            wgpu::ImageCopyBuffer { buffer: &rb, layout: wgpu::ImageDataLayout { offset: 0, bytes_per_row: Some(padded), rows_per_image: Some(64) } },
+            wgpu::TexelCopyTextureInfo { texture: &tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            wgpu::TexelCopyBufferInfo { buffer: &rb, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(padded), rows_per_image: Some(64) } },
             wgpu::Extent3d { width: 64, height: 64, depth_or_array_layers: 1 },
         );
         queue.submit(Some(enc2.finish()));
         let slice = rb.slice(..);
         slice.map_async(wgpu::MapMode::Read, |_| {});
-        let _ = device.poll(wgpu::PollType::Wait);
-        let mapped = slice.get_mapped_range();
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        let mapped = slice.get_mapped_range().expect("buffer map");
         // 右下角 (56,56)：若 scissor 未复位，会被帧1 的左上 clip 裁掉 → 读到黑。
         let idx = (56usize * padded as usize) + 56 * 4;
         let px = &mapped[idx..idx + 4];

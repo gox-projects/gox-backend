@@ -49,20 +49,20 @@ pollster = { version = "0.4", optional = true }
 # wgpu 按目标平台裁剪后端（与 gxbackend_rust 保持一致），每个平台只编实际
 # 使用的图形后端 + wgsl。target-specific 依赖只在匹配 target 激活，不跨平台 union。
 [target.'cfg(target_os = "windows")'.dependencies]
-wgpu = { version = "25", optional = true, default-features = false, features = ["dx12", "gles", "wgsl"] }
+wgpu = { version = "30", optional = true, default-features = false, features = ["dx12", "gles", "wgsl"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-wgpu = { version = "25", optional = true, default-features = false, features = ["vulkan", "gles", "wgsl"] }
+wgpu = { version = "30", optional = true, default-features = false, features = ["vulkan", "gles", "wgsl"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
-wgpu = { version = "25", optional = true, default-features = false, features = ["vulkan", "gles", "wgsl"] }
+wgpu = { version = "30", optional = true, default-features = false, features = ["vulkan", "gles", "wgsl"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-wgpu = { version = "25", optional = true, default-features = false, features = ["metal", "wgsl"] }
+wgpu = { version = "30", optional = true, default-features = false, features = ["metal", "wgsl"] }
 
 # wasm32-unknown-unknown（target_os = "unknown"）：webgpu + webgl 兜底。
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-wgpu = { version = "25", optional = true, default-features = false, features = ["webgpu", "wgsl"] }
+wgpu = { version = "30", optional = true, default-features = false, features = ["webgpu", "wgsl"] }
 
 [dev-dependencies]
 pollster = "0.4"

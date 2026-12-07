@@ -345,6 +345,7 @@ impl PresentHub {
                 height: 1,
                 present_mode: wgpu::PresentMode::Fifo,
                 alpha_mode: wgpu::CompositeAlphaMode::Opaque,
+                color_space: wgpu::SurfaceColorSpace::Auto,
                 view_formats: vec![],
                 desired_maximum_frame_latency: 2,
             }),
@@ -489,9 +490,10 @@ fn present_loop(
                     let guard = hub.surface.lock().unwrap();
                     match guard.as_ref() {
                         Some(s) => match s.get_current_texture() {
-                            Ok(t) => Some(t),
-                            Err(e) => {
-                                eprintln!("[rust-backend] get_current_texture: {e}");
+                            wgpu::CurrentSurfaceTexture::Success(t) => Some(t),
+                            wgpu::CurrentSurfaceTexture::Suboptimal(t) => Some(t),
+                            other => {
+                                eprintln!("[rust-backend] get_current_texture: {other:?}");
                                 None
                             }
                         },
@@ -529,6 +531,7 @@ fn present_loop(
                                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                                     view: &view,
                                     resolve_target: None,
+                                    depth_slice: None,
                                     ops: wgpu::Operations {
                                         load: wgpu::LoadOp::Clear(wgpu::Color {
                                             r: (frame.clear[0] / 255.0) as f64,
@@ -542,6 +545,7 @@ fn present_loop(
                                 depth_stencil_attachment: None,
                                 timestamp_writes: None,
                                 occlusion_query_set: None,
+                                multiview_mask: None,
                             });
                             // 分层绘制：每层 quad→text 交替，上层面板天然遮挡下层文字；
                             // prepare→render→trim 在 renderer 锁内背靠背原子配对。
@@ -550,9 +554,13 @@ fn present_loop(
                             }
                         }
                         r.queue.submit(Some(enc.finish()));
+                        // wgpu 30：SurfaceTexture 必须显式传入 Queue::present 才会上屏
+                        // （Drop 只做 texture_discard，不会 present）。
+                        r.queue.present(tex);
+                    } else {
+                        drop(tex);
                     }
                 }
-                tex.present();
                 hub.mark_idle();
             }
         }
@@ -2632,7 +2640,7 @@ pub unsafe extern "C" fn gx_native_event_free(ptr: *mut c_char) {ffi_guard!({
 /// 探测本构建是否具备 GPU 离屏能力（无需渲染）。返回 1=可用，0=无 adapter。
 #[no_mangle]
 pub extern "C" fn gx_offscreen_available() -> c_int {ffi_guard!(-1, {
-    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+    let instance = wgpu::Instance::new(gx_gpu::wgpu::gx_gpu_backend_env_override());
     match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) {
         Ok(_) => 1,
         Err(_) => 0,

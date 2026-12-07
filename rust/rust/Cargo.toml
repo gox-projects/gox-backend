@@ -17,7 +17,7 @@ tiny-skia = "0.11"
 # 单一静态库。Cargo 的 target-specific 依赖只在匹配 target 时激活，不跨平台 union。
 # 平台无关 raw handle（SurfaceProvider trait 返回值；wgpu 25 同版本传递依赖）
 raw-window-handle = "0.6"
-glyphon = "0.9"
+glyphon = "0.12"
 cosmic-text = "0.14"
 pollster = "0.4"
 serde = { version = "1", features = ["derive"] }
@@ -76,17 +76,20 @@ muda = "0.22"                                  # 原生应用菜单 / 右键菜�
 # 实测收益：Windows 静态库 20.2→19.4 MiB（-4.1%）；Linux 上 dx12/metal 本就被
 # cfg 挡掉，裁剪无收益但也不损失兼容性。回退链保留 gles/eGL 作软件兼容兜底。
 [target.'cfg(target_os = "windows")'.dependencies]
-wgpu = { version = "25", default-features = false, features = ["dx12", "gles", "wgsl"] }
+# vulkan：诊断/兜底用（GX_GPU_BACKEND=vulkan）。Win11 24H2 的 opengl32.dll 移除了
+# ChoosePixelFormat 等裸名导出，部分显卡走 Dx12 时 naga HLSL 翻译会 panic
+# （SamplerIndexBufferKey not bound to a register），Vulkan 路径走 SPIR-V 可绕开。
+wgpu = { version = "30", default-features = false, features = ["dx12", "vulkan", "gles", "wgsl"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-wgpu = { version = "25", default-features = false, features = ["vulkan", "gles", "wgsl"] }
+wgpu = { version = "30", default-features = false, features = ["vulkan", "gles", "wgsl"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
-wgpu = { version = "25", default-features = false, features = ["vulkan", "gles", "wgsl"] }
+wgpu = { version = "30", default-features = false, features = ["vulkan", "gles", "wgsl"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-wgpu = { version = "25", default-features = false, features = ["metal", "wgsl"] }
+wgpu = { version = "30", default-features = false, features = ["metal", "wgsl"] }
 
 # wasm32-unknown-unknown（target_os = "unknown"）：webgpu + webgl 兜底。
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-wgpu = { version = "25", default-features = false, features = ["webgpu", "wgsl"] }
+wgpu = { version = "30", default-features = false, features = ["webgpu", "wgsl"] }

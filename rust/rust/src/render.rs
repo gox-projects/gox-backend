@@ -312,13 +312,22 @@ impl Renderer {
         // 抛 "Invalid surface"。诊断确认只有 GL adapter 时，把 instance 限定到 GL，
         // 让 surface/device 走同一后端。真机 Vulkan 路径不受影响（那里枚举到的是
         // Vulkan adapter，条件不成立）。
-        let instance_desc = InstanceDescriptor::default();
+        let instance_desc = InstanceDescriptor::new_without_display_handle();
+        // 环境变量强制后端（诊断/兜底）：GX_GPU_BACKEND=vulkan|gl|dx12。
+        // 默认不变（Windows 上仍优先 Dx12）。用于绕开特定显卡+驱动上的
+        // naga HLSL 翻译 panic（wgpu 25 Dx12 绑定堆路径）或验证其他后端。
+        let instance_desc = match std::env::var("GX_GPU_BACKEND").as_deref() {
+            Ok("vulkan") => InstanceDescriptor { backends: Backends::VULKAN, ..instance_desc },
+            Ok("gl") => InstanceDescriptor { backends: Backends::GL, ..instance_desc },
+            Ok("dx12") => InstanceDescriptor { backends: Backends::DX12, ..instance_desc },
+            _ => instance_desc,
+        };
         #[cfg(target_os = "android")]
         let instance_desc = InstanceDescriptor {
             backends: Backends::GL,
             ..instance_desc
         };
-        let instance = Instance::new(&instance_desc);
+        let instance = Instance::new(instance_desc);
         let adapter = instance
             .request_adapter(&RequestAdapterOptions::default())
             .await
@@ -361,7 +370,7 @@ impl Renderer {
         } else {
             Some(unsafe {
                 instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
-                    raw_display_handle: provider.raw_display_handle(),
+                    raw_display_handle: Some(provider.raw_display_handle()),
                     raw_window_handle: provider.raw_window_handle(),
                 })
             }
@@ -442,6 +451,7 @@ impl Renderer {
             height: h,
             present_mode,
             alpha_mode,
+            color_space: wgpu::SurfaceColorSpace::Auto,
             view_formats: vec![],
             desired_maximum_frame_latency: 2,
         };
@@ -798,7 +808,12 @@ impl Renderer {
                     let attrs = Attrs::new().family(Family::Monospace)
                         .weight(Weight::BOLD)
                         .color(Color::rgba(color[0] as u8, color[1] as u8, color[2] as u8, color[3] as u8));
-                    buf.set_text(&mut self.font_system, &s, &attrs, Shaping::Advanced);
+                    buf.set_text(&s, &attrs, Shaping::Advanced, None);
+                    // cosmic-text 0.19 的 set_text 只写入文本不再即时 shape
+                    // （0.12 带 font_system 参数会立即 shape），而 glyphon 0.12
+                    // 直接对 &Buffer 调 layout_runs()（不自动 shape）——
+                    // layout_opt 全为 None 时读到零字形，文字整体不可见。
+                    buf.shape_until_scroll(&mut self.font_system, false);
                     let left = x * scale;
                     let top = y * scale;
                     let w_px = (size * s.chars().count() as f32 * 0.72 + 8.0) * scale;
@@ -1446,7 +1461,7 @@ impl Renderer {
                 let mut b = Buffer::new(&mut self.font_system, Metrics::new(t.size, lh));
                 // 文本已在 emit 阶段按 wrap_text 折好并用 \n 连接；这里关闭
                 // glyphon/cosmic 的自动折行，只按硬行绘制，保证与测量端行数一致。
-                b.set_size(&mut self.font_system, None, None);
+                b.set_size(None, None);
                 let attrs = match &t.family {
                     Some(f) => Attrs::new().family(Family::Name(f)),
                     None => Attrs::new().family(Family::SansSerif),
@@ -1468,7 +1483,7 @@ impl Renderer {
                     // 普通单色文字一次 shape。遮挡不再靠事后给字形打透明掩码——
                     // 绘制端按 z 分层交替画 quad/text，上层面板天然盖住下层文字
                     // （含半字边界），无需二次 shape 或字形几何判定。
-                    b.set_text(&mut self.font_system, &t.text, &attrs, Shaping::Advanced);
+                    b.set_text(&t.text, &attrs, Shaping::Advanced, None);
                 } else {
                     // 统一渐变文字：按 ch 分段逐 span 着色。段内颜色编进 Attrs，
                     // glyphon 渲染时优先读 glyph.color_opt（见 text_render.rs:245）。
@@ -1480,13 +1495,17 @@ impl Renderer {
                         })
                         .collect();
                     b.set_rich_text(
-                        &mut self.font_system,
                         styled,
                         &attrs,
                         Shaping::Advanced,
                         None,
                     );
                 }
+                // cosmic-text 0.19 的 set_text/set_rich_text 只写入文本不再即时
+                // shape（0.12 带 font_system 参数会立即 shape），而 glyphon 0.12
+                // 直接对 &Buffer 调 layout_runs()（不自动 shape）——不显式 shape
+                // 则 layout_opt 全为 None，单行文本（按钮文字等）整体不可见。
+                b.shape_until_scroll(&mut self.font_system, false);
                 // 多行文本逐行对齐：glyphon 每行的 align 决定字形在行盒内的偏移
                 // （基于真实字形宽度，对齐浏览器 text-align）。单行不走这里，
                 // 仍用 emit 阶段按估算宽度算出的 x 平移，兼容既有定位口径。
@@ -2342,10 +2361,11 @@ impl Renderer {
                 return false;
             };
             match surface.get_current_texture() {
-                Ok(tex) => tex,
-                Err(e) => {
+                wgpu::CurrentSurfaceTexture::Success(tex) => tex,
+                wgpu::CurrentSurfaceTexture::Suboptimal(tex) => tex,
+                other => {
                     // Outdated/Lost 自愈：按当前配置重建 surface，跳过本帧。
-                    eprintln!("[rust-backend] android get_current_texture: {e}");
+                    eprintln!("[rust-backend] android get_current_texture: {other:?}");
                     surface.configure(&self.device, &self.config);
                     return false;
                 }
@@ -2363,6 +2383,7 @@ impl Renderer {
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &view,
                     resolve_target: None,
+                    depth_slice: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color {
                             r: (frame.clear[0] / 255.0) as f64,
@@ -2376,6 +2397,7 @@ impl Renderer {
                 depth_stencil_attachment: None,
                 timestamp_writes: None,
                 occlusion_query_set: None,
+                multiview_mask: None,
             });
             // 分层绘制：每层 quad→text 交替，上层面板天然遮挡下层文字。
             if let Err(e) = self.draw_frame(&mut pass, &frame, &text) {
@@ -2383,7 +2405,7 @@ impl Renderer {
             }
         }
         self.queue.submit(Some(enc.finish()));
-        tex.present();
+        self.queue.present(tex); // wgpu 30：显式 present，Drop 只会 discard
         true
     }
 
@@ -2431,6 +2453,7 @@ impl Renderer {
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &view,
                     resolve_target: None,
+                    depth_slice: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color {
                             r: (frame.clear[0] / 255.0) as f64,
@@ -2444,6 +2467,7 @@ impl Renderer {
                 depth_stencil_attachment: None,
                 timestamp_writes: None,
                 occlusion_query_set: None,
+                multiview_mask: None,
             });
             // 与 render_now 完全同源：分层 quad→text 交替绘制，上层天然遮挡下层文字。
             if let Err(e) = self.draw_frame(&mut pass, frame, text) {
@@ -2465,15 +2489,15 @@ impl Renderer {
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
         enc.copy_texture_to_buffer(
-            wgpu::ImageCopyTexture {
+            wgpu::TexelCopyTextureInfo {
                 texture: &texture,
                 mip_level: 0,
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
-            wgpu::ImageCopyBuffer {
+            wgpu::TexelCopyBufferInfo {
                 buffer: &buf,
-                layout: wgpu::ImageDataLayout {
+                layout: wgpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(padded),
                     rows_per_image: Some(h),
@@ -2484,8 +2508,8 @@ impl Renderer {
         self.queue.submit(Some(enc.finish()));
         let slice = buf.slice(..);
         slice.map_async(wgpu::MapMode::Read, |_| {});
-        let _ = self.device.poll(wgpu::PollType::Wait);
-        let mapped = slice.get_mapped_range();
+        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+        let mapped = slice.get_mapped_range().expect("buffer map");
         let mut out = Vec::with_capacity(bytes_per_row as usize * h as usize);
         for y in 0..h as usize {
             let row = &mapped[y * padded as usize..y * padded as usize + bytes_per_row as usize];
@@ -2552,7 +2576,7 @@ pub fn gpu_probe() -> String {
 
     // 1) 建 instance
     let instance = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        Instance::new(&InstanceDescriptor::default())
+        Instance::new(InstanceDescriptor::new_without_display_handle())
     })) {
         Ok(i) => i,
         Err(_) => {
@@ -2564,7 +2588,7 @@ pub fn gpu_probe() -> String {
 
     // 2) 枚举所有 adapter（关键：看 Vulkan/GLES 各有没有设备）
     step(&mut out, "enumerate_adapters", || {
-        let list = instance.enumerate_adapters(wgpu::Backends::all());
+        let list = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()));
         if list.is_empty() {
             return "0 个适配器（wgpu 在本机拿不到任何 GPU 设备）".to_string();
         }

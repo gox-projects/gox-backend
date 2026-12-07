@@ -412,12 +412,12 @@ static MEASURE_FONT_SYSTEM: OnceLock<Mutex<FontSystem>> = OnceLock::new();
 fn shaping_advance(fs: &mut FontSystem, text: &str, family: Option<&str>, size: f32) -> f32 {
     let mut b = Buffer::new(fs, Metrics::new(size, size * 1.35));
     // 足够大的包裹宽度，保证单行不折行（advance 求和才是完整行宽）。
-    b.set_size(fs, Some(4096.0), Some(400.0));
+    b.set_size(Some(4096.0), Some(400.0));
     let attrs = match family {
         Some(f) => Attrs::new().family(Family::Name(f)),
         None => Attrs::new().family(Family::SansSerif),
     };
-    b.set_text(fs, text, &attrs, Shaping::Advanced);
+    b.set_text(text, &attrs, Shaping::Advanced, None);
     b.shape_until_scroll(fs, false);
     let mut total = 0.0f32;
     for run in b.layout_runs() {
