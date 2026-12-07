@@ -205,12 +205,19 @@ fn ensure_surface(store_id: u64, id: &str, w: u32, h: u32, sig: u64) -> Option<(
 }
 
 /// 按颜色串 + alpha + 混合模式构造 Paint。
+/// 审查 P1：空色串按 Canvas 规范兜底为纯黑（Web fillStyle/strokeStyle 默认黑）。
+/// Core 侧 newCanvasContext 已默认黑色，这里再兜底一层，兼容历史/其它来源的
+/// 空色命令——空色不再导致 make_paint 返回 None 而静默不绘制。
 fn make_paint(
     color: &str,
     alpha: f32,
     composite: &str,
 ) -> Option<tiny_skia::Paint<'static>> {
-    let (r, g, b, a) = crate::style::parse_color_rgba(color)?;
+    let (r, g, b, a) = if color.is_empty() {
+        (0u8, 0u8, 0u8, 255u8)
+    } else {
+        crate::style::parse_color_rgba(color)?
+    };
     let a = ((a as f32 / 255.0) * alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
     let mut p = tiny_skia::Paint::default();
     p.set_color(tiny_skia::Color::from_rgba8(r, g, b, a));
@@ -592,6 +599,17 @@ mod tests {
 
         // 清理 B，避免污染其它测试。
         let _ = release(store_b, id);
+    }
+
+
+    /// 审查 P1 回归：空色串按 Canvas 规范兜底纯黑，不得静默不绘制。
+    #[test]
+    fn empty_color_falls_back_to_black() {
+        // 核心回归：空色必须产出 Paint（旧实现 parse_color_rgba("") 返回 None，
+        // 使未设色的 FillRect 静默不绘制）。非空色的正常路径保持等价。
+        assert!(make_paint("", 1.0, "source-over").is_some(), "空色应兜底黑色 Paint");
+        assert!(make_paint("#000000", 1.0, "source-over").is_some(), "显式黑色应正常");
+        assert!(make_paint("#123456", 0.5, "source-over").is_some(), "正常色应正常");
     }
 
 }
