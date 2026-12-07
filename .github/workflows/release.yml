@@ -64,15 +64,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # CPUI 渲染桥接（792587c 起）以路径依赖引用独立仓 gox-render-cpu：
-      # rust/rust/Cargo.toml: gox-render-cpu = { path = "../../../gox-render-cpu" }
-      # 从 gox-backend/rust/rust 出发解析到检出根的上一级仓库根之外，
-      # 必须并排检出到 runner 工作目录，cargo 才能解析依赖。
-      - uses: actions/checkout@v4
-        with:
-          repository: gox-projects/gox-render-cpu
-          path: gox-render-cpu
-
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}

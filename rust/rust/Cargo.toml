@@ -34,9 +34,13 @@ usvg = { version = "0.45.1", default-features = false, features = ["text", "syst
 roxmltree = "0.20"
 # GPU quad 渲染管线（独立 crate gpu：GPU 优先 / 打包期可选 CPU 接管）
 gx_gpu = { path = "../../gpu" }
-# CPUI 渲染桥接（独立仓 gox-render-cpu，形态 A）：复用 scene→GpuFrame+TextDraw
-# 链路，末端用 CPUI 的纯 CPU 渲染层接管，提供与 wgpu 并列的 CPU 离屏后端。
-gox-render-cpu = { path = "../../../gox-render-cpu" }
+# CPUI 渲染桥接（形态 A）：lib.rs/render.rs 中的 gx_offscreen_render_scene_cpu、
+# cpu_text_specs 以 cfg(feature = "cpui") 保留在源码里，但【默认构建不引入依赖】
+# ——gox-render-cpu 是独立仓且硬编码 gx_gpu = path("../gox-backend/gpu") 的同级
+# 目录布局，作为依赖（path/git 均可）会让主构建/预编译发布强制要求检出它。
+# 需要 CPU 离屏后端时，检出 gox-render-cpu 到 gox-backend 同级目录并恢复两行：
+#   gox-render-cpu = { path = "../../../gox-render-cpu" }
+#   cpui = ["gox-render-cpu"]   # [features] 下
 # 桌面剪贴板（阶段 4 翻译层 Ctrl+C/V/X 消费）。wasm 构建必须 --no-default-features
 # （arboard 不支持 wasm32，会拉爆编译）。
 
@@ -48,6 +52,11 @@ clipboard = ["arboard"]
 #   cargo check/build --target aarch64-linux-android --features android-native-activity
 android-native-activity = ["winit/android-native-activity"]
 android-game-activity = ["winit/android-game-activity"]
+
+# cfg(feature = "cpui") 的代码默认休眠（feature 暂未定义，见上 CPUI 注释），
+# 允许 unknown cfg 避免每次构建报 unexpected_cfgs 警告
+[lints.rust]
+unexpected_cfgs = { level = "allow" }
 
 # 静态库体积优化：LTO + 去符号 + 单代码单元 + 体积优先优化。
 # 注意：不能用 panic="abort"，因为全部 C ABI 导出（gx_window_pump 等）依赖

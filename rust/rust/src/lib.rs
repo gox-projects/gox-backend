@@ -2490,6 +2490,8 @@ pub extern "C" fn gx_offscreen_render_scene(
 /// 几何链路同源保证两个后端拿到的 `GpuFrame` 逐指令一致；差异只在光栅化实现。
 /// 参数/返回码与 `gx_offscreen_render_scene` 一致（含无 adapter 返回 2，
 /// 因为 prepare 仍需 Renderer 构造）。输出 RGBA8888 w×h×4。
+/// 仅在 feature "cpui" 下编译（依赖独立仓 gox-render-cpu）。
+#[cfg(feature = "cpui")]
 #[no_mangle]
 pub extern "C" fn gx_offscreen_render_scene_cpu(
     buf: *const c_uchar, len: c_int,
@@ -2774,6 +2776,7 @@ pub static GX_KEEPALIVE_OFFSCREEN_RENDER_SCENE: extern "C" fn(
     out: *mut c_uchar, cap: c_int,
 ) -> c_int = gx_offscreen_render_scene;
 
+#[cfg(feature = "cpui")]
 #[used]
 pub static GX_KEEPALIVE_OFFSCREEN_RENDER_SCENE_CPU: extern "C" fn(
     buf: *const c_uchar, len: c_int, w: c_int, h: c_int, dpr: f32,

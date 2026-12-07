@@ -1630,6 +1630,7 @@ impl Renderer {
     /// 坐标：`TextDraw` 的 x/y/size/clip 是逻辑值，`gox_render_cpu::TextSpec::from_gx_top`
     /// 内部乘 `self.scale` 变物理，`y` 由顶部经 CPUI ascent 下移到基线。
     /// family 仅区分等宽栈（paint.rs 已把 monospace 栈归一到 "DejaVu Sans Mono"）。
+    #[cfg(feature = "cpui")]
     pub fn cpu_text_specs(&self) -> Vec<gox_render_cpu::TextSpec> {
         let mono = |f: Option<&String>| {
             f.map(|s| s.to_ascii_lowercase().contains("mono")).unwrap_or(false)
