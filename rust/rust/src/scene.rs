@@ -20,7 +20,59 @@ pub struct SceneNode {
 }
 
 impl SceneNode {
-    fn from_view(view: &FrameView<'_>, idx: usize) -> Self {
+    /// 首帧全量建树：先一次性建立「父→子」「节点→事件」整数索引，再递归装配。
+    ///
+    /// 旧实现每构造一个节点都要 O(N) 扫描全部节点找子节点、O(E) 扫描全部事件，
+    /// 整体 O(N²+N·E)——10000 节点约 1 亿次检查。改为两遍索引 + 一遍装配：
+    /// T(N,E) = O(N+E)。索引保存的是 usize 下标（不是引用/裸指针），因此场景树
+    /// 后续增删节点不会留下失效引用；索引只在本次建树期间栈上存活。
+    pub fn from_frame(view: &FrameView<'_>) -> Option<Self> {
+        let n = view.node_count;
+        if n == 0 {
+            return None;
+        }
+
+        // 第一遍：parent → 直接子节点下标。DFS 前序下下标递增即子节点顺序。
+        // 畸形帧防御：parent >= n 的孤儿节点不入任何索引（与旧版行为一致——
+        // 旧版从 root(0) 递归，parent 越界的节点永远不会被访问到）。
+        let mut children_map: Vec<Vec<usize>> = vec![Vec::new(); n];
+        for ci in 0..n {
+            let parent = view.node(ci).parent as usize;
+            if parent < n {
+                children_map[parent].push(ci);
+            }
+        }
+
+        // 第二遍：node_index → 事件下标。e 递增即事件顺序（与旧版一致）。
+        // 畸形帧防御：node_index >= n 的事件不入索引（旧版同样不会挂到任何节点）。
+        let mut events_map: Vec<Vec<usize>> = vec![Vec::new(); n];
+        for e in 0..view.event_count {
+            let node_index = view.event(e).node_index;
+            if node_index < n {
+                events_map[node_index].push(e);
+            }
+        }
+
+        // 第三遍：按索引递归装配（仅整数下标，不持有对 view 树结构的引用）。
+        // on_path 环检测：畸形帧若出现 parent 环（如 1→2→1），旧版会无限递归
+        // 爆栈；这里按 DAG 的 path 标记防御，正常树无环时零行为差异。
+        let mut on_path = vec![false; n];
+        Self::build_at(view, 0, &children_map, &events_map, &mut on_path)
+    }
+
+    /// 用预建索引在 idx 处装配一个子树。on_path[idx] 标记当前递归栈，防环。
+    fn build_at(
+        view: &FrameView<'_>,
+        idx: usize,
+        children_map: &[Vec<usize>],
+        events_map: &[Vec<usize>],
+        on_path: &mut [bool],
+    ) -> Option<Self> {
+        if on_path[idx] {
+            return None; // 环：跳过回边，避免爆栈（事件泵线程绝不 panic）。
+        }
+        on_path[idx] = true;
+
         let nv = view.node(idx);
         let mut props = HashMap::new();
         for p in nv.prop_start..nv.prop_start + nv.prop_count {
@@ -28,20 +80,18 @@ impl SceneNode {
             props.insert(pv.key.to_string(), pv.val.to_string());
         }
         let mut events = Vec::new();
-        for e in 0..view.event_count {
-            let ev = view.event(e);
-            if ev.node_index == idx {
-                events.push(ev.name.to_string());
-            }
+        for &e in &events_map[idx] {
+            events.push(view.event(e).name.to_string());
         }
-        // 直接子节点：parent == idx（DFS 前序保证顺序）
         let mut children = Vec::new();
-        for ci in 0..view.node_count {
-            if view.node(ci).parent as usize == idx {
-                children.push(SceneNode::from_view(view, ci));
+        for &ci in &children_map[idx] {
+            if let Some(child) = Self::build_at(view, ci, children_map, events_map, on_path) {
+                children.push(child);
             }
         }
-        SceneNode {
+
+        on_path[idx] = false;
+        Some(SceneNode {
             typ: nv.typ,
             kind: nv.kind.to_string(),
             id: nv.id.to_string(),
@@ -50,14 +100,7 @@ impl SceneNode {
             props,
             events,
             children,
-        }
-    }
-
-    pub fn from_frame(view: &FrameView<'_>) -> Option<Self> {
-        if view.node_count == 0 {
-            return None;
-        }
-        Some(SceneNode::from_view(view, 0))
+        })
     }
 
     /// 身份匹配：整数身份优先（GRX3 热路径），字符串身份兜底（GRX1/测试）。
@@ -984,5 +1027,230 @@ mod tests {
         assert_eq!(root.find_nid_mut(99).is_none(), true, "不存在的 nid 应返回 None");
         // nid=0 是哨兵，不应命中 root（避免误编辑）。
         assert!(root.find_nid_mut(0).is_none());
+    }
+
+    // ---------- 首帧索引化构建的回归测试 ----------
+
+    /// 通用 GRX1 帧构造。specs[i] = (parent, id, props, events)。
+    /// extra_events 直接指定 (node_index, name)，用于注入越界 node_index。
+    fn make_frame(
+        specs: &[(u32, String, Vec<(String, String)>, Vec<String>)],
+        extra_events: &[(usize, String)],
+    ) -> Vec<u8> {
+        let n = specs.len();
+        let mut pool: Vec<u8> = Vec::new();
+        let mut node_strs = Vec::with_capacity(n);
+        for s in specs {
+            let k = pool_str(&mut pool, "");
+            let i = pool_str(&mut pool, &s.1);
+            let t = pool_str(&mut pool, "");
+            node_strs.push((k, i, t));
+        }
+        let total_props: usize = specs.iter().map(|s| s.2.len()).sum();
+        let mut prop_offs = Vec::with_capacity(total_props);
+        for s in specs {
+            for (k, v) in &s.2 {
+                prop_offs.push((pool_str(&mut pool, k), pool_str(&mut pool, v)));
+            }
+        }
+        let base_events: usize = specs.iter().map(|s| s.3.len()).sum();
+        let total_events = base_events + extra_events.len();
+        let mut event_name_offs = Vec::with_capacity(total_events);
+        for s in specs {
+            for name in &s.3 {
+                event_name_offs.push(pool_str(&mut pool, name));
+            }
+        }
+        for (_, name) in extra_events {
+            event_name_offs.push(pool_str(&mut pool, name));
+        }
+
+        let mut nodes = vec![0u8; n * 32];
+        let mut ps = 0usize;
+        for i in 0..n {
+            let o = i * 32;
+            nodes[o] = 1; // Div
+            put32(&mut nodes, o + 4, node_strs[i].0); // kind_off
+            put32(&mut nodes, o + 8, node_strs[i].1); // id_off
+            put32(&mut nodes, o + 12, node_strs[i].2); // text_off
+            put32(&mut nodes, o + 16, ps as u32); // prop_start
+            nodes[o + 20..o + 22].copy_from_slice(&(specs[i].2.len() as u16).to_le_bytes());
+            nodes[o + 22..o + 24].copy_from_slice(&0u16.to_le_bytes()); // child_count 占位
+            put32(&mut nodes, o + 24, specs[i].0); // parent
+            ps += specs[i].2.len();
+        }
+        let mut pbytes = vec![0u8; total_props * 12];
+        for (j, (k, v)) in prop_offs.iter().enumerate() {
+            put32(&mut pbytes, j * 12, *k);
+            put32(&mut pbytes, j * 12 + 4, *v);
+        }
+        let mut ebytes = vec![0u8; total_events * 12];
+        let mut ei = 0;
+        for i in 0..n {
+            for _ in &specs[i].3 {
+                put32(&mut ebytes, ei * 12, i as u32);
+                put32(&mut ebytes, ei * 12 + 4, event_name_offs[ei]);
+                ei += 1;
+            }
+        }
+        for (idx, _) in extra_events {
+            put32(&mut ebytes, ei * 12, *idx as u32);
+            put32(&mut ebytes, ei * 12 + 4, event_name_offs[ei]);
+            ei += 1;
+        }
+
+        let mut buf = vec![0u8; 24 + nodes.len() + pbytes.len() + ebytes.len() + pool.len()];
+        put32(&mut buf, 0, 0x3158_5247);
+        put32(&mut buf, 4, 100);
+        put32(&mut buf, 8, 100);
+        put32(&mut buf, 12, n as u32);
+        put32(&mut buf, 16, total_props as u32);
+        put32(&mut buf, 20, pool.len() as u32);
+        let mut o = 24;
+        buf[o..o + nodes.len()].copy_from_slice(&nodes);
+        o += nodes.len();
+        buf[o..o + pbytes.len()].copy_from_slice(&pbytes);
+        o += pbytes.len();
+        buf[o..o + ebytes.len()].copy_from_slice(&ebytes);
+        o += ebytes.len();
+        buf[o..].copy_from_slice(&pool);
+        buf
+    }
+
+    /// 旧版 O(N²+N·E) 建树逻辑，测试专用参考实现，用于等价性对比。
+    fn naive_from_view(view: &FrameView<'_>, idx: usize) -> SceneNode {
+        let nv = view.node(idx);
+        let mut props = HashMap::new();
+        for p in nv.prop_start..nv.prop_start + nv.prop_count {
+            let pv = view.prop(p);
+            props.insert(pv.key.to_string(), pv.val.to_string());
+        }
+        let mut events = Vec::new();
+        for e in 0..view.event_count {
+            let ev = view.event(e);
+            if ev.node_index == idx {
+                events.push(ev.name.to_string());
+            }
+        }
+        let mut children = Vec::new();
+        for ci in 0..view.node_count {
+            if view.node(ci).parent as usize == idx {
+                children.push(naive_from_view(view, ci));
+            }
+        }
+        SceneNode {
+            typ: nv.typ,
+            kind: nv.kind.to_string(),
+            id: nv.id.to_string(),
+            nid: nv.node_id,
+            text: nv.text.to_string(),
+            props,
+            events,
+            children,
+        }
+    }
+
+    fn assert_trees_eq(a: &SceneNode, b: &SceneNode) {
+        assert_eq!(std::mem::discriminant(&a.typ), std::mem::discriminant(&b.typ));
+        assert_eq!(a.kind, b.kind, "kind 不一致");
+        assert_eq!(a.id, b.id, "id 不一致");
+        assert_eq!(a.nid, b.nid, "nid 不一致");
+        assert_eq!(a.text, b.text, "text 不一致");
+        assert_eq!(a.props, b.props, "props 不一致");
+        assert_eq!(a.events, b.events, "events 顺序/内容不一致");
+        assert_eq!(a.children.len(), b.children.len(), "children 数量不一致");
+        for (ca, cb) in a.children.iter().zip(&b.children) {
+            assert_trees_eq(ca, cb);
+        }
+    }
+
+    fn strs(v: &[String]) -> Vec<&str> {
+        v.iter().map(String::as_str).collect()
+    }
+
+    /// 正确性：索引化构建必须与旧版逐节点扫描完全一致（结构/属性/事件顺序），
+    /// 且显式断言关键顺序，避免新旧一起错。
+    #[test]
+    fn from_frame_matches_naive_and_preserves_order() {
+        let specs: Vec<(u32, String, Vec<(String, String)>, Vec<String>)> = vec![
+            (
+                0xFFFF_FFFF,
+                "r".into(),
+                vec![("bg".into(), "red".into())],
+                vec!["click".into()],
+            ),
+            (
+                0,
+                "a".into(),
+                vec![("color".into(), "blue".into())],
+                vec!["tap".into(), "hover".into()],
+            ),
+            (0, "b".into(), vec![], vec![]),
+            (1, "a1".into(), vec![], vec!["input".into()]),
+            (1, "a2".into(), vec![], vec![]),
+            (2, "b1".into(), vec![("x".into(), "y".into())], vec![]),
+        ];
+        let buf = make_frame(&specs, &[]);
+        let view = FrameView::parse(&buf).unwrap();
+        let fast = SceneNode::from_frame(&view).unwrap();
+        let naive = naive_from_view(&view, 0);
+        assert_trees_eq(&fast, &naive);
+
+        assert_eq!(fast.id, "r");
+        assert_eq!(ids(&fast), ["a", "b"], "子节点顺序按 dfs 前序");
+        assert_eq!(strs(&fast.events), ["click"]);
+        assert_eq!(fast.props.get("bg").map(String::as_str), Some("red"));
+        assert_eq!(strs(&fast.children[0].events), ["tap", "hover"], "事件顺序保持");
+        assert_eq!(ids(&fast.children[0]), ["a1", "a2"]);
+        assert_eq!(strs(&fast.children[0].children[0].events), ["input"]);
+        assert_eq!(
+            fast.children[1].children[0].props.get("x").map(String::as_str),
+            Some("y")
+        );
+        assert_eq!(fast.count_nodes(), 6);
+    }
+
+    /// 复杂度：N=10000 星形树 + 每节点 1 事件。旧版 O(N²+N·E) 需约 1~2 亿次
+    /// view.node/view.event 解析（含 pool_str），耗时数秒；索引版 O(N+E) 毫秒级。
+    /// 阈值 2s 足够宽松，不误伤慢 CI，但能抓住 O(N²) 回退。
+    #[test]
+    fn from_frame_scales_linearly_on_large_tree() {
+        use std::time::{Duration, Instant};
+        const N: usize = 10_000;
+        let mut specs: Vec<(u32, String, Vec<(String, String)>, Vec<String>)> =
+            Vec::with_capacity(N);
+        specs.push((0xFFFF_FFFF, "root".into(), vec![], vec![]));
+        for i in 1..N {
+            specs.push((0, format!("n{i}"), vec![], vec![format!("e{i}")]));
+        }
+        let buf = make_frame(&specs, &[]);
+        let view = FrameView::parse(&buf).unwrap();
+        let t0 = Instant::now();
+        let tree = SceneNode::from_frame(&view).unwrap();
+        let elapsed = t0.elapsed();
+        assert_eq!(tree.count_nodes(), N as u32);
+        assert_eq!(tree.children.len(), N - 1);
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "首次建树耗时 {elapsed:?}，疑似 O(N²) 回退"
+        );
+    }
+
+    /// 畸形帧防御：root 自环（parent==0）、parent 越界、event node_index 越界
+    /// 都不得 panic。索引版用 on_path 挡住自环回边；越界下标不入索引。
+    #[test]
+    fn from_frame_defends_self_loop_and_out_of_range_indices() {
+        let specs: Vec<(u32, String, Vec<(String, String)>, Vec<String>)> = vec![
+            (0, "r".into(), vec![], vec!["ok".into()]), // root 自环
+            (0, "kid".into(), vec![], vec![]),          // 正常孩子
+            (99_999, "orphan".into(), vec![], vec![]),  // parent 越界
+        ];
+        let buf = make_frame(&specs, &[(99_999, "bad".into())]); // event node_index 越界
+        let view = FrameView::parse(&buf).unwrap();
+        let tree = SceneNode::from_frame(&view).unwrap();
+        assert_eq!(tree.id, "r");
+        assert_eq!(ids(&tree), ["kid"], "自环回边与越界节点不应挂到 root");
+        assert_eq!(strs(&tree.events), ["ok"], "越界 node_index 事件应被忽略");
+        assert_eq!(tree.count_nodes(), 2);
     }
 }
