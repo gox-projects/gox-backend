@@ -223,6 +223,10 @@ pub struct Renderer {
     frame_dirty: bool,
     /// 上次 render 观测到的视频帧序号；新帧到达时置 frame_dirty 驱动重绘。
     video_frame_seq: u64,
+    /// 本 Renderer 的 canvas 位图缓存 store id（审查 P1：多窗口隔离）。
+    /// 每个 Renderer 独立分配，canvas_bitmap 的 key 带此前缀，retain_active
+    /// 只淘汰自己的条目，避免多窗口交替渲染互相淘汰位图。
+    bitmap_store_id: u64,
     /// 按稳定 node_id 缓存的字形：只 shape 新增/内容变化的文本，其余跨帧复用。
     /// 虚拟列表滚动跨 item 边界时只有进出视口的 1 个 ID 变化，其余全部命中，
     /// 比"整段签名一致才全复用"更精确——任何内容变化帧都能复用未变的项。
@@ -501,6 +505,7 @@ impl Renderer {
             scrollbar_last_activity: std::time::Instant::now(),
             frame_dirty: true,
             video_frame_seq: 0,
+            bitmap_store_id: crate::canvas_bitmap::new_store_id(),
             glyph_cache: std::collections::HashMap::new(),
             cached_areas_dirty: true,
             cursor: (0.0, 0.0),
@@ -1121,7 +1126,7 @@ impl Renderer {
                 // 画了新命令才变。静止帧 revision 不变 ⇒ content key 稳定 ⇒ GPU
                 // (id,key) 去重跳过上传；且不再每帧 O(W×H) hash 整幅像素。
                 if let Some((bw, bh, pixels, revision)) = crate::canvas_bitmap::surface_pixels(
-                    &s.canvas_id, cmds, cw, chh,
+                    self.bitmap_store_id, &s.canvas_id, cmds, cw, chh,
                 ) {
                     let logical = crate::util::canvas_bitmap_logical_key(&s.canvas_id);
                     let content = logical ^ revision.rotate_left(32);
@@ -1236,7 +1241,7 @@ impl Renderer {
             .retain(|k, e| e.persistent || used.contains(k));
         // P2-6：淘汰已从场景树移除的 canvas 节点的持久 Pixmap，避免内存常驻。
         // 静止帧 src=上一帧 display，仍含全部 canvas 节点，不会误淘汰活跃项。
-        crate::canvas_bitmap::retain_active(&active_canvases);
+        crate::canvas_bitmap::retain_active(self.bitmap_store_id, &active_canvases);
         // 收尾：若层边界落在 shapes.len()（遍历内无法命中），在此补齐 prim 边界。
         while layer_idx < dl.shape_layer_ends.len() {
             prim_ends.push(f.prims.len());

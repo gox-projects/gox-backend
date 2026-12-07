@@ -52,6 +52,13 @@ const LAYOUT_PROPS: &[&str] = &[
     "align-content",
     "flex-grow",
     "flex-shrink",
+    // 审查 P1：flex/letter-spacing 都是 Taffy build 与 TextMeasure 的真实输入，
+    // 必须纳入签名，否则动态改变时布局缓存命中旧树/旧测量结果。
+    // - flex / flex-basis：Taffy Style 的 flex 相关字段（paint.rs build 读取）。
+    // - letter-spacing：TextMeasure 测宽公式 (字符数-1)×spacing 的输入。
+    "flex",
+    "flex-basis",
+    "letter-spacing",
     // 定位与溢出（position:absolute 脱离 flex 流；overflow 决定子树 shrink）
     "position",
     "top",
@@ -569,6 +576,54 @@ mod tests {
             cache.emit.hits,
             cache.emit.misses,
             cache.reuses
+        );
+    }
+
+    /// 审查 P1 回归：flex / flex-basis / letter-spacing 都是 Taffy build 与
+    /// TextMeasure 的真实输入，改变它们必须改变布局签名，否则缓存命中旧布局。
+    #[test]
+    fn layout_sig_covers_flex_and_letter_spacing() {
+        let base = div("root", &[("width", "100"), ("height", "50")], vec![]);
+        let sig0 = layout_signature(&base, 800.0, 600.0);
+
+        let flex = div(
+            "root",
+            &[("width", "100"), ("height", "50"), ("flex", "1 1 auto")],
+            vec![],
+        );
+        assert_ne!(sig0, layout_signature(&flex, 800.0, 600.0), "flex 变化必须改变布局签名");
+
+        let basis = div(
+            "root",
+            &[("width", "100"), ("height", "50"), ("flex-basis", "120px")],
+            vec![],
+        );
+        assert_ne!(sig0, layout_signature(&basis, 800.0, 600.0), "flex-basis 变化必须改变布局签名");
+
+        let spacing = div(
+            "root",
+            &[("width", "100"), ("height", "50"), ("letter-spacing", "2")],
+            vec![],
+        );
+        assert_ne!(sig0, layout_signature(&spacing, 800.0, 600.0), "letter-spacing 变化必须改变布局签名");
+
+        // 纯绘制属性的【值】变化不得影响签名（不破坏原有缓存不变量）。
+        // 注意：属性 key 的存在性会影响签名（hash_node 的 other_sum），故对照
+        // 双方都必须有 color 键，只改值。
+        let color_red = div(
+            "root",
+            &[("width", "100"), ("height", "50"), ("color", "#ff0000")],
+            vec![],
+        );
+        let color_green = div(
+            "root",
+            &[("width", "100"), ("height", "50"), ("color", "#00ff00")],
+            vec![],
+        );
+        assert_eq!(
+            layout_signature(&color_red, 800.0, 600.0),
+            layout_signature(&color_green, 800.0, 600.0),
+            "纯绘制属性的值变化不得改变布局签名"
         );
     }
 }

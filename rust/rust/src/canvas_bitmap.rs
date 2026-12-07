@@ -105,22 +105,43 @@ struct BitmapSurface {
     cached_px: Option<Arc<Vec<u8>>>,
 }
 
-/// 所有 canvas 节点的持久位图，按 node_id 索引。
+/// 所有 canvas 节点的持久位图，按 (store_id, node_id) 索引。
 /// 用 Mutex 保护：绘制在渲染线程，但 ref 句柄可能在其他线程写命令。
+///
+/// 审查 P1：位图缓存按 Renderer（store_id）隔离。此前每个 Renderer 都用本窗口
+/// 的 active 集合淘汰进程级全局缓存，多窗口交替渲染会互相淘汰对方位图，导致
+/// 每帧重放命令 + 重建纹理。key 加 store_id 前缀后，retain_active 只淘汰自己
+/// 的条目，多窗口互不干扰。单窗口（当前后端 MultiWindow=false）行为不变。
 static BITMAPS: std::sync::OnceLock<Mutex<HashMap<String, BitmapSurface>>> =
     std::sync::OnceLock::new();
+static NEXT_STORE_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// 分配一个独立的位图缓存 store id（每个 Renderer 一个）。
+pub(crate) fn new_store_id() -> u64 {
+    NEXT_STORE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
 
 fn bitmaps() -> &'static Mutex<HashMap<String, BitmapSurface>> {
     BITMAPS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// 复合 key：store_id 前缀保证不同 Renderer 的同名 canvas 互不冲突。
+#[inline]
+fn store_key(store_id: u64, node_id: &str) -> String {
+    let mut s = String::with_capacity(node_id.len() + 12);
+    s.push_str(&store_id.to_string());
+    s.push(':');
+    s.push_str(node_id);
+    s
 }
 
 use std::sync::Mutex;
 
 /// P2-6：释放单个节点的持久位图（页面切走 / canvas 节点 unmount 时调用）。
 /// 返回是否确实移除了一块位图。
-pub fn release(node_id: &str) -> bool {
+pub fn release(store_id: u64, node_id: &str) -> bool {
     match bitmaps().lock() {
-        Ok(mut map) => map.remove(node_id).is_some(),
+        Ok(mut map) => map.remove(&store_key(store_id, node_id)).is_some(),
         Err(_) => false, // 锁 poison：不 panic，交给后续 retain 清理
     }
 }
@@ -128,9 +149,17 @@ pub fn release(node_id: &str) -> bool {
 /// P2-6：淘汰本帧不再引用的位图。渲染层每帧传入活跃 canvas_id 集合，
 /// 已销毁/切走的节点其 Pixmap 常驻内存会被回收。只淘汰不在 active 中的项，
 /// 活跃节点零开销（一次 HashMap retain）。
-pub fn retain_active(active: &std::collections::HashSet<String>) {
+pub fn retain_active(store_id: u64, active: &std::collections::HashSet<String>) {
+    let prefix = format!("{}:", store_id);
     if let Ok(mut map) = bitmaps().lock() {
-        map.retain(|id, _| active.contains(id));
+        // 只淘汰本 store 的条目：其他 Renderer 的位图不受本窗口 active 集合影响。
+        map.retain(|id, _| {
+            if let Some(node) = id.strip_prefix(&prefix) {
+                active.contains(node)
+            } else {
+                true // 别的 store：保留
+            }
+        });
     }
 }
 
@@ -152,9 +181,10 @@ fn stream_signature(cmds: &[BitmapCmd]) -> u64 {
 }
 
 /// 确保指定节点有一块 w×h 的位图；尺寸变化或签名变化时重置。
-fn ensure_surface(id: &str, w: u32, h: u32, sig: u64) -> Option<()> {
+fn ensure_surface(store_id: u64, id: &str, w: u32, h: u32, sig: u64) -> Option<()> {
+    let key = store_key(store_id, id);
     let mut map = bitmaps().lock().ok()?;
-    let (need_reset, old_revision) = match map.get(id) {
+    let (need_reset, old_revision) = match map.get(&key) {
         None => (true, 0),
         Some(s) => (
             s.pixmap.width() != w || s.pixmap.height() != h || s.signature != sig,
@@ -167,7 +197,7 @@ fn ensure_surface(id: &str, w: u32, h: u32, sig: u64) -> Option<()> {
         // 全量重画时，content key 必须随之变化，否则 GPU (id,key) 去重会误判
         // 「内容未变」而跳过上传，画面停留在旧像素。旧实现 revision 从 0 重来
         // 会与更早的代数碰撞。
-        map.insert(id.to_string(), BitmapSurface {
+        map.insert(key, BitmapSurface {
             pixmap, cursor: 0, signature: sig, revision: old_revision, cached_px: None,
         });
     }
@@ -361,6 +391,7 @@ fn exec_cmd(pm: &mut tiny_skia::Pixmap, c: &BitmapCmd) {
 /// 渲染层据此复用同一纹理 content key，GPU 端零上传。只有真正画了新像素
 /// （新命令 / 画布重置）才 revision+=1 并刷新缓存。
 pub fn surface_pixels(
+    store_id: u64,
     node_id: &str,
     cmds: &[BitmapCmd],
     w: u32,
@@ -370,10 +401,10 @@ pub fn surface_pixels(
         return None;
     }
     let sig = stream_signature(cmds);
-    ensure_surface(node_id, w, h, sig)?;
+    ensure_surface(store_id, node_id, w, h, sig)?;
 
     let mut map = bitmaps().lock().ok()?;
-    let surf = map.get_mut(node_id)?;
+    let surf = map.get_mut(&store_key(store_id, node_id))?;
     // 增量执行：只画游标之后的新命令；命令流缩短（画布重置）时从头重画。
     let start = if cmds.len() >= surf.cursor { surf.cursor } else { 0 };
     let has_new = start < cmds.len() || surf.cached_px.is_none();
@@ -394,12 +425,11 @@ pub fn surface_pixels(
 mod tests {
     use super::*;
 
-    // BITMAPS 是全局单例（进程内所有 canvas 节点共享）。以下测试都通过
-    // surface_pixels / retain_active / release 读写它；其中 retain_active 会
-    // retain 掉不在 active 集合里的**全部**节点。并行运行时，evict 测试清空
-    // 全局表会误伤 idle/incremental 测试刚建立的 surface（表现为 revision
-    // 从 0 重来、Arc 指针变化），造成 flaky。用一把测试内串行锁让这些测试
-    // 互斥——不动生产语义、不动任何断言，只恢复测试确定性。
+    // BITMAPS 是全局表，key 带 store_id 前缀（生产按 Renderer 隔离）。测试统一
+    // 用 TEST_STORE 这个 id；其中 retain_active 只淘汰该 store 的节点。并行运行时
+    // evict 测试清空 TEST_STORE 会误伤 idle/incremental 测试刚建立的 surface，
+    // 用一把测试内串行锁让这些测试互斥——只恢复测试确定性，不动生产语义。
+    const TEST_STORE: u64 = 0;
     static BITMAPS_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     fn lock_bitmaps() -> std::sync::MutexGuard<'static, ()> {
         // 锁 poison 时恢复：测试 panic 后仍让后续测试继续，避免级联失败。
@@ -455,13 +485,13 @@ mod tests {
         };
         // 帧1：红块在 x=0。
         let f1 = vec![c("fillRect", 0.0, "#f00")];
-        let (_, _, p1, _) = surface_pixels(id, &f1, 20, 10).unwrap();
+        let (_, _, p1, _) = surface_pixels(TEST_STORE, id, &f1, 20, 10).unwrap();
         assert!(p1[(2 * 20 + 2) * 4 + 3] > 0, "帧1 红块应落在 (2,2)");
 
         // 帧2：追加绿块在 x=10，红块仍在。
         let mut f2 = f1.clone();
         f2.push(c("fillRect", 10.0, "#0f0"));
-        let (_, _, p2, _) = surface_pixels(id, &f2, 20, 10).unwrap();
+        let (_, _, p2, _) = surface_pixels(TEST_STORE, id, &f2, 20, 10).unwrap();
         assert!(p2[(2 * 20 + 2) * 4 + 3] > 0, "帧2 红块应保留（跨帧持久）");
         assert!(p2[(2 * 20 + 12) * 4 + 3] > 0, "帧2 绿块应出现在 (12,2)");
 
@@ -470,7 +500,7 @@ mod tests {
         f3.push(decode(
             r##"[{"op":"clearRect","m":{"a":1,"d":1},"alpha":1,"x":0,"y":0,"w":6,"h":6}]"##,
         )[0].clone());
-        let (_, _, p3, _) = surface_pixels(id, &f3, 20, 10).unwrap();
+        let (_, _, p3, _) = surface_pixels(TEST_STORE, id, &f3, 20, 10).unwrap();
         assert_eq!(p3[(2 * 20 + 2) * 4 + 3], 0, "帧3 左侧红块应被 clearRect 擦除");
         assert!(p3[(2 * 20 + 12) * 4 + 3] > 0, "帧3 右侧绿块应保留（局部擦除不误伤）");
     }
@@ -492,13 +522,13 @@ mod tests {
         let _g = lock_bitmaps();
         let id = "test_evict_unique_node";
         let f = decode(r##"[{"op":"fillRect","m":{"a":1,"d":1},"alpha":1,"x":0,"y":0,"w":5,"h":5,"fill":"#f00"}]"##);
-        assert!(surface_pixels(id, &f, 20, 10).is_some(), "应先建立位图");
-        assert!(bitmaps().lock().unwrap().contains_key(id), "位图应已登记");
+        assert!(surface_pixels(TEST_STORE, id, &f, 20, 10).is_some(), "应先建立位图");
+        assert!(bitmaps().lock().unwrap().contains_key(&store_key(TEST_STORE, id)), "位图应已登记");
 
         // retain_active 不含该节点 → 淘汰。
         let active: std::collections::HashSet<String> = std::collections::HashSet::new();
-        retain_active(&active);
-        assert!(!bitmaps().lock().unwrap().contains_key(id), "未被活跃引用的位图应被回收");
+        retain_active(TEST_STORE, &active);
+        assert!(!bitmaps().lock().unwrap().contains_key(&store_key(TEST_STORE, id)), "未被活跃引用的位图应被回收");
     }
 
     #[test]
@@ -506,9 +536,9 @@ mod tests {
         let _g = lock_bitmaps();
         let id = "test_release_single_node";
         let f = decode(r##"[{"op":"fillRect","m":{"a":1,"d":1},"alpha":1,"x":0,"y":0,"w":5,"h":5,"fill":"#0f0"}]"##);
-        assert!(surface_pixels(id, &f, 20, 10).is_some());
-        assert!(release(id), "release 应报告确实移除了位图");
-        assert!(!release(id), "重复 release 应返回 false");
+        assert!(surface_pixels(TEST_STORE, id, &f, 20, 10).is_some());
+        assert!(release(TEST_STORE, id), "release 应报告确实移除了位图");
+        assert!(!release(TEST_STORE, id), "重复 release 应返回 false");
     }
 
     /// P1-2 回归：静止帧（命令无新增）必须 revision 不变 + Arc 指针复用，
@@ -518,11 +548,11 @@ mod tests {
         let _g = lock_bitmaps();
         let id = "test_idle_revision_unique_node";
         let f1 = decode(r##"[{"op":"fillRect","m":{"a":1,"d":1},"alpha":1,"x":0,"y":0,"w":5,"h":5,"fill":"#f00"}]"##);
-        let (_, _, p1, rev1) = surface_pixels(id, &f1, 20, 10).unwrap();
+        let (_, _, p1, rev1) = surface_pixels(TEST_STORE, id, &f1, 20, 10).unwrap();
 
         // 同一命令流重复取 5 次（模拟静止帧）：revision 与 Arc 指针都不变。
         for _ in 0..5 {
-            let (_, _, p_idle, rev_idle) = surface_pixels(id, &f1, 20, 10).unwrap();
+            let (_, _, p_idle, rev_idle) = surface_pixels(TEST_STORE, id, &f1, 20, 10).unwrap();
             assert_eq!(rev_idle, rev1, "静止帧 revision 不应变化");
             assert!(
                 Arc::ptr_eq(&p_idle, &p1),
@@ -535,7 +565,33 @@ mod tests {
         f2.push(decode(
             r##"[{"op":"fillRect","m":{"a":1,"d":1},"alpha":1,"x":10,"y":0,"w":5,"h":5,"fill":"#0f0"}]"##,
         )[0].clone());
-        let (_, _, _, rev2) = surface_pixels(id, &f2, 20, 10).unwrap();
+        let (_, _, _, rev2) = surface_pixels(TEST_STORE, id, &f2, 20, 10).unwrap();
         assert_eq!(rev2, rev1 + 1, "新增命令后 revision 应 +1");
     }
+
+    /// 审查 P1 回归：位图缓存按 store 隔离。两个不同 Renderer（store）用同名
+    /// canvas 节点时，一个 store 的 retain_active 淘汰不得影响另一个的位图。
+    /// 旧实现用进程级全局 key，多窗口交替渲染会互相淘汰，导致每帧重放+重建纹理。
+    #[test]
+    fn bitmap_cache_isolated_per_store() {
+        let _g = lock_bitmaps();
+        let store_a = 910_001u64;
+        let store_b = 910_002u64;
+        let id = "shared_canvas_id";
+        let f = decode(r##"[{"op":"fillRect","m":{"a":1,"d":1},"alpha":1,"x":0,"y":0,"w":5,"h":5,"fill":"#f00"}]"##);
+        assert!(surface_pixels(store_a, id, &f, 20, 10).is_some());
+        assert!(surface_pixels(store_b, id, &f, 20, 10).is_some());
+        assert!(bitmaps().lock().unwrap().contains_key(&store_key(store_a, id)));
+        assert!(bitmaps().lock().unwrap().contains_key(&store_key(store_b, id)));
+
+        // store_a 的 active 集合为空 → 只淘汰 A 的位图，B 不受影响。
+        let empty: std::collections::HashSet<String> = std::collections::HashSet::new();
+        retain_active(store_a, &empty);
+        assert!(!bitmaps().lock().unwrap().contains_key(&store_key(store_a, id)), "A 的位图应被淘汰");
+        assert!(bitmaps().lock().unwrap().contains_key(&store_key(store_b, id)), "B 的位图不得被 A 的淘汰影响");
+
+        // 清理 B，避免污染其它测试。
+        let _ = release(store_b, id);
+    }
+
 }

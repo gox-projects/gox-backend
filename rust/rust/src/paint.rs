@@ -415,11 +415,16 @@ pub(crate) fn text_sig(t: &TextDraw) -> String {
     s.push_str(&t.text);
     s.push('@');
     s.push_str(&format!("{:.2}", t.size));
+    // 审查 P1：行高必须纳入签名。缓存对象是完整的 cosmic-text Buffer，创建时
+    // Metrics::new(size, lh) 含行高；若仅改 line-height 而签名不变，会命中旧
+    // Buffer（旧 Metrics），行盒基线不更新。旧注释"行高不影响字形可省略"是
+    // 把"缓存字形轮廓"误当成"缓存 Buffer"——这里缓存的是后者，故必须包含。
+    s.push_str(&format!("@lh{:.2}", t.line_height));
     // 字体族变化需重新 shape（等宽/比例字形的字形与度量不同）。
     if let Some(f) = &t.family {
         s.push_str(&format!("@fam{}", f));
     }
-    // 字重影响字形选择，纳入签名；行高不影响字形可省略（跟随 Metrics）。
+    // 字重影响字形选择，纳入签名。
     if let Some(wgt) = t.weight {
         s.push_str(&format!("@w{}", wgt));
     }
@@ -2979,6 +2984,21 @@ mod text_sig_tests {
         assert_eq!(td.spans.len(), 2, "应按 ch 边界切成两段: {:?}", td.spans);
         assert_eq!(td.spans[0], ("a".to_string(), (255, 0, 0)));
         assert_eq!(td.spans[1], ("b".to_string(), (0, 0, 255)));
+    }
+
+    /// 审查 P1 回归：行高参与 Buffer 的 Metrics::new，必须纳入 text_sig。
+    /// 旧实现省略 line_height——仅改行高会命中旧 Buffer（旧 Metrics），
+    /// 行盒基线不更新。缓存的是完整 Buffer 而非字形轮廓，故签名必须包含行高。
+    #[test]
+    fn line_height_in_text_sig_forces_reshaping() {
+        let a = td(1, "hello", 20.0); // line_height = 0（默认 1.35×size）
+        let mut b = td(1, "hello", 20.0);
+        b.line_height = 30.0;
+        assert_ne!(
+            text_sig(&a),
+            text_sig(&b),
+            "line-height 变化必须改变 text_sig 以重建 Buffer"
+        );
     }
 }
 
