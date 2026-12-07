@@ -64,6 +64,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # linux 构建 winit/arboard 需要 gtk3/glib 系统库，runner 缺省没有
+      - name: 安装 GTK 系统库（仅 Linux）
+        if: matrix.platform == 'linux-x86_64'
+        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libglib2.0-dev
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -74,6 +79,12 @@ jobs:
       - name: 安装 Android NDK（仅 Android）
         if: matrix.android
         uses: android-actions/setup-android@v3
+
+      # sdkmanager 安装前必须接受全部 license（否则报 SDK Preview 条款错误）
+      - name: 接受 SDK license（仅 Android）
+        if: matrix.android
+        shell: bash
+        run: yes | sdkmanager --licenses > /dev/null || true
 
       - name: 安装 NDK 27c（仅 Android）
         if: matrix.android
@@ -113,13 +124,16 @@ jobs:
         run: |
           set -euo pipefail
           LIBDIR="rust/rust/target/${{ matrix.target }}/release"
-          # 跨平台找 objcopy/objdump：linux 自带；Windows PATH 无 binutils，
-          # 兜底到 llvm-tools 组件的 rust-objcopy/rust-objdump（sysroot 下）；
-          # macOS 可能只有 llvm-objcopy。找不到就跳过（桌面消费方 build.sh 兜底），
+          # 跨平台找 objcopy/objdump。rust-objcopy（LLVM 版，llvm-tools 组件）
+          # 一律优先：Windows runner 的 mingw objcopy 对归档操作不可靠——
+          # 建临时目录失败（cannot create tempdir for archive copying），
+          # 且可能重排 fat archive 成员；linux 自带 binutils 作兜底；
           # Android（ubuntu）必有，且是 gomobile 链接的硬要求。
           SYSROOT="$(rustc --print sysroot)"
-          OBJCOPY="$(command -v objcopy || command -v llvm-objcopy || find "$SYSROOT" -name 'rust-objcopy.exe' 2>/dev/null | head -1 || true)"
-          OBJDUMP="$(command -v objdump || command -v llvm-objdump || find "$SYSROOT" -name 'rust-objdump.exe' 2>/dev/null | head -1 || true)"
+          RUSTOC="$(find "$SYSROOT" -name 'rust-objcopy*' 2>/dev/null | head -1)"
+          RUSTOD="$(find "$SYSROOT" -name 'rust-objdump*' 2>/dev/null | head -1)"
+          OBJCOPY="${RUSTOC:-$(command -v objcopy || command -v llvm-objcopy || true)}"
+          OBJDUMP="${RUSTOD:-$(command -v objdump || command -v llvm-objdump || true)}"
           if [ -z "$OBJCOPY" ] || [ -z "$OBJDUMP" ]; then
             echo "WARN: 找不到 objcopy/objdump，跳过 LTO 剥离（${{ matrix.platform }}）"
             exit 0
