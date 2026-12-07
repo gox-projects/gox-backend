@@ -954,6 +954,51 @@ impl winit::application::ApplicationHandler<GxEvent> for WinitApp {
             attrs = attrs.with_window_level(winit::window::WindowLevel::AlwaysOnTop);
         }
         let window = Arc::new(el.create_window(attrs).expect("create window"));
+        // Windows：任务栏/标题栏图标。winit 的窗口类硬编码 IDI_APPLICATION，
+        // 任务栏按钮取窗口图标而非 exe 资源——必须显式 WM_SETICON。图标来自
+        // exe 内嵌的 RT_GROUP_ICON 资源（vidpeek 构建用 rsrc -ico 嵌入，ID=1）。
+        // 若资源不存在 LoadImage 返回 null，SendMessage 跳过，行为与旧版一致。
+        #[cfg(windows)]
+        {
+            use std::ffi::c_void;
+            #[link(name = "user32")]
+            extern "system" {
+                fn LoadImageW(
+                    hinst: *mut c_void, name: *const u16, typ: u32,
+                    cx: i32, cy: i32, fu: u32,
+                ) -> *mut c_void;
+                fn SendMessageW(hwnd: *mut c_void, msg: u32, wparam: usize, lparam: isize) -> isize;
+                fn GetModuleHandleW(name: *const u16) -> *mut c_void;
+                fn GetSystemMetrics(i: i32) -> i32;
+            }
+            const IMAGE_ICON: u32 = 1;
+            const LR_DEFAULTSIZE: u32 = 0x40;
+            const WM_SETICON: u32 = 0x80;
+            const SM_CXSMICON: i32 = 49;
+            const SM_CYSMICON: i32 = 50;
+            if let Ok(h) = window.raw_window_handle() {
+                if let raw_window_handle::RawWindowHandle::Win32(w) = h {
+                    unsafe {
+                        let hwnd = w.hwnd.get() as *mut c_void;
+                        let hmod = GetModuleHandleW(std::ptr::null());
+                        let id = 1usize as *const u16; // MAKEINTRESOURCEW(1)
+                        let big = LoadImageW(hmod, id, IMAGE_ICON, 0, 0, LR_DEFAULTSIZE);
+                        let small = LoadImageW(
+                            hmod, id, IMAGE_ICON,
+                            GetSystemMetrics(SM_CXSMICON),
+                            GetSystemMetrics(SM_CYSMICON),
+                            0,
+                        );
+                        if !big.is_null() {
+                            SendMessageW(hwnd, WM_SETICON, 1, big as isize); // ICON_BIG
+                        }
+                        if !small.is_null() {
+                            SendMessageW(hwnd, WM_SETICON, 0, small as isize); // ICON_SMALL
+                        }
+                    }
+                }
+            }
+        }
         // P1-3：不再建窗即无条件开 IME。默认关，只有文本输入节点获焦、
         // Go 侧经 gx_window_set_ime_allowed(1) 才开启，避免画布/按钮焦点吞键。
         let ime_on = self.ime_allowed.load(std::sync::atomic::Ordering::Relaxed) != 0;
