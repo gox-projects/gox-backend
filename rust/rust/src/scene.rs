@@ -1253,4 +1253,75 @@ mod tests {
         assert_eq!(strs(&tree.events), ["ok"], "越界 node_index 事件应被忽略");
         assert_eq!(tree.count_nodes(), 2);
     }
+
+    // ---------- 跨语言 Golden Fixtures（PROTOCOL.md §六） ----------
+    //
+    // Go 侧 rust/go/grx_fixture_test.go 用真实序列化器生成 testdata/grx/*.bin，
+    // 这里读同一批二进制数据断言解析结果——两侧共享同一份字节，任一侧字段
+    // 漂移都会被对侧测试抓住。CARGO_MANIFEST_DIR = gox-backend/rust/rust，
+    // 上溯两级到 gox-backend 再进 testdata/grx。
+
+    fn fixture_path(name: &str) -> std::path::PathBuf {
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        manifest.join("..").join("..").join("testdata").join("grx").join(name)
+    }
+
+    fn read_fixture(name: &str) -> Vec<u8> {
+        let p = fixture_path(name);
+        std::fs::read(&p).unwrap_or_else(|e| panic!("读取 fixture {} 失败（需先 Go 侧 GRX_FIXTURE_GEN=1 生成）: {e}", p.display()))
+    }
+
+    fn fixture_magic(b: &[u8]) -> u32 {
+        if b.len() < 4 { return 0; }
+        u32::from_le_bytes([b[0], b[1], b[2], b[3]])
+    }
+
+    #[test]
+    fn grx_golden_fixtures_parse_consistently() {
+        // 四个 magic 两两不同，尤其 GRX3 Full(0x33585247) ≠ GRX3D Delta(0x33585248)。
+        let cases: &[(&str, u32)] = &[
+            ("grx1_full.bin", 0x3158_5247),
+            ("grx3_full.bin", 0x3358_5247),
+            ("grx2_delta.bin", 0x3258_5247),
+            ("grx3_delta.bin", 0x3358_5248),
+        ];
+        let mut seen = std::collections::HashMap::new();
+        for (name, want) in cases {
+            let buf = read_fixture(name);
+            let got = fixture_magic(&buf);
+            assert_eq!(got, *want, "{name} magic 不符");
+            if let Some(prev) = seen.insert(got, *name) {
+                panic!("magic 0x{got:08X} 被 {prev} 与 {name} 共用");
+            }
+        }
+
+        // GRX1 全量：字符串 id 建树。root id 应是十进制 "1"，3 个节点。
+        let g1 = read_fixture("grx1_full.bin");
+        let v1 = FrameView::parse(&g1).expect("GRX1 fixture 应可解析");
+        let t1 = SceneNode::from_frame(&v1).expect("GRX1 应能建树");
+        assert_eq!(v1.node_count, 3, "fixture 树 = root + 2 子节点");
+        assert_eq!(t1.id.as_str(), "1", "GRX1 id 走字符串池");
+        assert_eq!(t1.children.len(), 2);
+
+        // GRX3 全量：u64 node_id 直传，id 为空串但 nid 就位。
+        let g3 = read_fixture("grx3_full.bin");
+        let v3 = FrameView::parse(&g3).expect("GRX3 fixture 应可解析");
+        let t3 = SceneNode::from_frame(&v3).expect("GRX3 应能建树");
+        assert_eq!(v3.node_count, 3);
+        assert_eq!(t3.id.as_str(), "", "GRX3 帧不带 id 字符串");
+        assert_eq!(t3.nid, 1, "GRX3 尾部 u64 node_id 直传");
+        assert_eq!(t3.children.len(), 2);
+
+        // GRX2 增量：字符串 id，可解析出动作。
+        let g2 = read_fixture("grx2_delta.bin");
+        let d2 = DeltaView::parse(&g2).expect("GRX2 fixture 应可解析");
+        assert!(d2.count > 0, "GRX2 应含动作");
+
+        // GRX3D 增量：独立 magic，48B 动作，可解析出动作。
+        let g3d = read_fixture("grx3_delta.bin");
+        let d3 = DeltaView::parse(&g3d).expect("GRX3D fixture 应可解析");
+        assert!(d3.count > 0, "GRX3D 应含动作");
+        // 关键回归：GRX3D 帧不能被 FrameView::parse 误判为全量帧。
+        assert!(FrameView::parse(&g3d).is_none(), "GRX3D magic 不得被全量解析器接受");
+    }
 }
