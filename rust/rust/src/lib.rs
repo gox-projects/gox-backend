@@ -2167,6 +2167,73 @@ pub extern "C" fn gx_bench_frame(
     render::bench_frame(slice, width, height, iters as u32).unwrap_or(0)
 })}
 
+/// 【通信效率实验 / bench-only】隔离 Go↔Rust 帧传输中各段成本，用于评估
+/// "共享内存（消除整帧 to_vec 拷贝）"是否值得做。生产 draw 路径不调用本函数。
+///
+/// buf 是 GRX1/GRX3 全量帧；iters 在 Rust 内循环以摊销 cgo 开销。
+/// mode：
+///   0 = 当前 draw 语义：每轮 slice.to_vec()（整帧 memcpy）+ parse + from_frame
+///   1 = 共享内存语义：直接借 Go buffer 视图 parse + from_frame，零拷贝
+///   2 = 纯 memcpy 基线：每轮只 slice.to_vec() 并 black_box，隔离拷贝成本
+///   3 = 纯 parse 基线：每轮只 FrameView::parse，隔离解析成本
+/// 返回累计纳秒；解析失败或参数非法返回 0。
+#[no_mangle]
+pub extern "C" fn gx_bench_comm(
+    buf: *const c_uchar,
+    len: c_int,
+    iters: c_int,
+    mode: c_int,
+) -> u64 {ffi_guard!(0, {
+    if buf.is_null() || len <= 0 || iters <= 0 {
+        return 0;
+    }
+    use crate::binprotocol::FrameView;
+    use crate::scene::SceneNode;
+    let slice = unsafe { std::slice::from_raw_parts(buf, len as usize) };
+    let start = std::time::Instant::now();
+    let mut sink = 0usize;
+    match mode {
+        0 => {
+            for _ in 0..iters {
+                let owned = slice.to_vec(); // 与 gx_window_draw 相同的整帧拷贝
+                if let Some(v) = FrameView::parse(&owned) {
+                    if let Some(t) = SceneNode::from_frame(&v) {
+                        sink = sink.wrapping_add(t.count_nodes() as usize);
+                    }
+                }
+                std::hint::black_box(&owned);
+            }
+        }
+        1 => {
+            for _ in 0..iters {
+                // 共享内存：Rust 直接借视图，无 to_vec
+                if let Some(v) = FrameView::parse(slice) {
+                    if let Some(t) = SceneNode::from_frame(&v) {
+                        sink = sink.wrapping_add(t.count_nodes() as usize);
+                    }
+                }
+            }
+        }
+        2 => {
+            for _ in 0..iters {
+                let owned = slice.to_vec();
+                sink = sink.wrapping_add(owned.len());
+                std::hint::black_box(&owned);
+            }
+        }
+        _ => {
+            for _ in 0..iters {
+                if let Some(v) = FrameView::parse(slice) {
+                    sink = sink.wrapping_add(v.node_count);
+                }
+            }
+        }
+    }
+    let ns = start.elapsed().as_nanos() as u64;
+    std::hint::black_box(sink);
+    ns
+})}
+
 /// 缓存命中路径基准：同一棵树重复提交（签名不变 → 布局复用，只跑 emit）。
 /// 与 gx_bench_frame 的比值 = 纯绘制属性变化帧相对全量帧的加速比
 /// （BACKEND_ARCHITECTURE_V2 阶段 3 布局缓存验收）。

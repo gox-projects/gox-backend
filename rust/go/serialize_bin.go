@@ -3,10 +3,23 @@ package rustbackend
 import (
 	"encoding/binary"
 	"fmt"
+	"sort"
 	"strconv"
 
 	scene "github.com/robertpanvip/gox-core/runtime/scene"
 )
+
+// sortedKeys 返回 map 的有序 key 列表。序列化字节必须确定性：Go map 遍历顺序
+// 随机，若直接 range，同一场景每帧产出的属性/事件顺序与字符串池偏移都不同——
+// 既让跨语言 Golden Fixtures 间歇失败，也使增量帧签名/缓存失效（生产隐患）。
+func sortedKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
 
 // 二进制协议常量（与 PROTOCOL.md / Rust binprotocol.rs 对齐）
 const (
@@ -116,22 +129,22 @@ func serializeFrameBin(root *scene.Node, width, height uint32) ([]byte, error) {
 		}
 		bn.idOff = pool.add(n.ID.String())
 
-		// 属性：字符串池去重
+		// 属性：字符串池去重（有序 key，保证字节确定性）
 		bn.propStart = uint32(len(bf.props))
 		count := 0
-		for k, v := range n.Props {
+		for _, k := range sortedKeys(n.Props) {
 			bf.props = append(bf.props, binProp{
 				keyOff: pool.add(k),
-				valOff: pool.add(binPropValue(v)),
+				valOff: pool.add(binPropValue(n.Props[k])),
 			})
 			count++
 		}
 		bn.propCount = uint16(count)
 
-		// 事件
+		// 事件（有序 key）
 		if len(n.Handlers) > 0 {
 			bn.flags |= 0x1
-			for k := range n.Handlers {
+			for _, k := range sortedKeys(n.Handlers) {
 				bf.events = append(bf.events, binEvent{
 					nodeIndex: uint32(idx),
 					nameOff:   pool.add(k),
@@ -238,10 +251,10 @@ func serializeFrameBinV3(root *scene.Node, width, height uint32) ([]byte, error)
 
 		bn.propStart = uint32(len(bf.props))
 		count := 0
-		for k, v := range n.Props {
+		for _, k := range sortedKeys(n.Props) {
 			bf.props = append(bf.props, binProp{
 				keyOff: pool.add(k),
-				valOff: pool.add(binPropValue(v)),
+				valOff: pool.add(binPropValue(n.Props[k])),
 			})
 			count++
 		}
@@ -249,7 +262,7 @@ func serializeFrameBinV3(root *scene.Node, width, height uint32) ([]byte, error)
 
 		if len(n.Handlers) > 0 {
 			bn.flags |= 0x1
-			for k := range n.Handlers {
+			for _, k := range sortedKeys(n.Handlers) {
 				bf.events = append(bf.events, binEvent{
 					nodeIndex: uint32(idx),
 					nameOff:   pool.add(k),

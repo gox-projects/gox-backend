@@ -227,3 +227,108 @@ kill $XPID
 - 图片纹理按源指针跨帧常驻，只上传一次；视频按帧序去重；canvas 按内容哈希。
 - 验证：Rust 85 项单测 + gx_gpu 22 项（CPU 像素级 13 + GPU 离屏 9）+
   Go 桥全部测试通过；demo 在 llvmpipe (Gl) 上端到端出图正常。
+
+---
+
+# 补充基准：Go↔Rust 通信效率 / 共享内存可行性实验（2026-12）
+
+> 本节回答一个具体问题：**Go↔Rust 之间传一帧的通信开销有多大？改用"共享内存"
+> （消除 Rust 侧整帧 `to_vec()` 拷贝）能不能提升效率？** 结论先行：**不能带来有意义
+> 的提升**——因为 cgo 传参本身已是零拷贝，唯一可省的 `to_vec()` 在最坏规模下也只占
+> 端到端的 0.1%，被序列化与建树成本完全淹没。实验数据与复现方法见下。
+
+## 背景：先厘清"通信"到底指什么
+
+Go 后端与 Rust 后端是**同一进程**（Rust 编成 staticlib 由 Go cgo 链接），
+所以 Go 与 Rust 共享同一虚拟地址空间。这一点决定了本实验的核心结论：
+
+- **cgo 传指针是零拷贝**：`cWindowDraw(&buf[0], len)` 传的是 Go `[]byte` 的首地址，
+  Rust `from_raw_parts` 直接读同一块内存。所谓"共享内存"跨进程映射（mmap/shm）
+  在同进程 cgo 场景**没有意义**——它们本来就在同一块内存里。
+- 全链路只有**一次真正的字节拷贝**：Rust `gx_window_draw` 里的 `slice.to_vec()`
+  （`lib.rs:716`），目的是把帧-copy 进 owned buffer 以跨异步队列持有（Go 的
+  `buf` 在函数返回后可能被 GC/复用，Rust 不能长期借）。
+
+因此"共享内存优化"在这个架构里的准确含义是：**让 Rust 直接持有 Go 写的那块内存、
+免掉 `to_vec()`**。要评估它值不值得，就必须量化这次 `to_vec()` 占端到端多少。
+
+## 测量口径
+
+一帧 Go→Rust 的完整链路拆成四段，逐段量化：
+
+| 段 | 代码位置 | 性质 |
+|---|---|---|
+| ① Go 序列化 `scene.Node → GRX3 []byte` | `serializeBinV3` / `serializeFrameBinV3` | Go CPU + 分配，与通信方式无关 |
+| ② cgo 传参 `&buf[0] + len` | `ffi.go::cWindowDraw` → `lib.rs::gx_window_draw` | **零拷贝**，仅固定调用开销 |
+| ③ Rust 整帧拷贝 `slice.to_vec()` | `lib.rs:716` | **唯一真字节拷贝**，共享内存可消除 |
+| ④ Rust 解析 + 建树 `FrameView::parse + from_frame` | `binprotocol.rs / scene.rs` | Rust CPU，与通信方式无关 |
+
+实验新增纯 CPU 基准 ABI `gx_bench_comm`（`lib.rs`，bench-only，生产 draw 不调用），
+用 mode 隔离各段：`0`=to_vec+parse+build（当前语义）、`1`=零拷贝借视图 parse+build
+（共享内存语义）、`2`=纯 memcpy、`3`=纯 parse。Rust 内部循环 `iters=400` 摊销 cgo
+开销，报告 `ns/op-rust`（单次）。Go 侧另测序列化与 cgo 往返。
+
+## 结果
+
+环境：`AMD EPYC 9K65`，Linux，Go 1.27.4，Rust release（LTO fat，`opt-level=z`）。
+`benchtime=3s`，`current`/`shm` 另做 `-count=3` 确认在噪声内互有胜负。
+
+### 分段耗时（单层，ns）
+
+| 规模 | 帧字节 | ① Go 序列化 | ② cgo 往返 | ③ Rust to_vec | ④ Rust parse+build |
+|---|---|---|---|---|---|
+| 55 节点 | 3,781 B | 15,540 | ~298 | 65 | 27,998 |
+| 505 节点 | 33,031 B | 117,166 | ~298 | 255 | ~248,000 |
+| 2,505 节点 | 163,431 B | 668,746 | ~298 | 1,511 | ~1,250,000 |
+| 10,005 节点 | 653,431 B | 2,449,026 | ~298 | 8,885 | 5,758,602–9,384,707 |
+
+### 关键观察
+
+1. **`to_vec()` 的拷贝成本随帧大小线性增长但绝对值极小**：65ns（3.7KB）→
+   8,885ns（653KB）。即使最大的 653KB 帧，一次整帧 memcpy 也不到 **9µs**。
+2. **`current` 与 `shm`（零拷贝）在测量噪声内互有胜负**：505 节点场景三轮
+   current≈247–250µs、shm≈242–345µs；653KB 场景 current 9.38ms、shm 5.76ms
+   的差异来自 GC/调度噪声而非拷贝（三轮重复无稳定方向）。因为 `to_vec()` 的
+   255ns–8.9µs 被 parse+build 的 248µs–9ms **完全淹没**。
+3. **端到端瓶颈是 ①序列化 + ④建树**，两者合计占 99.9%；cgo 往返固定 ~298ns
+   可忽略；`to_vec()` 在最坏规模占比 = 8.9µs / (2.45ms + 8.9µs + 9ms) ≈ **0.08%**。
+
+### 结论：共享内存不值得做
+
+- **理论收益上限 ≈ 0.1%**，且需要让 Rust 长期持有 Go 的内存——这要求 Go 侧
+  用 pin/mmap 保证 buffer 生命周期、Rust 侧管理借用与队列所有权，引入内存安全
+  复杂度（正是之前 C ABI handle lease 修复的 UAF 风险类别）。**用显著复杂度换
+  0.1% 不划算**，明确不建议。
+- cgo 传指针已是零拷贝，"换成共享内存"在**同进程**架构下是个伪命题；只有在
+  Go 与 Rust **分进程**时 mmap/shm 才有意义，而本项目不是这种架构。
+
+## 真正值得优化的方向（按收益排序）
+
+1. **④ Rust parse+build（占大头）**：`from_frame` 全树 `to_string()` + HashMap
+   重建，每帧 O(N)。稳态增量帧应走 GRX3 Delta 原地打补丁（已实现），要避免
+   "每帧发全量帧"。10,005 节点全量建树 5.8–9.4ms 是最大单点。
+2. **① Go 序列化（占次大头）**：2505 节点 669µs / 10005 节点 2.45ms，主要来自
+   `strPool.add` 的 map 哈希 + append、属性 `fmt.Sprint` 反射。可优化字符串池
+   与属性值的快速路径。
+3. **增量帧覆盖率**：确保业务改动只发 Delta 而非 FullSync；FullSync 仅在队列
+   过载恢复时发生（`gx_window_take_fullsync`）。
+
+## 复现
+
+```bash
+# 先重编 Rust 静态库（新增了 bench-only ABI gx_bench_comm）
+cd rust/rust && cargo build --release
+
+cd ../go
+# ③ Rust 三模式（核心）
+GOWORK=off CGO_ENABLED=1 go test -run '^$' \
+  -bench BenchmarkComm3_RustTransferModes -benchtime=3s -count=1 .
+# ①② Go 序列化 + cgo 往返
+GOWORK=off CGO_ENABLED=1 go test -run '^$' \
+  -bench 'BenchmarkComm1_SerializeGo|BenchmarkComm2_CgoRoundtrip' .
+```
+
+基准源码：
+- `rust/go/bench_comm_test.go`（Go 侧三段测量）
+- `rust/go/ffi.go::cBenchComm`（cgo 封装）
+- Rust 侧 `lib.rs::gx_bench_comm`（mode 0/1/2/3 隔离各段）

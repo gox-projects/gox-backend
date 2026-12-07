@@ -78,6 +78,8 @@ extern int  gx_platform_pump();
 extern int         gx_measure_text_advances(const char* family, int size, float* narrow, float* wide);
 extern uint64_t    gx_bench_frame(const uint8_t* buf, int len, float width, float height, int iters);
 extern uint64_t    gx_bench_frame_cached(const uint8_t* buf, int len, float width, float height, int iters);
+// 通信效率实验（bench-only）：隔离帧传输各段成本，mode 见 Rust gx_bench_comm 注释。
+extern uint64_t    gx_bench_comm(const uint8_t* buf, int len, int iters, int mode);
 
 // 镜像一致性探针（纯 CPU，不依赖窗口/GPU）。
 extern void        gx_mirror_reset();
@@ -542,6 +544,18 @@ func cBenchFrame(buf []byte, width, height float32, iters int) uint64 {
 	return uint64(C.gx_bench_frame(
 		(*C.uint8_t)(unsafe.Pointer(&buf[0])), C.int(len(buf)),
 		C.float(width), C.float(height), C.int(iters),
+	))
+}
+
+// cBenchComm 通信效率实验封装：mode 0=to_vec+parse+build(当前)、
+// 1=零拷贝借视图 parse+build(共享内存)、2=纯 memcpy、3=纯 parse。
+func cBenchComm(buf []byte, iters, mode int) uint64 {
+	if len(buf) == 0 {
+		return 0
+	}
+	return uint64(C.gx_bench_comm(
+		(*C.uint8_t)(unsafe.Pointer(&buf[0])), C.int(len(buf)),
+		C.int(iters), C.int(mode),
 	))
 }
 

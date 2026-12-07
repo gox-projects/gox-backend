@@ -141,3 +141,42 @@ func TestGRXGoldenFixtures(t *testing.T) {
 		}
 	}
 }
+
+// TestSerializationDeterministic 锁定"序列化字节确定性"契约。
+// 根因：n.Props / n.Handlers 是 Go map，直接 range 顺序随机——同一场景每帧
+// 产出的属性/事件顺序与字符串池偏移都不同，导致：
+//   - 跨语言 Golden Fixtures 间歇失败；
+//   - 生产增量帧签名/缓存失效（字符串池偏移抖动）。
+// 序列化器已改为对 map key 排序；本测试重复序列化 100 次断言字节完全一致，
+// 防止将来有人改回无序 range。GRX1/GRX3/GRX2D/GRX3D 四种都覆盖。
+func TestSerializationDeterministic(t *testing.T) {
+	const rounds = 100
+	root := fixtureTree()
+	changes := fixtureChanges()
+
+	type encoder struct {
+		name string
+		fn   func() ([]byte, bool)
+	}
+	encs := []encoder{
+		{"GRX1", func() ([]byte, bool) { b, e := serializeFrameBin(root, 800, 600); return b, e == nil }},
+		{"GRX3", func() ([]byte, bool) { b, e := serializeFrameBinV3(root, 800, 600); return b, e == nil }},
+		{"GRX2D", func() ([]byte, bool) { return serializeDelta(changes, root, 800, 600) }},
+		{"GRX3D", func() ([]byte, bool) { return serializeDeltaV3(changes, root, 800, 600) }},
+	}
+	for _, enc := range encs {
+		first, ok := enc.fn()
+		if !ok {
+			t.Fatalf("%s 首次序列化失败", enc.name)
+		}
+		for i := 1; i < rounds; i++ {
+			got, ok := enc.fn()
+			if !ok {
+				t.Fatalf("%s 第 %d 次序列化失败", enc.name, i)
+			}
+			if !bytes.Equal(first, got) {
+				t.Fatalf("%s 第 %d 次序列化字节不一致（map 遍历顺序未排序？）", enc.name, i)
+			}
+		}
+	}
+}
