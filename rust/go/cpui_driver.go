@@ -1,3 +1,5 @@
+//go:build gox_cpui
+
 package rustbackend
 
 // cpui_driver.go：CPUI CPU 离屏后端（形态 A，与 DEEIX-AI/cpui 表现一致）。

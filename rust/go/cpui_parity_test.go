@@ -1,3 +1,5 @@
+//go:build gox_cpui
+
 package rustbackend
 
 // cpui_parity_test.go：CPUI CPU 后端 vs GPU 后端的同场景表现一致性验收。
