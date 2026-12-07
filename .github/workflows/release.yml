@@ -64,9 +64,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # CPUI 渲染桥接（792587c 起）以路径依赖引用独立仓 gox-render-cpu：
+      # rust/rust/Cargo.toml: gox-render-cpu = { path = "../../../gox-render-cpu" }
+      # 从 gox-backend/rust/rust 出发解析到检出根的上一级仓库根之外，
+      # 必须并排检出到 runner 工作目录，cargo 才能解析依赖。
+      - uses: actions/checkout@v4
+        with:
+          repository: gox-projects/gox-render-cpu
+          path: gox-render-cpu
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
+          components: llvm-tools
 
       # Android 交叉编译需要 NDK 提供 libc++/linker。用 ntt360/android-ndk 风格
       # 的 setup-android，再把 <triple>-clang 设为对应 target 的 linker。
@@ -112,11 +122,13 @@ jobs:
         run: |
           set -euo pipefail
           LIBDIR="rust/rust/target/${{ matrix.target }}/release"
-          # 跨平台找 objcopy/objdump：linux 自带；Windows gnu 用 rust-mingw 的；
+          # 跨平台找 objcopy/objdump：linux 自带；Windows PATH 无 binutils，
+          # 兜底到 llvm-tools 组件的 rust-objcopy/rust-objdump（sysroot 下）；
           # macOS 可能只有 llvm-objcopy。找不到就跳过（桌面消费方 build.sh 兜底），
           # Android（ubuntu）必有，且是 gomobile 链接的硬要求。
-          OBJCOPY="$(command -v objcopy || command -v llvm-objcopy || true)"
-          OBJDUMP="$(command -v objdump || command -v llvm-objdump || true)"
+          SYSROOT="$(rustc --print sysroot)"
+          OBJCOPY="$(command -v objcopy || command -v llvm-objcopy || find "$SYSROOT" -name 'rust-objcopy.exe' 2>/dev/null | head -1 || true)"
+          OBJDUMP="$(command -v objdump || command -v llvm-objdump || find "$SYSROOT" -name 'rust-objdump.exe' 2>/dev/null | head -1 || true)"
           if [ -z "$OBJCOPY" ] || [ -z "$OBJDUMP" ]; then
             echo "WARN: 找不到 objcopy/objdump，跳过 LTO 剥离（${{ matrix.platform }}）"
             exit 0
