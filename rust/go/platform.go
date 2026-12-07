@@ -24,19 +24,28 @@ import (
 	"github.com/robertpanvip/gox-core/platform"
 )
 
-// activeWindowHandle 返回当前活跃窗口（最近创建的窗口）的 C 句柄。
+// leaseActiveWindow 返回当前活跃窗口的 C 句柄及租约释放函数（P0 UAF 修复）。
 // 单窗口场景恒为唯一窗口；多窗口场景取最后创建的（菜单/窗口控制作用目标）。
-func activeWindowHandle() unsafe.Pointer {
+// 调用方【必须】在操作完成后调用 done()，且所有 cgo 调用须在两者之间完成——
+// 这保证 Close 的 destroy 会等待本操作结束。句柄 nil 时 done 仍必须调用（空实现）。
+// 锁序：windowsMu → leaseMu → mu，与 Close 不冲突（Close 持 leaseMu 写锁时
+// 不取 windowsMu，直到 destroy 完成后才注销注册表）。
+func leaseActiveWindow() (unsafe.Pointer, func()) {
+	noop := func() {}
 	windowsMu.Lock()
-	defer windowsMu.Unlock()
 	var last *Window
 	for _, w := range windows {
 		last = w // map 无序；多窗口下取任一，语义为「作用于一扇已打开窗口」
 	}
+	windowsMu.Unlock()
 	if last == nil {
-		return nil
+		return nil, noop
 	}
-	return last.handle
+	h, ok := last.leaseHandle()
+	if !ok {
+		return nil, noop
+	}
+	return h, last.releaseLease
 }
 
 // ---- 1. 窗口运行时控制 ----
@@ -44,28 +53,32 @@ func activeWindowHandle() unsafe.Pointer {
 type nativeWindowCtl struct{}
 
 func (nativeWindowCtl) SetTitle(title string) error {
-	h := activeWindowHandle()
+	h, done := leaseActiveWindow()
+	defer done()
 	if h == nil || !cWinSetTitle(h, title) {
 		return errors.New("rustbackend: SetTitle 失败")
 	}
 	return nil
 }
 func (nativeWindowCtl) SetSize(w, ht int) error {
-	h := activeWindowHandle()
+	h, done := leaseActiveWindow()
+	defer done()
 	if h == nil || !cWinSetSize(h, w, ht) {
 		return errors.New("rustbackend: SetSize 失败")
 	}
 	return nil
 }
 func (nativeWindowCtl) SetPosition(x, y int) error {
-	h := activeWindowHandle()
+	h, done := leaseActiveWindow()
+	defer done()
 	if h == nil || !cWinSetPosition(h, x, y) {
 		return errors.New("rustbackend: SetPosition 失败")
 	}
 	return nil
 }
 func (nativeWindowCtl) GetBounds() (x, y, w, h int, err error) {
-	handle := activeWindowHandle()
+	handle, done := leaseActiveWindow()
+	defer done()
 	if handle == nil {
 		return 0, 0, 0, 0, errors.New("rustbackend: 无活跃窗口")
 	}
@@ -76,31 +89,41 @@ func (nativeWindowCtl) GetBounds() (x, y, w, h int, err error) {
 	return
 }
 func (nativeWindowCtl) Maximize() error {
-	if h := activeWindowHandle(); h != nil && cWinMaximize(h) {
+	h, done := leaseActiveWindow()
+	defer done()
+	if h != nil && cWinMaximize(h) {
 		return nil
 	}
 	return errors.New("rustbackend: Maximize 失败")
 }
 func (nativeWindowCtl) Minimize() error {
-	if h := activeWindowHandle(); h != nil && cWinMinimize(h) {
+	h, done := leaseActiveWindow()
+	defer done()
+	if h != nil && cWinMinimize(h) {
 		return nil
 	}
 	return errors.New("rustbackend: Minimize 失败")
 }
 func (nativeWindowCtl) Restore() error {
-	if h := activeWindowHandle(); h != nil && cWinRestore(h) {
+	h, done := leaseActiveWindow()
+	defer done()
+	if h != nil && cWinRestore(h) {
 		return nil
 	}
 	return errors.New("rustbackend: Restore 失败")
 }
 func (nativeWindowCtl) SetFullscreen(on bool) error {
-	if h := activeWindowHandle(); h != nil && cWinFullscreen(h, on) {
+	h, done := leaseActiveWindow()
+	defer done()
+	if h != nil && cWinFullscreen(h, on) {
 		return nil
 	}
 	return errors.New("rustbackend: SetFullscreen 失败")
 }
 func (nativeWindowCtl) Center() error {
-	if h := activeWindowHandle(); h != nil && cWinCenter(h) {
+	h, done := leaseActiveWindow()
+	defer done()
+	if h != nil && cWinCenter(h) {
 		return nil
 	}
 	return errors.New("rustbackend: Center 失败")
@@ -158,7 +181,9 @@ type screenWire struct {
 }
 
 func (nativeScreen) All() ([]platform.ScreenInfo, error) {
-	j := cScreenList(activeWindowHandle())
+	h, done := leaseActiveWindow()
+	j := cScreenList(h)
+	done()
 	if j == "" {
 		return nil, platform.ErrUnsupported
 	}
@@ -336,7 +361,10 @@ func (nativeMenu) ShowContextMenu(items []platform.MenuItem, at platform.Point) 
 	if err != nil {
 		return err
 	}
-	if !cMenuPopup(activeWindowHandle(), string(j), int(at.X), int(at.Y)) {
+	h, done := leaseActiveWindow()
+	ok := h != nil && cMenuPopup(h, string(j), int(at.X), int(at.Y))
+	done()
+	if !ok {
 		return platform.ErrUnsupported // Linux/macOS 本轮降级
 	}
 	installContextMenuHandlers(items)

@@ -44,6 +44,13 @@ type Window struct {
 	mu          sync.Mutex
 	closed      bool
 
+	// leaseMu 是 C ABI 句柄租约（P0 UAF 修复）：所有调用 Rust handle 的 cgo 操作
+	// 必须先 RLock，Close 先 Lock 再 destroy。这样 Close 会等待所有在途 cgo
+	// 调用完成后才释放 Backend，杜绝 Poll/Draw/平台操作与 Destroy 并发导致的
+	// use-after-free。sync.RWMutex 零值可用——直接构造的测试 Window 也安全。
+	// 锁顺序恒定：leaseMu → mu（任何持 mu 的代码不得反向获取 leaseMu）。
+	leaseMu sync.RWMutex
+
 	// 事件分级（评审 P1）：events 是可靠交付通道；overflow 是可靠事件在
 	// events 满时的无界溢出缓冲（不丢），mergeSlot 只保留最新可合并事件。
 	// pump 回调线程写入 overflow/mergeSlot 后，Poll 每轮搬运消费。
@@ -80,6 +87,59 @@ type Window struct {
 	// drawFn 仅供测试注入：模拟 cWindowDraw 的返回码与捕获发送字节。
 	// 生产环境为 nil，走真实 cgo 调用 cWindowDraw。
 	drawFn func(data []byte) int
+
+	// closeBackendFn 仅供测试注入：替代 Close 里的 close/poll/destroy cgo 序列，
+	// 让并发测试能观测 destroy 时机而无需真实 Rust 句柄。生产 nil。
+	closeBackendFn func(handle unsafe.Pointer, pumped bool)
+}
+
+// leaseHandle 在租约保护下读取 handle。成功时调用方【必须】配对 releaseLease()，
+// 且整个 cgo 调用必须发生在这对调用之间。它保证：
+//   - 读取 handle 期间持有读锁，Close 的写锁会等待本操作完成才 destroy；
+//   - closed / nil 在租约内判定，避免取出后到调用前的状态翻转（TOCTOU）。
+//
+// 返回的 ok=false 表示窗口已关闭或未打开，调用方应安全地 no-op / 返回错误。
+//
+//	func (w *Window) X() {
+//	    h, ok := w.leaseHandle()
+//	    if !ok { return }
+//	    defer w.releaseLease()
+//	    cXxx(h, ...)
+//	}
+func (w *Window) leaseHandle() (unsafe.Pointer, bool) {
+	w.leaseMu.RLock()
+	if w.closed || w.handle == nil {
+		w.leaseMu.RUnlock()
+		return nil, false
+	}
+	return w.handle, true // 调用方负责 releaseLease()
+}
+
+func (w *Window) releaseLease() { w.leaseMu.RUnlock() }
+
+// isClosed 在 mu 保护下读 closed（租约外判定用）。
+func (w *Window) isClosed() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.closed
+}
+
+// leaseOpened 在租约内取句柄，并确认窗口已泵过帧（Rust 渲染端已就绪）。
+// 供 Inspector / Debug / 平台查询类方法使用，调用方必须配对 releaseLease()。
+// 锁序：leaseMu(读) → mu，与 Open/Close 的写锁顺序一致。
+func (w *Window) leaseOpened() (unsafe.Pointer, bool) {
+	handle, ok := w.leaseHandle()
+	if !ok {
+		return nil, false
+	}
+	w.mu.Lock()
+	pumped := w.pumped
+	w.mu.Unlock()
+	if !pumped {
+		w.releaseLease()
+		return nil, false
+	}
+	return handle, true
 }
 
 // reliable 报告事件是否必须可靠、有序交付（评审 P1 事件分级）。
@@ -310,18 +370,26 @@ func (w *Window) Open(cfg app.WindowConfig) error {
 			cVersion(), major, expectedProtocolMajor)
 	}
 	w.cfg = cfg
-	w.handle = cWindowNewEx(cfg.Width, cfg.Height, cfg.Title,
+	handle := cWindowNewEx(cfg.Width, cfg.Height, cfg.Title,
 		decoratedC(cfg.Decorated), cfg.Transparent, cfg.AlwaysOnTop, cfg.Opacity)
-	if w.handle == nil {
+	if handle == nil {
 		return fmt.Errorf("rustbackend: gx_window_new failed")
 	}
+	// 先注册事件回调再发布句柄到全局表：窗口一旦进入 windows 就可被
+	// activeWindowHandle 取用，必须保证此时回调已就位。整个过程持写锁，
+	// 与 Close 的写锁互斥（Open 与 Close 不应并发，但锁保证不变量）。
+	w.leaseMu.Lock()
+	w.mu.Lock()
+	w.handle = handle
+	w.mu.Unlock()
 	windowsMu.Lock()
 	key := winSeq
 	winSeq++
 	windows[key] = w
 	w.regKey = key
 	windowsMu.Unlock()
-	cWindowSetEventCb(w.handle, key)
+	cWindowSetEventCb(handle, key)
+	w.leaseMu.Unlock()
 	return nil
 }
 
@@ -349,9 +417,16 @@ func (w *Window) BindApp(app *app.App) {
 //   - Version 必须严格递增 1；跳号/回退/重复视为丢帧，强制全量同步。
 //   - 无变化且已有基线时不发送任何数据（避免空帧触发整棵树重序列化）。
 func (w *Window) Present(frame *app.Frame) error {
-	if w.handle == nil || frame == nil || frame.Root == nil {
+	if frame == nil || frame.Root == nil {
 		return nil
 	}
+	// P0 UAF 修复：先取租约（leaseMu→mu 锁序），cWindowTakeFullSync/draw 全程
+	// 受租约保护，Close 的 destroy 必须等待本帧提交完成。
+	handle, ok := w.leaseHandle()
+	if !ok {
+		return nil
+	}
+	defer w.releaseLease()
 	root := frame.Root
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -359,7 +434,7 @@ func (w *Window) Present(frame *app.Frame) error {
 	// 过载恢复（BACKEND_ARCHITECTURE_V2 §六.2）：Rust FrameQueue 过载背压丢弃
 	// 了未消费增量帧——镜像停在更早版本，但 Go 的 Version 看起来仍连续，
 	// 下面的跳号检查发现不了。必须显式查询（读后清零）并强制本帧全量重建。
-	if w.drawFn == nil && cWindowTakeFullSync(w.handle) == 1 {
+	if w.drawFn == nil && cWindowTakeFullSync(handle) == 1 {
 		frame.FullSync = true
 	}
 
@@ -409,7 +484,7 @@ func (w *Window) Present(frame *app.Frame) error {
 	}
 
 	// 只有 draw 成功才确认基线；失败回退让下一帧全量重建。
-	if rc := w.draw(data); rc != 0 {
+	if rc := w.draw(handle, data); rc != 0 {
 		w.hasBase = false
 		return fmt.Errorf("rustbackend: gx_window_draw rc=%d", rc)
 	}
@@ -419,11 +494,12 @@ func (w *Window) Present(frame *app.Frame) error {
 }
 
 // draw 是 cWindowDraw 的窄封装，仅为测试注入留钩子；生产路径零开销直通 cgo。
-func (w *Window) draw(data []byte) int {
+// handle 由调用方（Present）在租约内取得后传入，避免此处再读可能已失效的字段。
+func (w *Window) draw(handle unsafe.Pointer, data []byte) int {
 	if w.drawFn != nil {
 		return w.drawFn(data)
 	}
-	return cWindowDraw(w.handle, data)
+	return cWindowDraw(handle, data)
 }
 
 // Draw 实现 app.Window 的兼容路径：未走 Frame 契约时每帧发全量快照。
@@ -443,17 +519,16 @@ func (w *Window) Run() error { return nil }
 // Poll 实现 app.HostedWindow：非阻塞泵一轮 winit 事件，随后消费回调线程
 // 投递的事件并派发。错误/panic 由 Host 归因熔断本窗口。
 func (w *Window) Poll() error {
-	w.mu.Lock()
-	handle := w.handle
-	closed := w.closed
-	w.mu.Unlock()
-	if closed {
-		return nil // 已关闭：Host 主循环随后把它逐出，Poll 保持幂等安全
-	}
-	if handle == nil {
+	// P0 UAF 修复：租约覆盖 cWindowPoll 全程，Close 的 destroy 必须等本轮 pump 完成。
+	handle, ok := w.leaseHandle()
+	if !ok {
+		if w.isClosed() {
+			return nil // 已关闭：Host 主循环随后把它逐出，Poll 保持幂等安全
+		}
 		return fmt.Errorf("rustbackend: window not opened")
 	}
 	rc := cWindowPoll(handle)
+	w.releaseLease()
 	if rc == 2 {
 		return fmt.Errorf("rustbackend: gx_window_pump 内部错误（panic）")
 	}
@@ -560,9 +635,13 @@ func (w *Window) Focus(id scene.NodeID) {
 // VideoState 实现 app.VideoStater：从 Rust 解码器读 video 节点实时播放状态。
 // 无解码器 / 无原生 handle（零值测试窗口）时返回 ok=false，Element 回退 Props。
 func (w *Window) VideoState(id scene.NodeID) (scene.VideoState, bool) {
-	if w.handle == nil || id == scene.NoNode {
+	if id == scene.NoNode {
 		return scene.VideoState{}, false
 	}
+	if _, ok := w.leaseHandle(); !ok {
+		return scene.VideoState{}, false
+	}
+	defer w.releaseLease()
 	return parseVideoStateJSON(cVideoState(id.String()))
 }
 
@@ -598,9 +677,13 @@ func parseVideoStateJSON(raw string) (scene.VideoState, bool) {
 
 // AudioState 实现 app.AudioStater：从 Rust 播放器读 audio 节点实时播放状态。
 func (w *Window) AudioState(id scene.NodeID) (scene.AudioState, bool) {
-	if w.handle == nil || id == scene.NoNode {
+	if id == scene.NoNode {
 		return scene.AudioState{}, false
 	}
+	if _, ok := w.leaseHandle(); !ok {
+		return scene.AudioState{}, false
+	}
+	defer w.releaseLease()
 	return parseAudioStateJSON(cAudioState(id.String()))
 }
 
@@ -639,10 +722,12 @@ func parseAudioStateJSON(raw string) (scene.AudioState, bool) {
 // 这是命令式下发（Go→Rust），与 IME 事件回投（Rust→Go）是两个方向。
 // 零值 Window（测试）安全 no-op。
 func (w *Window) SetIMEAllowed(on bool) {
-	if w.handle == nil {
+	handle, ok := w.leaseHandle()
+	if !ok {
 		return
 	}
-	_ = cWindowSetIMEAllowed(w.handle, on)
+	defer w.releaseLease()
+	_ = cWindowSetIMEAllowed(handle, on)
 }
 
 // SetIMECursorArea 下发 IME 候选框锚点（P1-3）：caret 的物理像素矩形
@@ -650,10 +735,12 @@ func (w *Window) SetIMEAllowed(on bool) {
 // winit 据此把系统输入法候选窗定位到光标处（修复候选窗固定在左上角）。
 // 零值 Window（测试）安全 no-op。
 func (w *Window) SetIMECursorArea(x, y, width, height float32) {
-	if w.handle == nil {
+	handle, ok := w.leaseHandle()
+	if !ok {
 		return
 	}
-	_ = cWindowSetIMECursorArea(w.handle, x, y, width, height)
+	defer w.releaseLease()
+	_ = cWindowSetIMECursorArea(handle, x, y, width, height)
 }
 
 // InputEvent 是导出给业务的事件类型。
@@ -921,12 +1008,9 @@ func (w *Window) pollFrameClock() {
 // 读它永远拿到初始值）。debug_info JSON 的 win_w/win_h 来自 provider 实时
 // 查询，这里读它；窗口尚未泵帧时回退到创建配置。
 func (w *Window) DebugWindowSize() (int, int) {
-	w.mu.Lock()
-	handle := w.handle
-	opened := handle != nil && w.pumped
-	w.mu.Unlock()
-	if opened {
+	if handle, ok := w.leaseOpened(); ok {
 		raw := cDebugInfo(handle)
+		w.releaseLease()
 		if raw != "" {
 			var info struct {
 				WinW float32 `json:"win_w"`
@@ -945,13 +1029,11 @@ func (w *Window) DebugWindowSize() (int, int) {
 // E2E 按文案动态定位（与旧 skia glwindow 同语义）。数据来自 Rust 渲染端
 // gx_window_debug_info（镜像树反查节点文本），未泵过事件循环时返回 nil。
 func (w *Window) DebugAllBoxes() []map[string]any {
-	w.mu.Lock()
-	handle := w.handle
-	opened := handle != nil && w.pumped
-	w.mu.Unlock()
-	if !opened {
+	handle, ok := w.leaseOpened()
+	if !ok {
 		return nil
 	}
+	defer w.releaseLease()
 	raw := cDebugInfo(handle)
 	if raw == "" {
 		return nil
@@ -971,13 +1053,11 @@ func (w *Window) DebugAllBoxes() []map[string]any {
 // 仅 GX_INSPECT=1 时 Rust 侧采集；未启用时返回 enabled:false。
 // 只读采样缓冲，不触碰场景树、不请求重绘。limit 为要拉取的帧数（0 用默认）。
 func (w *Window) DebugPerf(limit uint32) string {
-	w.mu.Lock()
-	handle := w.handle
-	opened := handle != nil && w.pumped
-	w.mu.Unlock()
-	if !opened {
+	handle, ok := w.leaseOpened()
+	if !ok {
 		return ""
 	}
+	defer w.releaseLease()
 	return cPerfInfo(handle, limit)
 }
 
@@ -985,13 +1065,11 @@ func (w *Window) DebugPerf(limit uint32) string {
 // 仅 GX_INSPECT=1 时 Rust 侧采集；未启用时返回 enabled:false。
 // 只读环形缓冲，不遍历场景树、不请求重绘。limit 为要拉取的样本数（0 用默认）。
 func (w *Window) DebugMem(limit uint32) string {
-	w.mu.Lock()
-	handle := w.handle
-	opened := handle != nil && w.pumped
-	w.mu.Unlock()
-	if !opened {
+	handle, ok := w.leaseOpened()
+	if !ok {
 		return ""
 	}
+	defer w.releaseLease()
 	return cMemInfo(handle, limit)
 }
 
@@ -999,73 +1077,60 @@ func (w *Window) DebugMem(limit uint32) string {
 // nodeID 可为十进制 nid 字符串或旧字符串 id；未找到/窗口未开返回 false。
 // 蒙层盖在场景图元最上层，坐标取运行时显示盒，天然对齐 DPI/缩放。
 func (w *Window) SetInspector(nodeID string) bool {
-	w.mu.Lock()
-	handle := w.handle
-	opened := handle != nil && w.pumped
-	w.mu.Unlock()
-	if !opened {
+	handle, ok := w.leaseOpened()
+	if !ok {
 		return false
 	}
+	defer w.releaseLease()
 	return cInspectorSet(handle, nodeID) == 0
 }
 
 // ClearInspector 清除 inspector 蒙层。inspector 连接断开时调用，蒙层下一帧消失。
 func (w *Window) ClearInspector() bool {
-	w.mu.Lock()
-	handle := w.handle
-	opened := handle != nil && w.pumped
-	w.mu.Unlock()
-	if !opened {
+	handle, ok := w.leaseOpened()
+	if !ok {
 		return false
 	}
+	defer w.releaseLease()
 	return cInspectorClear(handle) == 0
 }
 
 // NodeProps 读取节点当前生效属性（原始 props + Inspector 编辑覆盖），JSON 对象原文。
 // 窗口未开或节点未找到返回 "{}"。
 func (w *Window) NodeProps(nodeID string) string {
-	w.mu.Lock()
-	handle := w.handle
-	opened := handle != nil && w.pumped
-	w.mu.Unlock()
-	if !opened {
+	handle, ok := w.leaseOpened()
+	if !ok {
 		return "{}"
 	}
+	defer w.releaseLease()
 	return cNodeProps(handle, nodeID)
 }
 
 // SetNodeProp 实时编辑节点属性（Inspector 属性面板写回）。覆盖值每帧打到临时树，
 // 不受应用下发的帧数据影响；立即重绘生效。nodeID 为 nid 字符串或旧 id。
 func (w *Window) SetNodeProp(nodeID, key, value string) bool {
-	w.mu.Lock()
-	handle := w.handle
-	opened := handle != nil && w.pumped
-	w.mu.Unlock()
-	if !opened {
+	handle, ok := w.leaseOpened()
+	if !ok {
 		return false
 	}
+	defer w.releaseLease()
 	return cSetProp(handle, nodeID, key, value) == 0
 }
 
 // ClearNodeProp 恢复节点的某个属性为应用原值（撤销编辑）。
 func (w *Window) ClearNodeProp(nodeID, key string) bool {
-	w.mu.Lock()
-	handle := w.handle
-	opened := handle != nil && w.pumped
-	w.mu.Unlock()
-	if !opened {
+	handle, ok := w.leaseOpened()
+	if !ok {
 		return false
 	}
+	defer w.releaseLease()
 	return cClearProp(handle, nodeID, key) == 0
 }
 
 // ClearAllNodeProps 撤销所有属性编辑（Inspector 断连时恢复全部原值）。
 func (w *Window) ClearAllNodeProps() {
-	w.mu.Lock()
-	handle := w.handle
-	opened := handle != nil && w.pumped
-	w.mu.Unlock()
-	if opened {
+	if handle, ok := w.leaseOpened(); ok {
+		defer w.releaseLease()
 		cClearAllProps(handle)
 	}
 }
@@ -1073,13 +1138,11 @@ func (w *Window) ClearAllNodeProps() {
 // SetRepaintFlash 开关 Inspector 重绘闪烁：开启后发生重绘的节点闪绿淡出，
 // 帮助定位「哪块区域在持续重绘」。仅 GX_INSPECT=1 时有效，其余为空操作。
 func (w *Window) SetRepaintFlash(on bool) bool {
-	w.mu.Lock()
-	handle := w.handle
-	opened := handle != nil && w.pumped
-	w.mu.Unlock()
-	if !opened {
+	handle, ok := w.leaseOpened()
+	if !ok {
 		return false
 	}
+	defer w.releaseLease()
 	return cRepaintFlash(handle, on) == 0
 }
 
@@ -1087,13 +1150,11 @@ func (w *Window) SetRepaintFlash(on bool) bool {
 // Exit → ShouldClose=true，Host 主循环随即 CloseWindow。供后台 goroutine
 // （定时自动关窗、外部信号）调用：与 Close 的区别：不等待、不销毁——只请求。
 func (w *Window) RequestClose() {
-	w.mu.Lock()
-	handle := w.handle
-	closed := w.closed
-	w.mu.Unlock()
-	if handle == nil || closed {
+	handle, ok := w.leaseHandle()
+	if !ok {
 		return
 	}
+	defer w.releaseLease()
 	cWindowClose(handle)
 }
 
@@ -1118,18 +1179,16 @@ func (w *Window) SetVSync(mode VSyncMode) error {
 	if mode < VSyncFifo || mode > VSyncImmediate {
 		return fmt.Errorf("rustbackend: 未知的 VSyncMode %d", mode)
 	}
-	w.mu.Lock()
-	handle := w.handle
-	closed := w.closed
-	w.mu.Unlock()
-	if closed {
+	if w.isClosed() {
 		return fmt.Errorf("rustbackend: 窗口已关闭")
 	}
-	if handle == nil {
+	handle, ok := w.leaseHandle()
+	if !ok {
 		// 未开窗：Rust 侧 Backend 已存在（handle 在 Open 才有）——这里只能先拒绝，
 		// 开窗后再设置（与 RequestClose 同语义：句柄未就绪不静默）。
 		return fmt.Errorf("rustbackend: 窗口未打开（先经 Host.Render/OpenWindow）")
 	}
+	defer w.releaseLease()
 	if rc := cWindowSetVSync(handle, int(mode)); rc != 0 {
 		return fmt.Errorf("rustbackend: surface 不支持 VSyncMode %d（rc=%d）", mode, rc)
 	}
@@ -1161,16 +1220,14 @@ func (w *Window) SetMousePassthroughMode(mode MousePassthroughMode) error {
 	if mode < PassthroughOff || mode > PassthroughRegion {
 		return fmt.Errorf("rustbackend: 未知的 MousePassthroughMode %d", mode)
 	}
-	w.mu.Lock()
-	handle := w.handle
-	closed := w.closed
-	w.mu.Unlock()
-	if closed {
+	if w.isClosed() {
 		return fmt.Errorf("rustbackend: 窗口已关闭")
 	}
-	if handle == nil {
+	handle, ok := w.leaseHandle()
+	if !ok {
 		return fmt.Errorf("rustbackend: 窗口未打开（先经 Host.Render/OpenWindow）")
 	}
+	defer w.releaseLease()
 	if rc := cWindowSetMousePassthrough(handle, int(mode)); rc != 0 {
 		return fmt.Errorf("rustbackend: SetMousePassthroughMode(%d) 失败（rc=%d，平台不支持或系统库缺失）", mode, rc)
 	}
@@ -1187,12 +1244,11 @@ func (w *Window) SetMousePassthrough(enabled bool) error {
 
 // VSync 返回当前请求的 vsync 模式（诊断用）。
 func (w *Window) VSync() VSyncMode {
-	w.mu.Lock()
-	handle := w.handle
-	w.mu.Unlock()
-	if handle == nil {
+	handle, ok := w.leaseHandle()
+	if !ok {
 		return VSyncFifo
 	}
+	defer w.releaseLease()
 	return VSyncMode(cWindowGetVSync(handle))
 }
 
@@ -1205,9 +1261,14 @@ func (w *Window) VSync() VSyncMode {
 //  3. cWindowDestroy 释放调用方持有的强引用（Rust 侧兜底清空 app/el/renderer）；
 //  4. 从全局注册表注销并清理回调上下文（评审 P1 泄漏）。
 func (w *Window) Close() error {
+	// P0 UAF 修复：先取租约写锁，等待所有在途 cgo 操作（Poll/Draw/平台控制）
+	// 完成。之后 closed=true 立即使新的 leaseHandle() 失败，且 destroy 在写锁
+	// 独占区内执行——不可能再有线程持有该 handle。
+	w.leaseMu.Lock()
 	w.mu.Lock()
 	if w.closed {
 		w.mu.Unlock()
+		w.leaseMu.Unlock()
 		return nil
 	}
 	w.closed = true
@@ -1218,24 +1279,29 @@ func (w *Window) Close() error {
 	w.mu.Unlock()
 
 	if handle != nil {
-		// 1. 请求 Rust 事件循环退出（不释放内存）。
-		cWindowClose(handle)
-		// 2. 泵过的窗口：非阻塞泵到退出（通常 1-2 轮），让渲染器槽先释放。
-		if pumped {
-			for i := 0; i < 8; i++ {
-				if cWindowPoll(handle) != 1 {
-					break
+		if w.closeBackendFn != nil {
+			// 测试注入：观测 destroy 时机，不触碰真实 Rust 句柄。
+			w.closeBackendFn(handle, pumped)
+			w.destroyed = true
+		} else {
+			// 1. 请求 Rust 事件循环退出（不释放内存）。
+			cWindowClose(handle)
+			// 2. 泵过的窗口：非阻塞泵到退出（通常 1-2 轮），让渲染器槽先释放。
+			if pumped {
+				for i := 0; i < 8; i++ {
+					if cWindowPoll(handle) != 1 {
+						break
+					}
 				}
 			}
-		}
-		// 3. 释放 Backend（若未泵过，没有 GPU 资源，Rust destroy 兜底清理）。
-		if !w.destroyed {
-			cWindowDestroy(handle)
-			w.mu.Lock()
-			w.destroyed = true
-			w.mu.Unlock()
+			// 3. 释放 Backend（若未泵过，没有 GPU 资源，Rust destroy 兜底清理）。
+			if !w.destroyed {
+				cWindowDestroy(handle)
+				w.destroyed = true
+			}
 		}
 	}
+	w.leaseMu.Unlock()
 
 	// 4. 注销全局注册表 + 清理 Rust 侧回调上下文（评审 P1 泄漏）。
 	if key != 0 {
