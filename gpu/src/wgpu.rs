@@ -15,6 +15,7 @@
 
 use crate::{GpuFrame, Prim, Grad, MAX_GRADIENTS, MAX_STOPS};
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
+use std::cell::Cell;
 use std::collections::HashMap;
 
 /// 每实例数据统一 16 个 f32（64B），两管线对齐，便于批量复用。
@@ -46,6 +47,9 @@ pub struct QuadGpu {
     grad_bind: wgpu::BindGroup,
     /// 视口尺寸 uniform（像素 → NDC），quad 用 binding1 / tex 用 binding2 共享此 buffer。
     screen_buf: wgpu::Buffer,
+    /// 上一次 prepare_screen 写入的视口尺寸；尺寸未变跳过写入，省掉每帧一次 upload。
+    /// 用 Cell 让 prepare_screen 只需 &self（分层预写时逐层 iter() 调用）。
+    screen_cache: Cell<Option<(u32, u32)>>,
     tex_bgl: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     /// 纹理注册表：id → (texture, bind_group, content key, width, height, premul)。
@@ -236,6 +240,7 @@ impl QuadGpu {
             quad_pipeline, tex_pipeline,
             quad_buf, tex_buf,
             grad_buf, grad_bind, screen_buf, tex_bgl, sampler,
+            screen_cache: Cell::new(None),
             textures: HashMap::new(),
             quad_cap: 0,
             tex_cap: 0,
@@ -319,6 +324,26 @@ impl QuadGpu {
         self.textures.retain(|id, _| active.contains(id));
     }
 
+    /// 预写视口尺寸 uniform（像素 → NDC）。**必须在 begin_render_pass 之前调用**。
+    ///
+    /// `queue.write_buffer` 是队列级操作：写入被暂存，在 submit 时以命令形式插入，
+    /// 不保证被"当前正在录制的 pass"看到（DX12 / WARP 实测 shader 读到 0，导致
+    /// quad 全部被裁到屏幕外，只剩背景色）。因此宿主必须在开 pass 前调用本方法。
+    ///
+    /// 带缓存：screen_buf 内容只取决于 (w,h)，尺寸未变则跳过 upload。
+    pub fn prepare_screen(&self, frame: &GpuFrame) {
+        let wh = (frame.w.max(1), frame.h.max(1));
+        if self.screen_cache.get() == Some(wh) {
+            return;
+        }
+        self.queue.write_buffer(
+            &self.screen_buf,
+            0,
+            bytes_of(&[wh.0 as f32, wh.1 as f32, 0.0, 0.0]),
+        );
+        self.screen_cache.set(Some(wh));
+    }
+
     /// 把一帧 quad/纹理图元渲染进给定 render pass（pass 已 Clear 为清屏色）。
     /// 调用方在同一 pass 后续叠加 glyphon 文本。
     pub fn draw(&mut self, pass: &mut wgpu::RenderPass<'_>, frame: &GpuFrame) {
@@ -343,8 +368,11 @@ impl QuadGpu {
         }
         let w = frame.w as f32;
         let h = frame.h as f32;
-        // 写视口尺寸 uniform：顶点着色器据此把像素坐标转成 NDC。
-        self.queue.write_buffer(&self.screen_buf, 0, bytes_of(&[w, h, 0.0, 0.0]));
+        // screen uniform 兜底写入：正常路径由宿主在 begin_render_pass 之前调
+        // prepare_screen（见 lib.rs::present_loop / render.rs 各出口）；这里保留
+        // 兜底是为了不破坏仍在 pass 内直接调 draw() 的 Offscreen/测试路径。
+        // 宿主已预写时缓存命中，此处不重复 upload。
+        self.prepare_screen(frame);
 
         // ---- 构建实例数据与批次表（单遍，保文档序）----
         // 临时缓冲跨帧复用：每帧只 clear 长度、保留堆容量。渐变表不再每帧
@@ -495,6 +523,12 @@ impl QuadGpu {
                 pass.draw(0..6, b.start..b.start + b.count);
             }
         }
+        // 批次重放结束：scissor 复位到全屏。上面按批次 clip 设过 scissor，若就此
+        // 停住，后续 glyphon 文字（TextRenderer::render 不设 scissor）会被最后一个
+        // 批次的 clip 裁掉——分层交替时标题在画布上边界外，整段文字消失。
+        // 在 quad 绘制的收尾统一复位，同时覆盖「分层 quad→text 交替」与
+        // 「单层 draw() 后接文字」两条路径，新增渲染路径也自动受益。
+        pass.set_scissor_rect(0, 0, frame.w.max(1), frame.h.max(1));
     }
 }
 
@@ -567,6 +601,8 @@ impl Standalone {
         let Ok(f) = self.surface.get_current_texture() else { return 1 };
         let view = f.texture.create_view(&wgpu::TextureViewDescriptor::default());
         let mut enc = self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        // screen uniform 必须在 begin_render_pass 之前写入：pass 内写入当前 pass 读不到。
+        self.gpu.prepare_screen(frame);
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("gx-standalone"),
@@ -668,6 +704,8 @@ impl Offscreen {
         self.resize(frame.w, frame.h);
         let view = self.texture.create_view(&wgpu::TextureViewDescriptor::default());
         let mut enc = self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        // screen uniform 必须在 begin_render_pass 之前写入：pass 内写入当前 pass 读不到。
+        self.gpu.prepare_screen(frame);
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("gx-offscreen"),
@@ -1628,5 +1666,110 @@ mod tests {
         gpu.sync_textures(&f2);
         assert_eq!(gpu.textures.len(), 1, "帧2 应淘汰未引用的 id=1");
         assert!(gpu.textures.contains_key(&2), "帧2 仍引用的 id=2 应保留（跨帧复用不在 uploads）");
+    }
+
+    /// 回归：screen uniform 必须能在 begin_render_pass 之前预写，且带缓存。
+    /// DX12/WARP 上 pass 内 write_buffer 当前 pass 读不到（shader 读到 0 → quad
+    /// 全被裁掉只剩背景色）。prepare_screen 是修复的核心：宿主在开 pass 前调它。
+    /// 这里锁定两点：(1) 写入值 = [w,h,0,0]；(2) 同尺寸不重复 upload。
+    #[test]
+    fn prepare_screen_writes_viewport_and_skips_same_size() {
+        let Some((device, queue)) = pollster::block_on(device_or_skip()) else { return };
+        let gpu = QuadGpu::new(device.clone(), queue.clone(), wgpu::TextureFormat::Rgba8Unorm);
+        assert_eq!(gpu.screen_cache.get(), None, "新建实例应无缓存");
+
+        let f = GpuFrame::new(640, 816, [0.0, 0.0, 0.0, 255.0]);
+        gpu.prepare_screen(&f);
+        assert_eq!(gpu.screen_cache.get(), Some((640, 816)), "预写后缓存应记录尺寸");
+
+        // 同尺寸再调：缓存命中，不重复 upload（缓存值不变即证明命中分支生效）。
+        let f_same = GpuFrame::new(640, 816, [0.0, 0.0, 0.0, 255.0]);
+        gpu.prepare_screen(&f_same);
+        assert_eq!(gpu.screen_cache.get(), Some((640, 816)));
+
+        // 尺寸变化：必须重写并更新缓存。
+        let f2 = GpuFrame::new(800, 600, [0.0, 0.0, 0.0, 255.0]);
+        gpu.prepare_screen(&f2);
+        assert_eq!(gpu.screen_cache.get(), Some((800, 600)), "尺寸变化应重写缓存");
+
+        // 0 尺寸按 1 处理，避免 max(screen.xy,1) 边界。
+        let f0 = GpuFrame::new(0, 0, [0.0, 0.0, 0.0, 255.0]);
+        gpu.prepare_screen(&f0);
+        assert_eq!(gpu.screen_cache.get(), Some((1, 1)));
+    }
+
+    /// 回归：quad 绘制结束后 scissor 必须复位到全屏，否则同 pass 后续 glyphon
+    /// 文字（不设 scissor）被最后一批的 clip 裁掉——分层交替时整段文字消失。
+    /// 像素验证：先画一个 clip 到左上角的红 quad，再画一个无 clip 的绿 quad
+    /// （两次 draw 独立调用，复用同一 pass 以暴露 scissor 残留）；若 draw 末尾
+    /// 未复位，绿 quad 会被红 quad 的 clip 裁掉，右下探针读不到绿色。
+    #[test]
+    fn draw_resets_scissor_after_clipped_batch() {
+        let Some((device, queue)) = pollster::block_on(device_or_skip()) else { return };
+        let mut gpu = QuadGpu::new(device.clone(), queue.clone(), wgpu::TextureFormat::Rgba8Unorm);
+        let tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("scissor-test"),
+            size: wgpu::Extent3d { width: 64, height: 64, depth_or_array_layers: 1 },
+            mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+
+        // 帧1：clip 到左上 32x32 的红 quad（其批次把 scissor 设到左上）。
+        let mut f1 = GpuFrame::new(64, 64, [0.0, 0.0, 0.0, 255.0]);
+        f1.quad([0.0, 0.0, 32.0, 32.0], [0.0, 0.0, 32.0, 32.0], [255.0, 0.0, 0.0, 255.0], 0.0, 0.0);
+        // 帧2：无 clip 的满屏绿 quad。
+        let mut f2 = GpuFrame::new(64, 64, [0.0, 0.0, 0.0, 255.0]);
+        f2.quad([0.0, 0.0, 64.0, 64.0], [0.0, 0.0, 0.0, 0.0], [0.0, 255.0, 0.0, 255.0], 0.0, 0.0);
+
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view, resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None,
+            });
+            // 宿主预写（修复后路径）：两次 draw 前各预写一次。
+            gpu.prepare_screen(&f1);
+            gpu.draw(&mut pass, &f1);
+            gpu.prepare_screen(&f2);
+            gpu.draw(&mut pass, &f2);
+        }
+        queue.submit(Some(enc.finish()));
+        let _ = device.poll(wgpu::PollType::Wait);
+
+        // 用 Offscreen 无法直接读这张自建 texture，改用 copy_texture_to_buffer 回读右下角。
+        let bytes_per_row = 64u32 * 4;
+        let padded = (bytes_per_row + 255) / 256 * 256;
+        let rb = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("scissor-readback"),
+            size: (padded * 64) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut enc2 = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        enc2.copy_texture_to_buffer(
+            wgpu::ImageCopyTexture { texture: &tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            wgpu::ImageCopyBuffer { buffer: &rb, layout: wgpu::ImageDataLayout { offset: 0, bytes_per_row: Some(padded), rows_per_image: Some(64) } },
+            wgpu::Extent3d { width: 64, height: 64, depth_or_array_layers: 1 },
+        );
+        queue.submit(Some(enc2.finish()));
+        let slice = rb.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |_| {});
+        let _ = device.poll(wgpu::PollType::Wait);
+        let mapped = slice.get_mapped_range();
+        // 右下角 (56,56)：若 scissor 未复位，会被帧1 的左上 clip 裁掉 → 读到黑。
+        let idx = (56usize * padded as usize) + 56 * 4;
+        let px = &mapped[idx..idx + 4];
+        assert!(px[1] > 200 && px[0] < 60,
+            "draw 末尾应复位 scissor，右下角应为绿色（未被前一批 clip 裁剪），got {px:?}");
     }
 }

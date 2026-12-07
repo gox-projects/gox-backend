@@ -1718,6 +1718,33 @@ impl Renderer {
         Ok(())
     }
 
+    /// 惰性扩展上层实例到 n 层（含 layer 0 的 gpu）。通常一次性到 3 层。
+    fn ensure_layers(&mut self, n: usize) {
+        while self.layer_gpus.len() + 1 < n {
+            let g = gx_gpu::QuadGpu::new(self.device.clone(), self.queue.clone(), self.config.format);
+            self.layer_gpus.push(g);
+        }
+        while self.layer_text_renderers.len() + 1 < n {
+            let r = TextRenderer::new(&mut self.atlas, &self.device, MultisampleState::default(), None);
+            self.layer_text_renderers.push(r);
+        }
+    }
+
+    /// 在 begin_render_pass **之前**调用：为 layer 0 与所有上层 QuadGpu 预写
+    /// screen uniform（像素→NDC 视口尺寸）。
+    ///
+    /// queue.write_buffer 在 pass 录制期间发出的写无法保证被当前 pass 看到
+    /// （DX12/WARP 实测 shader 读到 0 → quad 全被裁掉，只剩背景色）。每个
+    /// QuadGpu 有独立 screen_buf，必须逐层预写，只写 layer 0 会漏掉上层。
+    pub(crate) fn prepare_layers(&mut self, frame: &gx_gpu::GpuFrame, text: &FrameText) {
+        let n = text.prim_ends.len().max(text.spec_ends.len()).max(1);
+        self.ensure_layers(n);
+        self.gpu.prepare_screen(frame);
+        for g in self.layer_gpus.iter() {
+            g.prepare_screen(frame);
+        }
+    }
+
     /// 分层绘制整帧：按 text.prim_ends/spec_ends 把 shapes 与 texts 分成 N 层，
     /// 每层先画该层 quad（独立 QuadGpu 实例），再画该层文字（独立 TextRenderer），
     /// 层按 emit 顺序（主树 → scrim → 浮层）叠加。上层面板 quad 画在下层文字
@@ -1730,14 +1757,7 @@ impl Renderer {
     ) -> Result<(), String> {
         let n = text.prim_ends.len().max(text.spec_ends.len()).max(1);
         // 惰性创建上层实例（按帧层数扩展，通常一次性到 3 层）。
-        while self.layer_gpus.len() + 1 < n {
-            let g = gx_gpu::QuadGpu::new(self.device.clone(), self.queue.clone(), self.config.format);
-            self.layer_gpus.push(g);
-        }
-        while self.layer_text_renderers.len() + 1 < n {
-            let r = TextRenderer::new(&mut self.atlas, &self.device, MultisampleState::default(), None);
-            self.layer_text_renderers.push(r);
-        }
+        self.ensure_layers(n);
         let mut pp = 0usize;
         let mut ps = 0usize;
         for i in 0..n {
@@ -1749,6 +1769,10 @@ impl Renderer {
             } else {
                 self.layer_gpus[i - 1].draw_range(pass, frame, pp, pe);
             }
+            // scissor 复位：draw_range 批次重放会把 scissor 停在最后一批的 clip 上，
+            // glyphon 的 TextRenderer::render 不设 scissor，残留裁剪会把本层文字裁掉
+            // （标题在画布上边界外时整段消失）。quad 后画文字前统一复位到全屏。
+            pass.set_scissor_rect(0, 0, frame.w.max(1), frame.h.max(1));
             // 本层文字：用本层独占的 TextRenderer，与 quad 交替绘制实现天然遮挡。
             let (tr, specs) = if i == 0 {
                 (&mut self.text_renderer, &text.specs[ps..se])
@@ -1769,6 +1793,8 @@ impl Renderer {
             else { self.layer_gpus[n - 2].draw_range(pass, frame, pp, frame.prims.len()); }
         }
         if ps < text.specs.len() {
+            // 同上：兜底文字前复位 scissor，避免残留 clip 裁剪。
+            pass.set_scissor_rect(0, 0, frame.w.max(1), frame.h.max(1));
             let tr = if n <= 1 { &mut self.text_renderer } else { &mut self.layer_text_renderers[n - 2] };
             Self::render_text_layer(
                 pass, tr, &text.specs[ps..],
@@ -2313,6 +2339,8 @@ impl Renderer {
             }
         };
         let view = tex.texture.create_view(&Default::default());
+        // screen uniform 必须在 begin_render_pass 之前逐层预写（pass 内写当前 pass 读不到）。
+        self.prepare_layers(&frame, &text);
         let mut enc = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
@@ -2379,6 +2407,8 @@ impl Renderer {
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        // screen uniform 必须在 begin_render_pass 之前逐层预写（pass 内写当前 pass 读不到）。
+        self.prepare_layers(frame, text);
         let mut enc = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });

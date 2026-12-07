@@ -514,6 +514,10 @@ fn present_loop(
                     // 持锁时长 = CPU 编码时长（亚毫秒级），与 acquire/present 隔离。
                     let mut slot = renderer.lock().unwrap();
                     if let Some(r) = slot.as_mut() {
+                        // screen uniform 必须在 begin_render_pass 之前逐层预写：
+                        // pass 内 write_buffer 当前 pass 读不到（DX12/WARP 实测读到 0，
+                        // quad 全被裁掉只剩背景色）。每层独立 screen_buf，逐层写。
+                        r.prepare_layers(&frame, &text);
                         let mut enc = r
                             .device
                             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
