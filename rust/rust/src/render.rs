@@ -273,6 +273,19 @@ fn boot_mark(label: &'static str, since: std::time::Instant) {
     }
 }
 
+/// 审查修复（位图 store 泄漏）：Renderer 销毁时回收本 store 的全部位图。
+///
+/// 位图缓存是进程级全局表（canvas_bitmap::BITMAPS），不随 Renderer drop 自动
+/// 释放；store_id 单调递增永不复用，若不显式清理，旧窗口的 Pixmap 永久泄漏。
+/// 用 Drop 覆盖所有销毁路径（gx_window_destroy 的 `*slot = None`、错误清理、
+/// 测试），比在某处显式调用更稳妥。只用 store_id（Copy u64），不触碰正在析构
+/// 的其它字段，与各字段的自动 drop 顺序无冲突。
+impl Drop for Renderer {
+    fn drop(&mut self) {
+        crate::canvas_bitmap::release_store(self.bitmap_store_id);
+    }
+}
+
 impl Renderer {
     /// 从平台注入的 SurfaceProvider 构建渲染器（不依赖任何窗口库）。
     pub async fn new(provider: std::sync::Arc<dyn SurfaceProvider>) -> Self {

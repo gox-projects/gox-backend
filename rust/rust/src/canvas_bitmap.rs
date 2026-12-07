@@ -163,6 +163,30 @@ pub fn retain_active(store_id: u64, active: &std::collections::HashSet<String>) 
     }
 }
 
+/// 审查修复（位图 store 泄漏）：一次性释放整个 store 的所有位图。
+///
+/// 每个 Renderer 分配单调递增、永不复用的 bitmap_store_id，位图 key 为
+/// `store_id:node_id`。此前清理只有每帧 `retain_active`，它只淘汰本 store 中
+/// 「本帧不活跃」的节点——窗口关闭后不再渲染，`gx_window_destroy` drop
+/// Renderer 时又没有按 store 全清的路径，已销毁窗口的全部 Pixmap 会永久滞留
+/// 在进程级全局 BITMAPS 表；反复 Render→Close 持续累积（4K 画布约 32MB/节点）。
+/// 本函数在 Renderer 销毁时按 store 前缀一次性回收。
+///
+/// 前缀用 `"{store_id}:"`（带冒号）精确匹配：store 1 不会误伤 store 10
+/// （"10:x" 不以 "1:" 开头），与 retain_active 的 strip_prefix 语义一致。
+/// 返回实际清理的条目数（0 表示该 store 无位图或锁 poison）。
+pub(crate) fn release_store(store_id: u64) -> usize {
+    let prefix = format!("{}:", store_id);
+    match bitmaps().lock() {
+        Ok(mut map) => {
+            let before = map.len();
+            map.retain(|id, _| !id.starts_with(&prefix));
+            before - map.len()
+        }
+        Err(_) => 0, // 锁 poison：不 panic，交给后续 retain 清理
+    }
+}
+
 /// 计算命令流的前置签名：取前几条命令的 op+几何，用于检测画布重置。
 /// 只取前 4 条足够识别「命令流从头开始且内容不同」的情况，成本低。
 fn stream_signature(cmds: &[BitmapCmd]) -> u64 {
@@ -601,6 +625,45 @@ mod tests {
         let _ = release(store_b, id);
     }
 
+
+    /// 审查修复回归：Renderer 销毁时按 store 全清位图，且不得误伤其它 store。
+    /// 旧实现无 release_store / 无 Renderer Drop，窗口关闭后 Pixmap 永久滞留在
+    /// 进程级全局表，反复 Render→Close 持续累积。
+    #[test]
+    fn release_store_clears_entire_store_only() {
+        let _g = lock_bitmaps();
+        let store_a = 1u64;
+        let store_b = 10u64; // 前缀边界：store 1 不得误伤 store 10
+        let f = decode(r##"[{"op":"fillRect","m":{"a":1,"d":1},"alpha":1,"x":0,"y":0,"w":5,"h":5,"fill":"#f00"}]"##);
+
+        // store_a 建两块位图，store_b 建一块。
+        assert!(surface_pixels(store_a, "a_n1", &f, 20, 10).is_some());
+        assert!(surface_pixels(store_a, "a_n2", &f, 20, 10).is_some());
+        assert!(surface_pixels(store_b, "b_n1", &f, 20, 10).is_some());
+        {
+            let map = bitmaps().lock().unwrap();
+            assert!(map.contains_key(&store_key(store_a, "a_n1")));
+            assert!(map.contains_key(&store_key(store_a, "a_n2")));
+            assert!(map.contains_key(&store_key(store_b, "b_n1")));
+        }
+
+        // 全清 store_a：恰好回收 2 块，store_b 不受影响。
+        let removed = release_store(store_a);
+        assert_eq!(removed, 2, "应回收 store_a 的全部 2 块位图");
+        {
+            let map = bitmaps().lock().unwrap();
+            assert!(!map.contains_key(&store_key(store_a, "a_n1")), "store_a 应被清空");
+            assert!(!map.contains_key(&store_key(store_a, "a_n2")), "store_a 应被清空");
+            assert!(map.contains_key(&store_key(store_b, "b_n1")),
+                "前缀边界：store 10 不得被 store 1 的清理误伤");
+        }
+
+        // 重复调用幂等。
+        assert_eq!(release_store(store_a), 0, "重复清理应返回 0");
+
+        // 清理 store_b，避免污染其它测试。
+        assert_eq!(release_store(store_b), 1);
+    }
 
     /// 审查 P1 回归：空色串按 Canvas 规范兜底纯黑，不得静默不绘制。
     #[test]
