@@ -87,10 +87,14 @@ func (Backend) Describe() app.BackendInfo {
 	}
 }
 
-// Capabilities 实现可选能力声明。MultiWindow=false：当前每窗独立 winit
-// EventLoop（macOS 主线程约束待 P4 目标态改造）；Incremental=true：GRX3
-// 全量帧 + delta 动作流；Transparent=true：winit with_transparent；
-// VSyncControl=true：gx_window_set_vsync 运行时切换 Fifo/Mailbox/Immediate。
+// Capabilities 实现可选能力声明。MultiWindow 保持未声明（零值 false）：
+// 当前每窗独立 winit EventLoop；gox-core 的 Host 已按此声明强制拒绝第二扇窗
+// （审查 P1），使平台限制从"仅供查询"变成实际约束。macOS 的 EventLoop 主线程
+// 亲和仍需完整主线程生命周期设计（仅 LockOSThread 不够——EventLoop 在 Render
+// 阶段已创建），这是刻意保留的已知限制，不以虚假的线程固定换取错误安全感。
+// Incremental=true：GRX3 全量帧 + delta 动作流；Transparent=true：winit
+// with_transparent；VSyncControl=true：gx_window_set_vsync 运行时切换
+// Fifo/Mailbox/Immediate。
 //
 // 鼠标穿透（评审 P2 精确能力模型）：整窗级在 Linux/X11、Windows、macOS 支持，
 // Wayland 不支持；区域级（XShape）仅 Linux/X11 支持。旧的单一 MousePassthrough

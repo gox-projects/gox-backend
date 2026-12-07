@@ -25,7 +25,16 @@ import (
 )
 
 // leaseActiveWindow 返回当前活跃窗口的 C 句柄及租约释放函数（P0 UAF 修复）。
-// 单窗口场景恒为唯一窗口；多窗口场景取最后创建的（菜单/窗口控制作用目标）。
+// 单窗口场景恒为唯一窗口；多窗口场景取 regKey 最大者（最近创建，确定性的
+// 「活跃窗口」定义）。
+//
+// 审查 P1：旧实现 `for range windows { last = w }` 依赖 Go map 的随机遍历顺序，
+// 多窗口下平台全局控制 API（SetTitle/SetSize/...）会随机作用到任意窗口——
+// 同一段代码两次运行可能操作不同窗口。现改为按单调 regKey 取最大者，行为确定。
+// 另：gox-core 的 Host 已按 Capabilities.MultiWindow 拒绝 Rust/GPUI 后端多开，
+// 正常路径下本函数恒返回唯一窗口；此处确定性选择是防御性兜底（如直接注入
+// Window、绕过 Host 的诊断/测试路径）。
+//
 // 调用方【必须】在操作完成后调用 done()，且所有 cgo 调用须在两者之间完成——
 // 这保证 Close 的 destroy 会等待本操作结束。句柄 nil 时 done 仍必须调用（空实现）。
 // 锁序：windowsMu → leaseMu → mu，与 Close 不冲突（Close 持 leaseMu 写锁时
@@ -33,10 +42,7 @@ import (
 func leaseActiveWindow() (unsafe.Pointer, func()) {
 	noop := func() {}
 	windowsMu.Lock()
-	var last *Window
-	for _, w := range windows {
-		last = w // map 无序；多窗口下取任一，语义为「作用于一扇已打开窗口」
-	}
+	last := pickActiveWindow(windows)
 	windowsMu.Unlock()
 	if last == nil {
 		return nil, noop
@@ -46,6 +52,19 @@ func leaseActiveWindow() (unsafe.Pointer, func()) {
 		return nil, noop
 	}
 	return h, last.releaseLease
+}
+
+// pickActiveWindow 从注册表确定性地选「活跃窗口」= regKey 最大者（最近创建）。
+// 调用方须持有 windowsMu。独立成纯函数便于单测确定性（审查 P1）。
+func pickActiveWindow(regs map[uintptr]*Window) *Window {
+	var last *Window
+	var maxKey uintptr
+	for key, w := range regs {
+		if last == nil || key > maxKey {
+			last, maxKey = w, key
+		}
+	}
+	return last
 }
 
 // ---- 1. 窗口运行时控制 ----

@@ -168,3 +168,28 @@ func TestAutostartFilesInTempConfig(t *testing.T) {
 	_ = enabled
 	_ = filepath.Join
 }
+
+// 审查 P1：平台全局控制的作用窗口必须确定性。旧实现 `for range map` 取任意，
+// 多窗口下 SetTitle/SetSize 等可能随机作用到不同窗口。pickActiveWindow 按
+// regKey 取最大者（最近创建），同一批窗口无论 map 遍历顺序如何都返回同一扇。
+func TestPickActiveWindowDeterministic(t *testing.T) {
+	a, b, c := &Window{}, &Window{}, &Window{}
+	regs := map[uintptr]*Window{7: a, 3: b, 11: c}
+	const rounds = 200
+	for i := 0; i < rounds; i++ {
+		if got := pickActiveWindow(regs); got != c {
+			t.Fatalf("第 %d 轮应恒选 regKey 最大的窗口 c, got %p", i, got)
+		}
+	}
+	// 移除最大者后应回退到次大；空表返回 nil。
+	delete(regs, 11)
+	for i := 0; i < rounds; i++ {
+		if got := pickActiveWindow(regs); got != a {
+			t.Fatalf("移除 c 后第 %d 轮应选 a, got %p", i, got)
+		}
+	}
+	regs = map[uintptr]*Window{}
+	if got := pickActiveWindow(regs); got != nil {
+		t.Fatalf("空表应返回 nil, got %p", got)
+	}
+}
