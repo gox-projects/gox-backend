@@ -90,6 +90,8 @@ extern uint64_t    gx_mirror_counts();
 
 // GPU Offscreen：真实场景树 → 真实 GPU 离屏渲染 → 像素回读。
 extern int gx_offscreen_render_scene(const uint8_t* buf, int len, int w, int h, float dpr, uint8_t* out, int cap);
+// CPUI CPU Offscreen：同源几何链路 + cpui-render 桥接光栅化（与 DEEIX-AI/cpui 表现一致）。
+extern int gx_offscreen_render_scene_cpu(const uint8_t* buf, int len, int w, int h, float dpr, uint8_t* out, int cap);
 extern int gx_offscreen_render_inspector(const uint8_t* buf, int len, int w, int h, float dpr, const char* node_id, uint8_t* out, int cap);
 extern int gx_offscreen_available();
 // GPU Offscreen：全节点布局盒导出（probe 位置断言）。
@@ -607,6 +609,34 @@ func offscreenRenderScene(frame []byte, w, h int, dpr float32) ([]byte, int) {
 		return nil, rc
 	}
 	return out, 0
+}
+
+// offscreenRenderSceneCPU 用同源几何链路 + CPUI CPU 桥接光栅化渲染场景帧。
+// 与 offscreenRenderScene 出入参一致：返回 (RGBA8888, 错误码)；错误码 0=成功，
+// 2=无 GPU adapter（prepare 仍需 Renderer），其他见 Rust C ABI 注释。
+// 与 GPU 版同场景对比可验证 CPUI 桥接表现一致性。
+func offscreenRenderSceneCPU(frame []byte, w, h int, dpr float32) ([]byte, int) {
+	out := make([]byte, w*h*4)
+	var op *C.uint8_t
+	if len(out) > 0 {
+		op = (*C.uint8_t)(unsafe.Pointer(&out[0]))
+	}
+	var bp *C.uint8_t
+	if len(frame) > 0 {
+		bp = (*C.uint8_t)(unsafe.Pointer(&frame[0]))
+	}
+	rc := int(C.gx_offscreen_render_scene_cpu(
+		bp, C.int(len(frame)), C.int(w), C.int(h), C.float(dpr), op, C.int(len(out)),
+	))
+	if rc != 0 {
+		return nil, rc
+	}
+	return out, 0
+}
+
+// OffscreenRenderSceneCPU 是 offscreenRenderSceneCPU 的导出版，供外部工具/对照程序调用。
+func OffscreenRenderSceneCPU(frame []byte, w, h int, dpr float32) ([]byte, int) {
+	return offscreenRenderSceneCPU(frame, w, h, dpr)
 }
 
 // OffscreenRenderInspector 用真实 GPU 离屏渲染带 inspector 蒙层的场景帧。

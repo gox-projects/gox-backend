@@ -1623,6 +1623,37 @@ impl Renderer {
         Some((frame, text))
     }
 
+    /// 把最近一次 prepare 所依据的 DisplayList 文本层导出为 CPUI 桥接文本规格。
+    /// 与 `prepare()` 产出的 `GpuFrame` 同帧同源（都读 `self.display.texts`），
+    /// 供 CPU 离屏后端用 CPUI 原生整形/字形光栅接管文本，保持与形状层一致的口径。
+    ///
+    /// 坐标：`TextDraw` 的 x/y/size/clip 是逻辑值，`gox_render_cpu::TextSpec::from_gx_top`
+    /// 内部乘 `self.scale` 变物理，`y` 由顶部经 CPUI ascent 下移到基线。
+    /// family 仅区分等宽栈（paint.rs 已把 monospace 栈归一到 "DejaVu Sans Mono"）。
+    pub fn cpu_text_specs(&self) -> Vec<gox_render_cpu::TextSpec> {
+        let mono = |f: Option<&String>| {
+            f.map(|s| s.to_ascii_lowercase().contains("mono")).unwrap_or(false)
+        };
+        self.display
+            .texts
+            .iter()
+            .map(|t| {
+                gox_render_cpu::TextSpec::from_gx_top(
+                    t.x,
+                    t.y,
+                    t.text.clone(),
+                    t.size,
+                    t.weight,
+                    mono(t.family.as_ref()),
+                    t.color,
+                    t.alpha,
+                    t.clip,
+                    self.scale,
+                )
+            })
+            .collect()
+    }
+
     /// 导出 Inspector 性能采样（最近 limit 帧 + 汇总）。未启用时返回空帧数组。
     /// 只读环形缓冲，不触碰场景树、不请求重绘。
     pub fn perf_json(&self, limit: usize) -> String {

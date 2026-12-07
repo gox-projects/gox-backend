@@ -34,6 +34,9 @@ usvg = { version = "0.45.1", default-features = false, features = ["text", "syst
 roxmltree = "0.20"
 # GPU quad 渲染管线（独立 crate gpu：GPU 优先 / 打包期可选 CPU 接管）
 gx_gpu = { path = "../../gpu" }
+# CPUI 渲染桥接（独立仓 gox-render-cpu，形态 A）：复用 scene→GpuFrame+TextDraw
+# 链路，末端用 CPUI 的纯 CPU 渲染层接管，提供与 wgpu 并列的 CPU 离屏后端。
+gox-render-cpu = { path = "../../../gox-render-cpu" }
 # 桌面剪贴板（阶段 4 翻译层 Ctrl+C/V/X 消费）。wasm 构建必须 --no-default-features
 # （arboard 不支持 wasm32，会拉爆编译）。
 

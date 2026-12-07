@@ -2481,6 +2481,74 @@ pub extern "C" fn gx_offscreen_render_scene(
     0
 })}
 
+/// CPUI CPU 离屏渲染（形态 A 桥接，与 DEEIX-AI/cpui 表现一致）：
+/// 与 `gx_offscreen_render_scene` 完全同源的 场景帧→Renderer→GpuFrame 链路，
+/// 末端不用 wgpu，而交给 `gox_render_cpu::CpuRenderer`（cpui-render 原生 API）做
+/// 形状 + 文本光栅化。用于：
+///   1) 无 GPU 环境下仍能离屏出图（CPU 后端）；
+///   2) 与 GPU 版同场景截图对照，验证 CPUI 桥接表现一致。
+/// 几何链路同源保证两个后端拿到的 `GpuFrame` 逐指令一致；差异只在光栅化实现。
+/// 参数/返回码与 `gx_offscreen_render_scene` 一致（含无 adapter 返回 2，
+/// 因为 prepare 仍需 Renderer 构造）。输出 RGBA8888 w×h×4。
+#[no_mangle]
+pub extern "C" fn gx_offscreen_render_scene_cpu(
+    buf: *const c_uchar, len: c_int,
+    w: c_int, h: c_int, dpr: f32,
+    out: *mut c_uchar, cap: c_int,
+) -> c_int {ffi_guard!(-1, {
+    if buf.is_null() || out.is_null() || len <= 0 || w <= 0 || h <= 0 {
+        return 1;
+    }
+    let (w, h) = (w as u32, h as u32);
+    let frame_bytes = unsafe { std::slice::from_raw_parts(buf, len as usize) };
+
+    if gx_offscreen_available() == 0 {
+        eprintln!("[gx_offscreen] no GPU adapter for cpu-scene prepare");
+        return 2;
+    }
+    let provider = std::sync::Arc::new(crate::render::OffscreenProvider::new(w, h, dpr));
+    let mut renderer = pollster::block_on(crate::render::Renderer::new(provider));
+    if !renderer.apply_frame(frame_bytes) {
+        return 3;
+    }
+    let Some((frame, _gpu_text)) = renderer.prepare() else { return 3 };
+    let cpu_texts = renderer.cpu_text_specs();
+
+    let mut cpu = match gox_render_cpu::CpuRenderer::offscreen(w, h, 1.0, frame.clear) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("[gx_offscreen] cpu renderer init failed: {e}");
+            return -2;
+        }
+    };
+    let snap = match cpu.render_with_text(&frame, &cpu_texts) {
+        Some(s) => s,
+        None => return -2,
+    };
+    if snap.width != w || snap.height != h {
+        eprintln!("[gx_offscreen] cpu snapshot {}x{} != {}x{}", snap.width, snap.height, w, h);
+        return -2;
+    }
+    // cpui-render 的像素为 0xAARRGGBB（u32）→ RGBA8888 字节，与 GPU 版输出同格式。
+    if (cap as usize) < snap.pixels.len() * 4 {
+        return -1;
+    }
+    for (i, &p) in snap.pixels.iter().enumerate() {
+        let a = ((p >> 24) & 0xff) as u8;
+        let r = ((p >> 16) & 0xff) as u8;
+        let g = ((p >> 8) & 0xff) as u8;
+        let b = (p & 0xff) as u8;
+        let dst = i * 4;
+        unsafe {
+            *out.add(dst) = r;
+            *out.add(dst + 1) = g;
+            *out.add(dst + 2) = b;
+            *out.add(dst + 3) = a;
+        }
+    }
+    0
+})}
+
 /// Inspector 蒙层离屏渲染验证：与 gx_offscreen_render_scene 同源，但在 prepare
 /// 前对指定节点 set_inspector，输出带蒙层的 RGBA8888。供 e2e 像素断言
 /// （暗化环 / 选中区透亮 / 描边 / 角标 / 标签）使用，不依赖真实窗口/compositor。
@@ -2705,6 +2773,12 @@ pub static GX_KEEPALIVE_OFFSCREEN_RENDER_SCENE: extern "C" fn(
     buf: *const c_uchar, len: c_int, w: c_int, h: c_int, dpr: f32,
     out: *mut c_uchar, cap: c_int,
 ) -> c_int = gx_offscreen_render_scene;
+
+#[used]
+pub static GX_KEEPALIVE_OFFSCREEN_RENDER_SCENE_CPU: extern "C" fn(
+    buf: *const c_uchar, len: c_int, w: c_int, h: c_int, dpr: f32,
+    out: *mut c_uchar, cap: c_int,
+) -> c_int = gx_offscreen_render_scene_cpu;
 
 #[used]
 pub static GX_KEEPALIVE_OFFSCREEN_RENDER_INSPECTOR: extern "C" fn(
