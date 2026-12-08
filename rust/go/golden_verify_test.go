@@ -108,6 +108,7 @@ func TestGoldenVerify(t *testing.T) {
 		Cases    []struct {
 			Name  string `json:"name"`
 			Scene gn     `json:"scene"`
+			Skip  string `json:"_skip_golden"` // 非空表示 golden 无法公平对比，原因写在此
 		} `json:"cases"`
 	}
 	if err := json.Unmarshal(raw, &suite); err != nil {
@@ -129,6 +130,10 @@ func TestGoldenVerify(t *testing.T) {
 	checked := 0
 	for _, c := range suite.Cases {
 		if only != "" && c.Name != only {
+			continue
+		}
+		if c.Skip != "" {
+			t.Logf("[golden] 跳过 %s: %s", c.Name, c.Skip)
 			continue
 		}
 		goldenPath := filepath.Join(goldenDir, c.Name+".png")

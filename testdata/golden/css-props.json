@@ -1,0 +1,786 @@
+{
+  "viewport": [
+    300,
+    200
+  ],
+  "_comment": "CSS 属性全覆盖 golden 对比场景：每个 isStyleKey 属性至少一个可对比场景。由 web/golden 生成浏览器标杆，rust/go golden_verify_test 对比。时序类(animation/transition)仅验证静态初态。",
+  "cases": [
+    {
+      "name": "css-border-width",
+      "_note": "border 简写宽度",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "300",
+          "height": "200"
+        },
+        "children": [
+          {
+            "kind": "div",
+            "props": {
+              "width": "80",
+              "height": "60",
+              "bg": "#ffffff",
+              "border-width": "8",
+              "border-color": "#000000"
+            },
+            "children": [],
+            "name": "border-width"
+          }
+        ]
+      }
+    },
+    {
+      "name": "css-border",
+      "_note": "border 完整简写",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "300",
+          "height": "200"
+        },
+        "children": [
+          {
+            "kind": "div",
+            "props": {
+              "width": "80",
+              "height": "60",
+              "bg": "#ffffff",
+              "border": "6 solid #0000ff"
+            },
+            "children": [],
+            "name": "border"
+          }
+        ]
+      }
+    },
+    {
+      "name": "css-border-top-width",
+      "_note": "单边宽度+颜色",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "300",
+          "height": "200"
+        },
+        "children": [
+          {
+            "kind": "div",
+            "props": {
+              "width": "80",
+              "height": "60",
+              "bg": "#eeeeee",
+              "border-top-width": "10",
+              "border-top-color": "#ff0000"
+            },
+            "children": [],
+            "name": "border-top-width"
+          }
+        ]
+      }
+    },
+    {
+      "name": "css-border-left-width",
+      "_note": "左边框宽度",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "300",
+          "height": "200"
+        },
+        "children": [
+          {
+            "kind": "div",
+            "props": {
+              "width": "80",
+              "height": "60",
+              "bg": "#eeeeee",
+              "border-left-width": "12",
+              "border-left-color": "#00ff00"
+            },
+            "children": [],
+            "name": "border-left-width"
+          }
+        ]
+      }
+    },
+    {
+      "name": "css-border-right-width",
+      "_note": "右边框宽度",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "300",
+          "height": "200"
+        },
+        "children": [
+          {
+            "kind": "div",
+            "props": {
+              "width": "80",
+              "height": "60",
+              "bg": "#eeeeee",
+              "border-right-width": "12",
+              "border-right-color": "#0000ff"
+            },
+            "children": [],
+            "name": "border-right-width"
+          }
+        ]
+      }
+    },
+    {
+      "name": "css-border-top-color",
+      "_note": "上边框颜色",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "300",
+          "height": "200"
+        },
+        "children": [
+          {
+            "kind": "div",
+            "props": {
+              "width": "80",
+              "height": "60",
+              "bg": "#eeeeee",
+              "border": "10 solid #cccccc",
+              "border-top-color": "#ff0000"
+            },
+            "children": [],
+            "name": "border-top-color"
+          }
+        ]
+      }
+    },
+    {
+      "name": "css-border-left-color",
+      "_note": "左边框颜色",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "300",
+          "height": "200"
+        },
+        "children": [
+          {
+            "kind": "div",
+            "props": {
+              "width": "80",
+              "height": "60",
+              "bg": "#eeeeee",
+              "border": "10 solid #cccccc",
+              "border-left-color": "#00ff00"
+            },
+            "children": [],
+            "name": "border-left-color"
+          }
+        ]
+      }
+    },
+    {
+      "name": "css-border-right-color",
+      "_note": "右边框颜色",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "300",
+          "height": "200"
+        },
+        "children": [
+          {
+            "kind": "div",
+            "props": {
+              "width": "80",
+              "height": "60",
+              "bg": "#eeeeee",
+              "border": "10 solid #cccccc",
+              "border-right-color": "#0000ff"
+            },
+            "children": [],
+            "name": "border-right-color"
+          }
+        ]
+      }
+    },
+    {
+      "name": "css-border-bottom-color",
+      "_note": "下边框颜色",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "300",
+          "height": "200"
+        },
+        "children": [
+          {
+            "kind": "div",
+            "props": {
+              "width": "80",
+              "height": "60",
+              "bg": "#eeeeee",
+              "border": "10 solid #cccccc",
+              "border-bottom-color": "#ffff00"
+            },
+            "children": [],
+            "name": "border-bottom-color"
+          }
+        ]
+      }
+    },
+    {
+      "name": "css-background",
+      "_note": "background 别名",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "300",
+          "height": "200"
+        },
+        "children": [
+          {
+            "kind": "div",
+            "props": {
+              "width": "120",
+              "height": "80",
+              "background": "#00aaff"
+            },
+            "children": [],
+            "name": "background"
+          }
+        ]
+      }
+    },
+    {
+      "name": "css-background-image",
+      "_note": "线性渐变背景",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "300",
+          "height": "200"
+        },
+        "children": [
+          {
+            "kind": "div",
+            "props": {
+              "width": "120",
+              "height": "80",
+              "background-image": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAIAAAAC64paAAAAIUlEQVR4nGNkwAv+//+PR5YJv2b8YFTzqOZRzaOaKdcMAEL6AyVWrsWbAAAAAElFTkSuQmCC"
+            },
+            "children": [],
+            "name": "background-image"
+          }
+        ]
+      },
+      "_skip_golden": "golden wasm(Web 后端) 未把 background-image 图片渲染进 DOM，浏览器侧只有 bg 色，无法与 Rust 图片背景公平像素对比；Rust 侧 background.rs 解析单测覆盖，属 golden 工具能力缺口非 Rust bug。"
+    },
+    {
+      "name": "css-background-position",
+      "_note": "渐变平铺位置",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "300",
+          "height": "200"
+        },
+        "children": [
+          {
+            "kind": "div",
+            "props": {
+              "width": "120",
+              "height": "80",
+              "bg": "#dddddd",
+              "background-image": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAIAAAAC64paAAAAIUlEQVR4nGNkwAv+//+PR5YJv2b8YFTzqOZRzaOaKdcMAEL6AyVWrsWbAAAAAElFTkSuQmCC",
+              "background-size": "40px 40px",
+              "background-repeat": "no-repeat",
+              "background-position": "40px 0"
+            },
+            "children": [],
+            "name": "background-position"
+          }
+        ]
+      },
+      "_skip_golden": "golden wasm(Web 后端) 未把 background-image 图片渲染进 DOM，浏览器侧只有 bg 色，无法与 Rust 图片背景公平像素对比；Rust 侧 background.rs 解析单测覆盖，属 golden 工具能力缺口非 Rust bug。"
+    },
+    {
+      "name": "css-background-size",
+      "_note": "渐变背景尺寸",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "300",
+          "height": "200"
+        },
+        "children": [
+          {
+            "kind": "div",
+            "props": {
+              "width": "120",
+              "height": "80",
+              "bg": "#dddddd",
+              "background-image": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAIAAAAC64paAAAAIUlEQVR4nGNkwAv+//+PR5YJv2b8YFTzqOZRzaOaKdcMAEL6AyVWrsWbAAAAAElFTkSuQmCC",
+              "background-size": "40px 40px",
+              "background-repeat": "no-repeat"
+            },
+            "children": [],
+            "name": "background-size"
+          }
+        ]
+      },
+      "_skip_golden": "golden wasm(Web 后端) 未把 background-image 图片渲染进 DOM，浏览器侧只有 bg 色，无法与 Rust 图片背景公平像素对比；Rust 侧 background.rs 解析单测覆盖，属 golden 工具能力缺口非 Rust bug。"
+    },
+    {
+      "name": "css-background-repeat",
+      "_note": "渐变重复方式",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "300",
+          "height": "200"
+        },
+        "children": [
+          {
+            "kind": "div",
+            "props": {
+              "width": "120",
+              "height": "80",
+              "bg": "#dddddd",
+              "background-image": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAIAAAAC64paAAAAIUlEQVR4nGNkwAv+//+PR5YJv2b8YFTzqOZRzaOaKdcMAEL6AyVWrsWbAAAAAElFTkSuQmCC",
+              "background-size": "40px 40px",
+              "background-repeat": "repeat-x"
+            },
+            "children": [],
+            "name": "background-repeat"
+          }
+        ]
+      },
+      "_skip_golden": "golden wasm(Web 后端) 未把 background-image 图片渲染进 DOM，浏览器侧只有 bg 色，无法与 Rust 图片背景公平像素对比；Rust 侧 background.rs 解析单测覆盖，属 golden 工具能力缺口非 Rust bug。"
+    },
+    {
+      "name": "css-opacity",
+      "_note": "半透明",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "300",
+          "height": "200"
+        },
+        "children": [
+          {
+            "kind": "div",
+            "props": {
+              "width": "100",
+              "height": "80",
+              "bg": "#ff0000",
+              "opacity": "0.3"
+            },
+            "children": [],
+            "name": "opacity"
+          }
+        ]
+      }
+    },
+    {
+      "name": "css-box-shadow",
+      "_note": "硬阴影(无模糊，跨端可比)",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "300",
+          "height": "200"
+        },
+        "children": [
+          {
+            "kind": "div",
+            "props": {
+              "width": "80",
+              "height": "60",
+              "bg": "#ffffff",
+              "box-shadow": "4px 4px 0 #000000"
+            },
+            "children": [],
+            "name": "box-shadow"
+          }
+        ]
+      }
+    },
+    {
+      "name": "css-color",
+      "_note": "文字颜色(带 text 子节点)",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "300",
+          "height": "200"
+        },
+        "children": [
+          {
+            "kind": "div",
+            "props": {
+              "width": "200",
+              "height": "40",
+              "color": "#0000ff"
+            },
+            "children": [
+              {
+                "kind": "text",
+                "text": "color test",
+                "props": {}
+              }
+            ],
+            "name": "color"
+          }
+        ]
+      }
+    },
+    {
+      "name": "css-text-decoration-line",
+      "_note": "下划线装饰线",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "300",
+          "height": "200"
+        },
+        "children": [
+          {
+            "kind": "div",
+            "props": {
+              "width": "200",
+              "height": "40",
+              "text-decoration-line": "underline"
+            },
+            "children": [
+              {
+                "kind": "text",
+                "text": "deco test",
+                "props": {}
+              }
+            ],
+            "name": "text-decoration-line"
+          }
+        ]
+      }
+    },
+    {
+      "name": "css-font-family",
+      "_note": "字体族(静态布局尺寸差异)",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "300",
+          "height": "200"
+        },
+        "children": [
+          {
+            "kind": "div",
+            "props": {
+              "width": "200",
+              "height": "40",
+              "font-family": "monospace"
+            },
+            "children": [
+              {
+                "kind": "text",
+                "text": "font test",
+                "props": {}
+              }
+            ],
+            "name": "font-family"
+          }
+        ]
+      }
+    },
+    {
+      "name": "css-flex-basis",
+      "_note": "flex-basis 主轴尺寸",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "300",
+          "height": "200"
+        },
+        "children": [
+          {
+            "kind": "div",
+            "props": {
+              "width": "200",
+              "height": "40",
+              "flex-direction": "row",
+              "flex-basis": "60"
+            },
+            "children": [],
+            "name": "flex-basis"
+          }
+        ]
+      }
+    },
+    {
+      "name": "css-justify-content",
+      "_note": "主轴对齐",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "300",
+          "height": "200"
+        },
+        "children": [
+          {
+            "kind": "div",
+            "props": {
+              "width": "200",
+              "height": "40",
+              "flex-direction": "row",
+              "justify-content": "flex-end",
+              "bg": "#eeeeee"
+            },
+            "children": [],
+            "name": "justify-content"
+          }
+        ]
+      }
+    },
+    {
+      "name": "css-min-height",
+      "_note": "最小高度",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "300",
+          "height": "200"
+        },
+        "children": [
+          {
+            "kind": "div",
+            "props": {
+              "width": "80",
+              "height": "10",
+              "bg": "#ff0000",
+              "min-height": "50"
+            },
+            "children": [],
+            "name": "min-height"
+          }
+        ]
+      }
+    },
+    {
+      "name": "css-max-height",
+      "_note": "最大高度",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "300",
+          "height": "200"
+        },
+        "children": [
+          {
+            "kind": "div",
+            "props": {
+              "width": "80",
+              "height": "100",
+              "bg": "#ff0000",
+              "max-height": "40"
+            },
+            "children": [],
+            "name": "max-height"
+          }
+        ]
+      }
+    },
+    {
+      "name": "css-margin-top",
+      "_note": "上外边距",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "300",
+          "height": "200"
+        },
+        "children": [
+          {
+            "kind": "div",
+            "props": {
+              "width": "80",
+              "height": "40",
+              "bg": "#ff0000",
+              "margin-top": "30"
+            },
+            "children": [],
+            "name": "margin-top"
+          }
+        ]
+      }
+    },
+    {
+      "name": "css-margin-bottom",
+      "_note": "下外边距",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "300",
+          "height": "200"
+        },
+        "children": [
+          {
+            "kind": "div",
+            "props": {
+              "width": "80",
+              "height": "40",
+              "bg": "#ff0000",
+              "margin-bottom": "30"
+            },
+            "children": [],
+            "name": "margin-bottom"
+          }
+        ]
+      }
+    },
+    {
+      "name": "css-margin-left",
+      "_note": "左外边距",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "300",
+          "height": "200"
+        },
+        "children": [
+          {
+            "kind": "div",
+            "props": {
+              "width": "80",
+              "height": "40",
+              "bg": "#ff0000",
+              "margin-left": "30"
+            },
+            "children": [],
+            "name": "margin-left"
+          }
+        ]
+      }
+    },
+    {
+      "name": "css-margin-right",
+      "_note": "右外边距",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "300",
+          "height": "200"
+        },
+        "children": [
+          {
+            "kind": "div",
+            "props": {
+              "width": "80",
+              "height": "40",
+              "bg": "#ff0000",
+              "margin-right": "30"
+            },
+            "children": [],
+            "name": "margin-right"
+          }
+        ]
+      }
+    },
+    {
+      "name": "css-scroll-left",
+      "_note": "横向滚动偏移",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "300",
+          "height": "200"
+        },
+        "children": [
+          {
+            "kind": "div",
+            "props": {
+              "width": "100",
+              "height": "40",
+              "overflow": "scroll",
+              "scroll-left": "30"
+            },
+            "children": [],
+            "name": "scroll-left"
+          }
+        ]
+      }
+    },
+    {
+      "name": "css-animation",
+      "_note": "动画声明(静态初态)",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "300",
+          "height": "200"
+        },
+        "children": [
+          {
+            "kind": "div",
+            "props": {
+              "width": "80",
+              "height": "60",
+              "bg": "#ff0000",
+              "animation": "blink 1s infinite"
+            },
+            "children": [],
+            "name": "animation"
+          }
+        ]
+      }
+    },
+    {
+      "name": "css-transition",
+      "_note": "过渡声明(静态初态)",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "300",
+          "height": "200"
+        },
+        "children": [
+          {
+            "kind": "div",
+            "props": {
+              "width": "80",
+              "height": "60",
+              "bg": "#ff0000",
+              "transition": "opacity 1s"
+            },
+            "children": [],
+            "name": "transition"
+          }
+        ]
+      }
+    },
+    {
+      "name": "css-animation-keyframes",
+      "_note": "关键帧声明(静态初态)",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "300",
+          "height": "200"
+        },
+        "children": [
+          {
+            "kind": "div",
+            "props": {
+              "width": "80",
+              "height": "60",
+              "bg": "#00ff00",
+              "animation-keyframes": "fade"
+            },
+            "children": [],
+            "name": "animation-keyframes"
+          }
+        ]
+      }
+    }
+  ]
+}

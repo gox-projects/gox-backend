@@ -1189,11 +1189,31 @@ impl DisplayList {
             }
         }
 
+        // 与 Web 端 isFlexLayoutKey 同口径：节点带 flex 布局意图属性时才是 flex 容器。
+        // 不带这些属性的容器在 Web 上是 block 布局（子节点按显式尺寸排布、不伸缩）；
+        // Taffy 无原生 block 模式、用 flex-direction:column 模拟，故这类容器的子节点
+        // flex_shrink 必须为 0，否则显式 height 的子节点会被父容器高度压缩。
+        // 浏览器 golden 抓到的真 bug：200×40 父容器里的 100×100 border-radius:50%
+        // 头像被压成胶囊，单测只覆盖头像作根节点的情况故漏掉。
+        fn is_flex_container(node: &crate::scene::SceneNode) -> bool {
+            const FLEX_KEYS: &[&str] = &[
+                "flex-direction", "flex-wrap", "justify-content", "align-items",
+                "align-content", "gap", "row-gap", "column-gap", "flex-grow", "flex-shrink",
+            ];
+            FLEX_KEYS.iter().any(|k| {
+                node.props
+                    .get(*k)
+                    .map(|v| !v.trim().is_empty())
+                    .unwrap_or(false)
+            })
+        }
+
         fn build(
             taffy: &mut TaffyTree<TextMeasure>,
             node: &crate::scene::SceneNode,
             is_root: bool,
             parent_scrollable: bool,
+            parent_is_flex: bool,
             inherited_color: (u8, u8, u8),
             inherited_size: f32,
             avail_w: f32,
@@ -1209,7 +1229,8 @@ impl DisplayList {
                 let mut ts = Style::default();
                 // overflow 容器的子树不参与压缩，否则内容被压进视口、永不溢出，
                 // 滚动与滚动条都失效（标准滚动容器语义：子项 flex-shrink:0）。
-                if parent_scrollable {
+                // 同理：非 flex 容器（Web 侧 block 布局）的子节点也不应被压缩。
+                if parent_scrollable || !parent_is_flex {
                     ts.flex_shrink = 0.0;
                 }
                 // 文字节点自身的 position:absolute + inset（left/top/right/bottom）
@@ -1381,7 +1402,8 @@ impl DisplayList {
                 flex_wrap: wrap_of(p("flex-wrap")),
                 justify_content: justify_of(p("justify-content")),
                 // overflow 容器的直接子项不压缩，保证内容可溢出 → 滚动可生效。
-                flex_shrink: if parent_scrollable { 0.0 } else { 1.0 },
+                // 非 flex 容器（Web 侧 block 布局）的子节点同样不压缩，保持显式 height。
+                flex_shrink: if parent_scrollable || !parent_is_flex { 0.0 } else { 1.0 },
                 ..Default::default()
             };
             // flex 简写（CSS / React Native Yoga 标准写法）：
@@ -1503,6 +1525,7 @@ impl DisplayList {
             }
             flatten(node, &mut kids);
             let child_scrollable = st.overflow != crate::style::Overflow::Visible;
+            let child_is_flex = is_flex_container(node);
             let child_nodes: Vec<taffy::NodeId> = kids
                 .iter()
                 .map(|c| {
@@ -1511,6 +1534,7 @@ impl DisplayList {
                         c,
                         false,
                         child_scrollable,
+                        child_is_flex,
                         color,
                         size,
                         avail_w,
@@ -1539,6 +1563,7 @@ impl DisplayList {
                 root,
                 true,
                 false,
+                true,
                 (226, 232, 240),
                 16.0,
                 avail_w,

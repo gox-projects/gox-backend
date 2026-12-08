@@ -1055,7 +1055,12 @@ fn rot_center(rel: vec2f, deg: f32) -> vec2f {
   if (in.misc.y <= 0.0 && (dir.x != 0.0 || dir.y != 0.0)) {
     // 线性渐变：方向单位向量 + 投影渐变线（CSS 语义，与 Go/Skia 端同算法）。
     let nd = normalize(dir);
-    let len = (in.half.x * 2.0 * abs(nd.x) + in.half.y * 2.0 * abs(nd.y)) * 0.5;
+    // 渐变线长度 = 盒子在渐变方向上的投影全长，与 Go gradientAxisLen 同口径：
+    //   L = |dx| * (2*half.x) + |dy| * (2*half.y)
+    // local 是相对中心的坐标（范围 ±half），故 t = dot(local,nd)/L + 0.5。
+    // 旧实现多乘了 0.5，导致渐变只走一半就到终点色：90deg/120px 的盒子里
+    // x=30(25% 位置)被算成 t=0（纯红），浏览器正确值应为 25% 插值。(255,0,0) vs (190,0,64)
+    let len = in.half.x * 2.0 * abs(nd.x) + in.half.y * 2.0 * abs(nd.y);
     let t = clamp(dot(in.local, nd) / max(len, 1e-6) + 0.5, 0.0, 1.0);
     let gi = u32(in.grad.x);
     let n = clamp(u32(in.grad.y), 1u, 8u);
@@ -1165,6 +1170,46 @@ mod tests {
         let outside = (32 * 64 + 56) * 4;
         assert!(px[inside] > 200 && px[inside + 1] < 60, "quad 内应为红色: {:?}", &px[inside..inside + 4]);
         assert!(px[outside] < 60, "quad 外应为清屏黑: {:?}", &px[outside..outside + 4]);
+    }
+
+    /// 90deg 线性渐变的像素级跨度断言（浏览器 golden 抓到的真 bug 回归）。
+    ///
+    /// 旧实现 GPU 渐变线长度多乘了 0.5，导致渐变被压缩到盒子中间一半：
+    /// 64px 宽的红→蓝渐变里 x=16(25%)被算成 t=0（纯红），而 CSS/Go/Skia
+    /// 应给出 25% 插值 (≈191,0,64)。此处逐点回读锁定全宽跨度口径。
+    #[test]
+    fn offscreen_linear_gradient_spans_full_box() {
+        let Ok(mut off) = Offscreen::new(64, 32) else {
+            eprintln!("[gx_gpu test] no GPU adapter, skip gradient span test");
+            return;
+        };
+        let mut f = GpuFrame::new(64, 32, [0.0, 0.0, 0.0, 255.0]);
+        f.gradient(
+            [0.0, 0.0, 64.0, 32.0], [0.0, 0.0, 0.0, 0.0], 0.0,
+            Grad {
+                dx: 1.0, dy: 0.0, // 90deg = 向右
+                stops: vec![
+                    [0.0, 255.0, 0.0, 0.0, 255.0],
+                    [1.0, 0.0, 0.0, 255.0, 255.0],
+                ],
+            },
+        );
+        assert_eq!(off.render(&f), 0);
+        let px = off.read_rgba().expect("readback failed").to_vec();
+        let at = |x: usize| -> [u8; 4] {
+            let o = (16 * 64 + x) * 4;
+            [px[o], px[o + 1], px[o + 2], px[o + 3]]
+        };
+        // 若有 4x 超采样边缘影响，取 x=16/32/48 的内部点；y=16 在盒子中部。
+        let q = at(16);
+        assert!(q[0] > 150 && q[0] < 225 && q[2] > 30 && q[2] < 100,
+            "x=16 应为约 25% 插值 (R≈191,B≈64)，实际 {:?}", q);
+        let mid = at(32);
+        assert!(mid[0] > 95 && mid[0] < 160 && mid[2] > 95 && mid[2] < 160,
+            "x=32 应为约 50% 插值 (R≈128,B≈128)，实际 {:?}", mid);
+        let q3 = at(48);
+        assert!(q3[0] > 30 && q3[0] < 100 && q3[2] > 150 && q3[2] < 225,
+            "x=48 应为约 75% 插值 (R≈64,B≈191)，实际 {:?}", q3);
     }
 
     /// 离屏渲染一帧：验证 WGSL 编译、管线创建与 draw 调用不 panic
