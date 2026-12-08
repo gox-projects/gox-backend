@@ -366,8 +366,20 @@ func cssName(key string) string {
 // 因此完全由 GX 语义属性表达，无需宿主 CSS 兜底。
 func styleTargetProp(key, value string) string {
 	name := cssName(key)
-	if name == "background" && strings.HasPrefix(strings.TrimSpace(value), "linear-gradient(") {
-		return "background-image"
+	if name == "background" {
+		trimmed := strings.TrimSpace(value)
+		// bg=linear-gradient(...) → background-image（见上方注释）。
+		if strings.HasPrefix(trimmed, "linear-gradient(") ||
+			strings.HasPrefix(trimmed, "radial-gradient(") ||
+			strings.HasPrefix(trimmed, "conic-gradient(") {
+			return "background-image"
+		}
+		// 关键：bg=<纯色> 必须写 background-color，**不能写 background 简写**。
+		// background 简写会重置 background-image/position/size/repeat 为初始值；
+		// 当节点同时声明 bg 与 background-* 子属性时，属性遍历顺序不定，bg 若最后
+		// 写入就把子属性全冲掉（浏览器 golden 抓到：4 个背景图场景随机丢失
+		// repeat/position/size）。纯色背景用 background-color 不触碰子属性。
+		return "background-color"
 	}
 	return name
 }
@@ -609,6 +621,24 @@ func shadowNamedColor(s string) (string, bool) {
 	return "", false
 }
 
+// backgroundImageCSS 把 GX 的 background-image 值转成浏览器 CSS 合法值。
+// GX 约定（STYLE.md 三端一致）：url(...) / 裸 data URI / 本地路径 / none。
+// 浏览器 CSS 只认 url() 或渐变，裸 src 必须包 url(...)，否则被静默忽略。
+func backgroundImageCSS(v string) string {
+	s := strings.TrimSpace(v)
+	lower := strings.ToLower(s)
+	// 已是 CSS <image> 语法：url(...)、渐变、none、css 变量等——原样透传。
+	if lower == "none" || strings.HasPrefix(lower, "url(") ||
+		strings.HasPrefix(lower, "linear-gradient(") || strings.HasPrefix(lower, "radial-gradient(") ||
+		strings.HasPrefix(lower, "conic-gradient(") || strings.HasPrefix(s, "var(") {
+		return v
+	}
+	// 裸 src：data URI / 本地路径 / 其它，统一包 url("...")。
+	// 用双引号包裹并对内部双引号/反斜杠转义，兼容带空格的路径。
+	escaped := strings.NewReplacer("\\", "\\\\", "\"", "\\\"").Replace(s)
+	return "url(\"" + escaped + "\")"
+}
+
 // cssValue 把样式值规整为 CSS 值：纯数字的长度属性补 px；盒模型简写属性支持
 // 1~4 值逐边补单位；box-shadow 展开为 24 层以对齐 Skia/Rust；颜色/关键字原样。
 func cssValue(key, v string) string {
@@ -617,6 +647,15 @@ func cssValue(key, v string) string {
 	}
 	if key == "box-shadow" {
 		return expandBoxShadow(v)
+	}
+	// background-image：GX 三端约定（gox-core/docs/STYLE.md）支持 url(...) / 裸
+	// data URI / 本地路径 / none。Rust(image.rs) 与 Skia(skia/background.go) 都
+	// 能直接消费裸 data URI；但浏览器 CSS 的 background-image 只认 <image> 语法
+	// （url() / 渐变），裸 data URI 会被 style.setProperty 判为非法值静默忽略
+	// ⇒ Web 端背景图长期不显示（浏览器 golden 抓到：4 个背景图场景只有底色）。
+	// 这里把裸 src 包成 url(...)，与三端约定对齐。已是 url()/none/渐变的值原样透传。
+	if key == "background-image" {
+		return backgroundImageCSS(v)
 	}
 	if boxShorthandProps[key] {
 		if edges, ok := cssbox.Values(v); ok {

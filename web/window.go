@@ -2,6 +2,7 @@ package web
 
 import (
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -753,7 +754,20 @@ func (w *Window) buildLocked(n *scene.Node, parent ElemID, before ElemID) ElemID
 		w.driver.SetRichText(e, h)
 		m.richHTML = h
 	}
-	for k, v := range n.Props {
+	// 属性写入顺序必须确定：CSS background 简写与子属性（background-image/
+	// position/size/repeat/background-color）互相影响，Go map 随机遍历会让同一
+	// 场景每次渲染得到不同的背景（浏览器 golden 实测 6 次里 2 次子属性被重置）。
+	// 按 key 排序写入，保证三端同场景、每次渲染结果一致。
+	propKeys := make([]string, 0, len(n.Props))
+	for k := range n.Props {
+		if k == scene.PropRichText {
+			continue
+		}
+		propKeys = append(propKeys, k)
+	}
+	sort.Strings(propKeys)
+	for _, k := range propKeys {
+		v := n.Props[k]
 		if k == scene.PropRichText {
 			continue
 		}

@@ -254,7 +254,7 @@
     },
     {
       "name": "css-background-image",
-      "_note": "线性渐变背景",
+      "_note": "线性渐变背景 [背景图 golden 能力已补齐]",
       "scene": {
         "kind": "div",
         "props": {
@@ -273,12 +273,11 @@
             "name": "background-image"
           }
         ]
-      },
-      "_skip_golden": "golden wasm(Web 后端) 未把 background-image 图片渲染进 DOM，浏览器侧只有 bg 色，无法与 Rust 图片背景公平像素对比；Rust 侧 background.rs 解析单测覆盖，属 golden 工具能力缺口非 Rust bug。"
+      }
     },
     {
       "name": "css-background-position",
-      "_note": "渐变平铺位置",
+      "_note": "渐变平铺位置 [背景图 golden 能力已补齐]",
       "scene": {
         "kind": "div",
         "props": {
@@ -301,12 +300,11 @@
             "name": "background-position"
           }
         ]
-      },
-      "_skip_golden": "golden wasm(Web 后端) 未把 background-image 图片渲染进 DOM，浏览器侧只有 bg 色，无法与 Rust 图片背景公平像素对比；Rust 侧 background.rs 解析单测覆盖，属 golden 工具能力缺口非 Rust bug。"
+      }
     },
     {
       "name": "css-background-size",
-      "_note": "渐变背景尺寸",
+      "_note": "渐变背景尺寸 [背景图 golden 能力已补齐]",
       "scene": {
         "kind": "div",
         "props": {
@@ -328,12 +326,11 @@
             "name": "background-size"
           }
         ]
-      },
-      "_skip_golden": "golden wasm(Web 后端) 未把 background-image 图片渲染进 DOM，浏览器侧只有 bg 色，无法与 Rust 图片背景公平像素对比；Rust 侧 background.rs 解析单测覆盖，属 golden 工具能力缺口非 Rust bug。"
+      }
     },
     {
       "name": "css-background-repeat",
-      "_note": "渐变重复方式",
+      "_note": "渐变重复方式 [背景图 golden 能力已补齐]",
       "scene": {
         "kind": "div",
         "props": {
@@ -355,8 +352,7 @@
             "name": "background-repeat"
           }
         ]
-      },
-      "_skip_golden": "golden wasm(Web 后端) 未把 background-image 图片渲染进 DOM，浏览器侧只有 bg 色，无法与 Rust 图片背景公平像素对比；Rust 侧 background.rs 解析单测覆盖，属 golden 工具能力缺口非 Rust bug。"
+      }
     },
     {
       "name": "css-opacity",

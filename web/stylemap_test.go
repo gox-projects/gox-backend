@@ -194,11 +194,14 @@ func TestStyleTargetPropGradientUsesImage(t *testing.T) {
 	if got := styleTargetProp("bg", grad); got != "background-image" {
 		t.Errorf("bg 渐变应映射 background-image，got %q", got)
 	}
-	if got := styleTargetProp("bg", " #ff0000 "); got == "background-image" {
-		t.Errorf("普通 bg 颜色不应映射 background-image，got %q", got)
+	if got := styleTargetProp("bg", " #ff0000 "); got != "background-color" {
+		t.Errorf("普通 bg 颜色应映射 background-color（不能写 background 简写，否则重置 background-* 子属性），got %q", got)
 	}
 	if got := styleTargetProp("bg", grad); got == "background" {
 		t.Error("bg 渐变不得用 background 简写（会重置 background-clip）")
+	}
+	if got := styleTargetProp("bg", "radial-gradient(#f00,#00f)"); got != "background-image" {
+		t.Errorf("bg 径向渐变应映射 background-image，got %q", got)
 	}
 }
 
@@ -385,10 +388,16 @@ func TestBackgroundImagePropertiesPassthrough(t *testing.T) {
 	if got := cssName("background-image"); got != "background-image" {
 		t.Errorf("cssName(background-image)=%q", got)
 	}
-	// 值原样透传：url()/cover/百分比/关键字都不应被加 px。
+	// background-image：url()/渐变/none 原样透传；裸 data URI/路径包 url(...)
+	// （GX 三端约定允许裸 src，但浏览器 CSS 只认 url()，不包则静默失效）。
+	// 其余背景属性原样透传，不应被加 px。
 	for _, tc := range []struct{ key, value, want string }{
 		{"background-image", "url(a.png)", "url(a.png)"},
-		{"background-image", "data:image/png;base64,AAA", "data:image/png;base64,AAA"},
+		{"background-image", "url(\"data:image/png;base64,AAA\")", "url(\"data:image/png;base64,AAA\")"},
+		{"background-image", "none", "none"},
+		{"background-image", "linear-gradient(90deg,#f00,#00f)", "linear-gradient(90deg,#f00,#00f)"},
+		{"background-image", "data:image/png;base64,AAA", "url(\"data:image/png;base64,AAA\")"},
+		{"background-image", "img/bg.png", "url(\"img/bg.png\")"},
 		{"background-size", "cover", "cover"},
 		{"background-size", "50% 25%", "50% 25%"},
 		{"background-position", "center", "center"},
