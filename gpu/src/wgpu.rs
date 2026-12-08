@@ -443,6 +443,9 @@ impl QuadGpu {
                         None => (u32::MAX, 0.0),
                     };
                     let dir = q.grad.as_ref().map(|g| (g.dx, g.dy)).unwrap_or((0.0, 0.0));
+                    // misc.zw 复用：渐变四边形携带 dir；描边环（border>0）携带 arc 扇区，
+                    // 二者互斥（描边环无渐变），故可共用两个 spare 通道，零 ABI/layout 改动。
+                    let (mz, mw) = if q.border > 0.0 { (q.arc[0], q.arc[1]) } else { (dir.0, dir.1) };
                     let same_batch = cur.as_ref().map(|b| {
                         !b.is_tex && b.tex_id == 0 && same_clip(b.clip, clip)
                     }).unwrap_or(false);
@@ -455,7 +458,7 @@ impl QuadGpu {
                     quad_inst.extend_from_slice(&[
                         q.rect[0], q.rect[1], q.rect[2], q.rect[3],
                         q.color[0], q.color[1], q.color[2], q.color[3],
-                        q.radius, q.border, dir.0, dir.1,
+                        q.radius, q.border, mz, mw,
                         gi as f32, sn, q.rotate, q.corner_pow, // grad.z=rotate 度, grad.w=圆角指数(1.38=continuous)
                     ]);
                     b.count += 1;
@@ -961,6 +964,19 @@ fn sd_round_rect(p: vec2f, half: vec2f, r: f32, pexp: f32) -> f32 {
 }
 fn cov(d: f32) -> f32 { return clamp(0.5 - d, 0.0, 1.0); }
 
+// 描边环的角度扇区裁剪（CSS 单边边框圆角语义）。local 相对盒中心，屏幕 y 向下，
+// atan2(local.y, local.x) ∈ [-180,180]。arc=[start,end]；[0,0]=整圈不裁剪（零回归）。
+// end<start 表示跨越 ±180 分界（如左边框 [135,-135]）。
+fn arc_mask(local: vec2f, arc: vec2f) -> f32 {
+  if (arc.x == 0.0 && arc.y == 0.0) { return 1.0; }
+  let deg = degrees(atan2(local.y, local.x));
+  // 半开区间 [start,end)：四扇区在边界恰好 tile，避免相邻边框色在 1px 处重叠。
+  if (arc.x <= arc.y) {
+    return select(0.0, 1.0, deg >= arc.x && deg < arc.y);
+  }
+  return select(0.0, 1.0, deg >= arc.x || deg < arc.y);
+}
+
 // 4× 超采样圆角覆盖率：在像素内 2×2 子采样点（±0.25px）分别求覆盖率再平均。
 // 单点像素中心采样在斜边/弧线上过渡带过窄（约 1px），放大后呈明显台阶（"毛刺"）；
 // 子采样把过渡带扩展到约 2.4×、灰阶更细腻，边缘更顺滑（见数值模拟：过渡像素
@@ -1027,11 +1043,16 @@ fn rot_center(rel: vec2f, deg: f32) -> vec2f {
 @fragment fn quad_fs(in: QuadOut) -> @location(0) vec4f {
   // 4× 超采样覆盖率（含内侧描边环语义）。内侧环使直边与圆角覆盖率一致、
   // 弧线均匀；超采样进一步消除斜边/弧线上的台阶毛刺。
-  let a = cov_ss(in.local, in.half, in.misc.x, in.grad.w, in.misc.y);
+  var a = cov_ss(in.local, in.half, in.misc.x, in.grad.w, in.misc.y);
   var rgb = in.color.rgb / 255.0;
+  // 描边环（misc.y>0）时 misc.zw 携带 arc 扇区；填充/渐变时为 dir。
+  // 仅对描边环施加角度裁剪，让 border-top-color 单边沿圆角画成弧（CSS spinner 语义）。
+  if (in.misc.y > 0.0) {
+    a = a * arc_mask(in.local, vec2f(in.misc.z, in.misc.w));
+  }
   var alpha = (in.color.a / 255.0) * a;
   let dir = vec2f(in.misc.z, in.misc.w);
-  if (dir.x != 0.0 || dir.y != 0.0) {
+  if (in.misc.y <= 0.0 && (dir.x != 0.0 || dir.y != 0.0)) {
     // 线性渐变：方向单位向量 + 投影渐变线（CSS 语义，与 Go/Skia 端同算法）。
     let nd = normalize(dir);
     let len = (in.half.x * 2.0 * abs(nd.x) + in.half.y * 2.0 * abs(nd.y)) * 0.5;
@@ -1242,6 +1263,35 @@ mod tests {
         assert!(WGSL.contains("let o = 0.25;"), "子采样偏移应为 ±0.25px");
         assert!(WGSL.contains("(cov(d1) + cov(d2) + cov(d3) + cov(d4)) * 0.25"),
             "4 个子采样覆盖率应取平均");
+    }
+
+    /// 回归：描边环角度扇区裁剪（CSS border-top-color + border-radius spinner）。
+    /// 1) WGSL 定义 arc_mask 且只作用于描边环（misc.y>0）；
+    /// 2) 渐变判断必须与描边环互斥（bw<=0），否则 arc 会被误当渐变方向；
+    /// 3) 数值验证四扇区按对角线切分、严格 tile 全圆，left 跨 ±180。
+    #[test]
+    fn stroke_arc_sector_contract() {
+        assert!(WGSL.contains("fn arc_mask("), "WGSL 必须定义角度扇区裁剪函数");
+        assert!(WGSL.contains("a = a * arc_mask(in.local, vec2f(in.misc.z, in.misc.w))"),
+            "quad_fs 必须对描边环施加角度裁剪");
+        assert!(WGSL.contains("if (in.misc.y <= 0.0 && (dir.x != 0.0 || dir.y != 0.0))"),
+            "渐变判断必须与描边环互斥，避免 arc 扇区被误当渐变方向");
+
+        // CPU 参考实现：与 WGSL arc_mask 同口径（end<start 跨 ±180）。
+        fn mask(deg: f32, s: f32, e: f32) -> bool {
+            if s == 0.0 && e == 0.0 { return true; }
+            if s <= e { deg >= s && deg < e } else { deg >= s || deg < e }
+        }
+        let sectors: [(f32, f32); 4] = [(-135.0, -45.0), (-45.0, 45.0), (45.0, 135.0), (135.0, -135.0)];
+        // 每 1° 扫描全圆：四扇区必须恰好覆盖一次（无缝、无重叠）。
+        for deg in -180..180 {
+            let hits = sectors.iter().filter(|(s, e)| mask(deg as f32, *s, *e)).count();
+            assert_eq!(hits, 1, "角度 {deg}° 应恰好落入一个扇区, got {hits}");
+        }
+        // 整圈哨兵 [0,0] 对任意角度都命中。
+        for deg in [-180.0, -45.0, 0.0, 90.0, 179.0] {
+            assert!(mask(deg, 0.0, 0.0), "整圈 arc 应命中 {deg}°");
+        }
     }
 
     /// 回归：纹理缓存必须记录像素尺寸与 premul 标记。

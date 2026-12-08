@@ -3749,6 +3749,20 @@ mod background_tests {
     }
 
     #[test]
+    fn from_scene_svg_background_image_decodes() {
+        // SVG data URI 作为 background-image 必须能解码（与 <img src=SVG> 同路径）。
+        // 回归：曾误以为 SVG background-image 不渲染，此处固定「解码链路」契约。
+        const SVG: &str = "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMDAiIGhlaWdodD0iMTAwIiB2aWV3Qm94PSIwIDAgMTAwIDEwMCI+PGNpcmNsZSBjeD0iNTAiIGN5PSI1MCIgcj0iNDAiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzBhODRmZiIgc3Ryb2tlLXdpZHRoPSIxMCIvPjwvc3ZnPg==";
+        let mut scene = bg_scene();
+        scene.props.insert("background-image".into(), format!("url({})", SVG));
+        let dl = DisplayList::from_scene(
+            &scene, 800.0, 600.0, &mut crate::layout::LayoutCache::new(),
+        );
+        let bg = &dl.shapes[0].bg_image;
+        assert!(bg.is_some(), "SVG background-image 应解码出背景图");
+    }
+
+    #[test]
     fn from_scene_bad_src_has_no_background() {
         let mut scene = bg_scene();
         scene.props.insert("background-image".into(), "data:image/png;base64,bm90LWFuLWltYWdl".into());

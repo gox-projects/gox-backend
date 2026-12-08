@@ -120,6 +120,13 @@ pub struct Quad {
     /// 圆角指数：2.0=quarter circle（默认，零回归）；≈1.38=Apple continuous corner
     /// （superellipse，经 grad.w spare 位传入 shader）。
     pub corner_pow: f32,
+    /// 描边环的角度扇区 [start_deg, end_deg]（仅 border>0 时有效）。
+    /// [0,0]（默认）= 整圈不裁剪，零回归。非整圈时 shader 只保留 local 坐标
+    /// 落在该扇区内的描边像素，用于把 border-top-color 等单边边框画成圆弧
+    /// （CSS border-top-color + border-radius 的标准 spinner 语义）。
+    /// 角度口径：atan2(local.y, local.x)，屏幕 y 向下，范围 [-180,180]；
+    /// end<start 表示跨越 ±180 的分界（如左边框 [135,-135]）。
+    pub arc: [f32; 2],
 }
 
 /// 线性渐变。stops 的 pos 已归一化 0..1 且单调不减（上层归一化），
@@ -216,7 +223,17 @@ impl GpuFrame {
     /// 同 quad，但可指定圆角指数（corner_pow）：1.38 时为 Apple continuous corner。
     pub fn quad_ex(&mut self, rect: [f32; 4], clip: [f32; 4], color: [f32; 4], radius: f32, border: f32, corner_pow: f32) {
         let (rect, radius, border) = self.xform_rect(rect, radius, border);
-        self.prims.push(Prim::Quad(Quad { rect, clip, color, radius, border, grad: None, rotate: self.pending_rotate, corner_pow }));
+        self.prims.push(Prim::Quad(Quad { rect, clip, color, radius, border, grad: None, rotate: self.pending_rotate, corner_pow, arc: [0.0, 0.0] }));
+    }
+
+    /// 带角度扇区的描边环（CSS 单边边框圆角语义）。arc=[start,end] 度，
+    /// local atan2 口径；[0,0]=整圈（退化为 quad_ex）。仅在 border>0 时生效。
+    pub fn quad_arc(&mut self, rect: [f32; 4], clip: [f32; 4], color: [f32; 4], radius: f32, border: f32, arc: [f32; 2]) {
+        let (rect, radius, border) = self.xform_rect(rect, radius, border);
+        self.prims.push(Prim::Quad(Quad {
+            rect, clip, color, radius, border, grad: None,
+            rotate: self.pending_rotate, corner_pow: 2.0, arc,
+        }));
     }
 
     /// 追加一条线性渐变圆角矩形。
@@ -234,6 +251,7 @@ impl GpuFrame {
             grad: Some(grad),
             rotate: self.pending_rotate,
             corner_pow: 2.0,
+            arc: [0.0, 0.0],
         }));
     }
 
@@ -295,6 +313,25 @@ mod tests {
                 assert_eq!(q.radius, 4.0);
                 assert_eq!(q.color[0], 255.0);
             }
+            _ => panic!("expect quad"),
+        }
+    }
+
+    #[test]
+    fn quad_arc_carries_sector_and_others_default_full() {
+        // quad_arc 携带角度扇区；普通 quad/gradient 默认整圈 [0,0]（零回归）。
+        let mut f = GpuFrame::new(100, 100, [0.0; 4]);
+        f.quad_arc([10.0, 10.0, 40.0, 40.0], [0.0; 4], [10.0, 132.0, 255.0, 255.0], 20.0, 2.0, [-135.0, -45.0]);
+        f.quad([0.0, 0.0, 5.0, 5.0], [0.0; 4], [255.0; 4], 0.0, 0.0);
+        match &f.prims[0] {
+            Prim::Quad(q) => {
+                assert_eq!(q.arc, [-135.0, -45.0], "quad_arc 应携带扇区");
+                assert_eq!(q.border, 2.0);
+            }
+            _ => panic!("expect quad"),
+        }
+        match &f.prims[1] {
+            Prim::Quad(q) => assert_eq!(q.arc, [0.0, 0.0], "普通 quad 应默认整圈"),
             _ => panic!("expect quad"),
         }
     }

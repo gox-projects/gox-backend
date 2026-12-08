@@ -237,11 +237,13 @@ pub extern "C" fn gx_gpu_quad(dev: *mut GxGpuDev, q: *const CQuad) {
             grad: Some(crate::Grad { dx: q.dir[0], dy: q.dir[1], stops }),
             rotate: 0.0, // C ABI 消费者（Go CGO/Android）不发布 transform:rotate
             corner_pow: 2.0, // C ABI 不发布连续圆角，恒为 quarter circle
+            arc: [0.0, 0.0], // C ABI 不发布单边边框扇区，恒为整圈描边
         }));
     } else {
         dev.frame.prims.push(crate::Prim::Quad(crate::Quad {
             rect: q.rect, clip: q.clip, color: q.color,
             radius: q.radius, border: q.border, grad: None, rotate: 0.0, corner_pow: 2.0,
+            arc: [0.0, 0.0],
         }));
     }
 }

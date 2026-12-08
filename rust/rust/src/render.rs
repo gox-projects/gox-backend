@@ -929,6 +929,22 @@ impl Renderer {
         id
     }
 
+    /// 单边边框四扇区（屏幕 y 向下，atan2(local.y,local.x) ∈ [-180,180]）：
+    /// index 0..3 = top/right/bottom/left，按对角线切分、严格 tile 全圆。
+    /// [135,-135] 表示 left 跨越 ±180 分界。
+    pub(crate) const EDGE_ARC_SECTORS: [[f32; 2]; 4] = [
+        [-135.0, -45.0],
+        [-45.0, 45.0],
+        [45.0, 135.0],
+        [135.0, -135.0],
+    ];
+
+    /// 单边边框的绘制策略：有圆角（draw_radius>1）时返回 arc 扇区（走描边环圆弧），
+    /// 否则返回 None（走矩形细条，RN 分隔线零回归）。抽成纯函数便于单测。
+    pub(crate) fn edge_arc_sectors(draw_radius: f32) -> Option<[[f32; 2]; 4]> {
+        if draw_radius > 1.0 { Some(Self::EDGE_ARC_SECTORS) } else { None }
+    }
+
     /// 描边最终 alpha：border 颜色 alpha（如 #ffffff14 = 20/255 发丝高光）
     /// 乘节点整体 opacity。旧实现硬编码 255，把半透明高光画成纯白实线。
     /// 抽成纯函数以便单测覆盖「alpha 保留」这一契约。
@@ -1203,22 +1219,40 @@ impl Renderer {
                     );
                 }
             }
-            // 单边边框（RN 列表分隔线）：每边画细矩形，只画 width>0 的边。
-            // 索引 0..3 = top/right/bottom/left；带 alpha 与 opacity。
+            // 单边边框（RN 列表分隔线 / CSS border-top-color spinner）：索引 0..3 = top/right/bottom/left。
+            // 有圆角时：改用带角度扇区的描边环，四边按对角线切分拼成完整圆角边框——
+            // 这样 border-top-color + border-radius 画出的是圆弧而非方框（CSS spinner 语义）。
+            // 无圆角时：保持矩形细条，零回归（RN 分隔线场景）。
             if let Some(edges) = s.edges {
-                let mut edge_quad = |ex: f32, ey: f32, ew: f32, eh: f32, c: (u8, u8, u8, u8)| {
-                    if ew <= 0.0 || eh <= 0.0 {
-                        return;
+                if let Some(sectors) = Self::edge_arc_sectors(draw_radius) {
+                    for i in 0..4 {
+                        let bw = edges[i].1;
+                        if bw <= 0.0 { continue; }
+                        let c = edges[i].0;
+                        let a = Self::border_draw_alpha(c.3, s.alpha);
+                        if a > 0.0 {
+                            f.quad_arc(
+                                [rx, ry, rw, rh], clip,
+                                [c.0 as f32, c.1 as f32, c.2 as f32, a],
+                                draw_radius, bw, sectors[i],
+                            );
+                        }
                     }
-                    let a = Self::border_draw_alpha(c.3, s.alpha);
-                    if a > 0.0 {
-                        f.quad([ex, ey, ew, eh], clip, [c.0 as f32, c.1 as f32, c.2 as f32, a], 0.0, 0.0);
-                    }
-                };
-                edge_quad(rx, ry, rw, edges[0].1, edges[0].0);                 // top
-                edge_quad(rx + rw - edges[1].1, ry, edges[1].1, rh, edges[1].0); // right
-                edge_quad(rx, ry + rh - edges[2].1, rw, edges[2].1, edges[2].0); // bottom
-                edge_quad(rx, ry, edges[3].1, rh, edges[3].0);                 // left
+                } else {
+                    let mut edge_quad = |ex: f32, ey: f32, ew: f32, eh: f32, c: (u8, u8, u8, u8)| {
+                        if ew <= 0.0 || eh <= 0.0 {
+                            return;
+                        }
+                        let a = Self::border_draw_alpha(c.3, s.alpha);
+                        if a > 0.0 {
+                            f.quad([ex, ey, ew, eh], clip, [c.0 as f32, c.1 as f32, c.2 as f32, a], 0.0, 0.0);
+                        }
+                    };
+                    edge_quad(rx, ry, rw, edges[0].1, edges[0].0);                 // top
+                    edge_quad(rx + rw - edges[1].1, ry, edges[1].1, rh, edges[1].0); // right
+                    edge_quad(rx, ry + rh - edges[2].1, rw, edges[2].1, edges[2].0); // bottom
+                    edge_quad(rx, ry, edges[3].1, rh, edges[3].0);                 // left
+                }
             }
         }
         // 三端统一 selection：在文字层之前画选区背景矩形（glyphon 文字随后绘制）。
@@ -3261,6 +3295,18 @@ mod parity_tests {
         assert!((e[2].1 - 0.5).abs() < 0.01, "bottom 边宽应为 0.5, got {}", e[2].1);
         assert!(e[0].1 == 0.0 && e[1].1 == 0.0 && e[3].1 == 0.0, "只应有底边, edges={:?}", e);
         assert_eq!(e[2].0, (204, 204, 204, 255), "底边色应为 #ccc, got {:?}", e[2].0);
+    }
+
+    #[test]
+    fn edge_arc_sectors_only_with_radius() {
+        // 有圆角（border-top-color + border-radius spinner）→ 走 arc 扇区圆弧；
+        // 无圆角（RN 分隔线）→ None 走矩形细条，零回归。
+        assert_eq!(Renderer::edge_arc_sectors(0.0), None, "无圆角应走矩形细条");
+        assert_eq!(Renderer::edge_arc_sectors(1.0), None, "1px 及以下仍走矩形细条");
+        let sectors = Renderer::edge_arc_sectors(20.0).expect("圆角应有扇区");
+        assert_eq!(sectors[0], [-135.0, -45.0], "top 上半扇区");
+        assert_eq!(sectors[2], [45.0, 135.0], "bottom 下半扇区");
+        assert_eq!(sectors[3], [135.0, -135.0], "left 跨 ±180");
     }
 
     #[test]
