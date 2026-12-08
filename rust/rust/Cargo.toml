@@ -74,6 +74,9 @@ overflow-checks = false
 # glue 重复），帧调度在 Go 侧 paintClock，渲染内核经 android_abi.rs 直通。
 [target.'cfg(not(target_os = "android"))'.dependencies]
 winit = "0.30"
+# CPUI 后端 softbuffer 上屏：纯 CPU 把像素写进 winit 窗口，不经过 wgpu surface。
+# 0.4 与 cpui-render 的传递依赖同版本，不增加依赖树。
+softbuffer = "0.4"
 arboard = { version = "3", optional = true, default-features = false, features = ["image-data"] }
 # ---- 桌面平台能力（统一 platform 契约的原生层）----
 # 仅纳入「必须有原生窗口/菜单/托盘集成」的 crate；通知、自启动、更新器、

@@ -35,6 +35,9 @@ type Window struct {
 	dumpSeq int
 	handle  unsafe.Pointer
 	cfg     app.WindowConfig
+	// cpuMode=true 时窗口末端走 CPUI 光栅 + softbuffer 上屏（无 wgpu surface），
+	// 其余窗口/事件/输入/平台/诊断能力完全复用。由 CPUIBackend.NewWindow 置位。
+	cpuMode bool
 
 	hasBase     bool   // Rust 侧是否已成功建立基线镜像树
 	lastVersion uint64 // 最近一次成功 Present 的 Frame.Version（丢帧检测）
@@ -370,8 +373,14 @@ func (w *Window) Open(cfg app.WindowConfig) error {
 			cVersion(), major, expectedProtocolMajor)
 	}
 	w.cfg = cfg
-	handle := cWindowNewEx(cfg.Width, cfg.Height, cfg.Title,
-		decoratedC(cfg.Decorated), cfg.Transparent, cfg.AlwaysOnTop, cfg.Opacity)
+	var handle unsafe.Pointer
+	if w.cpuMode {
+		handle = cWindowNewCPUEx(cfg.Width, cfg.Height, cfg.Title,
+			decoratedC(cfg.Decorated), cfg.Transparent, cfg.AlwaysOnTop, cfg.Opacity)
+	} else {
+		handle = cWindowNewEx(cfg.Width, cfg.Height, cfg.Title,
+			decoratedC(cfg.Decorated), cfg.Transparent, cfg.AlwaysOnTop, cfg.Opacity)
+	}
 	if handle == nil {
 		return fmt.Errorf("rustbackend: gx_window_new failed")
 	}

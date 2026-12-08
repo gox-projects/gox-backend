@@ -21,6 +21,8 @@ typedef void (*gx_event_cb)(const char* json, void* ctx);
 
 extern void*       gx_window_new(int width, int height, const char* title);
 extern void*       gx_window_new_ex(int width, int height, const char* title, int decorated, int transparent, int always_on_top, float opacity);
+// CPUI 窗口：同签名，但末端用 CPUI 光栅 + softbuffer 上屏（无 wgpu surface）。
+extern void*       gx_window_new_cpui(int width, int height, const char* title, int decorated, int transparent, int always_on_top, float opacity);
 extern int         gx_window_draw(void* handle, const uint8_t* buf, int len);
 extern int         gx_window_take_fullsync(void* handle);
 extern void        gx_window_set_event_cb(void* handle, gx_event_cb cb, void* ctx);
@@ -197,6 +199,19 @@ func cWindowNewEx(width, height int, title string, decorated int, transparent, a
 	ct := C.CString(title)
 	defer C.free(unsafe.Pointer(ct))
 	return C.gx_window_new_ex(
+		C.int(width), C.int(height), ct,
+		C.int(decorated),
+		cBool(transparent), cBool(alwaysOnTop),
+		C.float(opacity),
+	)
+}
+
+// cWindowNewCPUEx 创建 CPUI 后端窗口（CPUI 光栅 + softbuffer 上屏，无 wgpu surface）。
+// 参数语义与 cWindowNewEx 完全一致，仅底层 C ABI 不同。
+func cWindowNewCPUEx(width, height int, title string, decorated int, transparent, alwaysOnTop bool, opacity float32) unsafe.Pointer {
+	ct := C.CString(title)
+	defer C.free(unsafe.Pointer(ct))
+	return C.gx_window_new_cpui(
 		C.int(width), C.int(height), ct,
 		C.int(decorated),
 		cBool(transparent), cBool(alwaysOnTop),

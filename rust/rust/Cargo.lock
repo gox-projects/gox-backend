@@ -1142,6 +1142,7 @@ dependencies = [
  "roxmltree 0.20.0",
  "serde",
  "serde_json",
+ "softbuffer",
  "taffy",
  "tiny-skia",
  "tray-icon",
