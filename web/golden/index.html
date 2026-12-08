@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+  <meta charset="utf-8">
+  <title>GoX Web Golden — 浏览器视觉标杆</title>
+  <style>
+    /* 关键：与 Rust/Skia 后端画布白底同口径。threeway 场景根容器若声明 bg
+       则覆盖此处；未声明时统一白底，避免深/浅底造成 92% 假差异。 */
+    html, body { margin: 0; padding: 0; background: #ffffff; }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+  <script src="wasm_exec.js"></script>
+  <script>
+    const go = new Go();
+    window.__gxGoldenReady = false;
+    window.__gxGoldenError = "";
+    WebAssembly.instantiateStreaming(fetch("golden.wasm"), go.importObject)
+      .then((r) => go.run(r.instance))
+      .catch((e) => { window.__gxGoldenError = String(e); window.__gxGoldenReady = true; });
+  </script>
+</body>
+</html>
