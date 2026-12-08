@@ -1,0 +1,240 @@
+{
+  "viewport": [
+    200,
+    160
+  ],
+  "_comment": "SVG 实现（resvg）浏览器标杆：覆盖几何/圆角/描边/透明度/渐变/path/viewBox/transform/内联。",
+  "cases": [
+    {
+      "name": "svg-basic-shapes",
+      "_note": "rect/circle/ellipse/line/polygon",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "200",
+          "height": "160",
+          "bg": "#ffffff"
+        },
+        "children": [
+          {
+            "kind": "img",
+            "props": {
+              "src": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxNjAiIGhlaWdodD0iMTIwIiB2aWV3Qm94PSIwIDAgMTYwIDEyMCI+PHJlY3QgeD0iNSIgeT0iNSIgd2lkdGg9IjQwIiBoZWlnaHQ9IjMwIiBmaWxsPSIjZTUzOTM1Ii8+PGNpcmNsZSBjeD0iODAiIGN5PSIyMCIgcj0iMTUiIGZpbGw9IiMxZTg4ZTUiLz48ZWxsaXBzZSBjeD0iMTMwIiBjeT0iMjAiIHJ4PSIyNSIgcnk9IjE0IiBmaWxsPSIjNDNhMDQ3Ii8+PGxpbmUgeDE9IjUiIHkxPSI2MCIgeDI9IjE1NSIgeTI9IjYwIiBzdHJva2U9IiMwMDAwMDAiIHN0cm9rZS13aWR0aD0iNCIvPjxwb2x5Z29uIHBvaW50cz0iMjAsMTEwIDYwLDcwIDEwMCwxMTAiIGZpbGw9IiNmYjhjMDAiLz48L3N2Zz4=",
+              "width": "160",
+              "height": "120"
+            },
+            "children": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "svg-rounded-rect",
+      "_note": "rx/ry 非等比圆角",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "200",
+          "height": "160",
+          "bg": "#ffffff"
+        },
+        "children": [
+          {
+            "kind": "img",
+            "props": {
+              "src": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMjAiIGhlaWdodD0iMTAwIiB2aWV3Qm94PSIwIDAgMTIwIDEwMCI+PHJlY3QgeD0iMTAiIHk9IjEwIiB3aWR0aD0iMTAwIiBoZWlnaHQ9IjgwIiByeD0iMjAiIHJ5PSIzMCIgZmlsbD0iIzhlMjRhYSIvPjwvc3ZnPg==",
+              "width": "120",
+              "height": "100"
+            },
+            "children": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "svg-stroke-dash",
+      "_note": "stroke / stroke-dasharray",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "200",
+          "height": "160",
+          "bg": "#ffffff"
+        },
+        "children": [
+          {
+            "kind": "img",
+            "props": {
+              "src": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxNjAiIGhlaWdodD0iMTIwIiB2aWV3Qm94PSIwIDAgMTYwIDEyMCI+PHJlY3QgeD0iMTAiIHk9IjEwIiB3aWR0aD0iNjAiIGhlaWdodD0iNDAiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2QzMmYyZiIgc3Ryb2tlLXdpZHRoPSI1Ii8+PGxpbmUgeDE9IjkwIiB5MT0iMjAiIHgyPSIxNTAiIHkyPSIyMCIgc3Ryb2tlPSIjMTk3NmQyIiBzdHJva2Utd2lkdGg9IjYiIHN0cm9rZS1kYXNoYXJyYXk9IjEwIDUiLz48Y2lyY2xlIGN4PSIxMjAiIGN5PSI4MCIgcj0iMzAiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzM4OGUzYyIgc3Ryb2tlLXdpZHRoPSI0IiBzdHJva2UtZGFzaGFycmF5PSI4IDQiLz48L3N2Zz4=",
+              "width": "160",
+              "height": "120"
+            },
+            "children": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "svg-opacity",
+      "_note": "fill-opacity / opacity 叠加",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "200",
+          "height": "160",
+          "bg": "#ffffff"
+        },
+        "children": [
+          {
+            "kind": "img",
+            "props": {
+              "src": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMjAiIGhlaWdodD0iMTAwIiB2aWV3Qm94PSIwIDAgMTIwIDEwMCI+PHJlY3QgeD0iMTAiIHk9IjEwIiB3aWR0aD0iNjAiIGhlaWdodD0iNjAiIGZpbGw9IiNmNDQzMzYiLz48Y2lyY2xlIGN4PSI3MCIgY3k9IjYwIiByPSIzNSIgZmlsbD0iIzIxOTZmMyIgZmlsbC1vcGFjaXR5PSIwLjUiLz48cmVjdCB4PSI2MCIgeT0iMjAiIHdpZHRoPSI1MCIgaGVpZ2h0PSI1MCIgZmlsbD0iIzRjYWY1MCIgb3BhY2l0eT0iMC40Ii8+PC9zdmc+",
+              "width": "120",
+              "height": "100"
+            },
+            "children": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "svg-linear-gradient",
+      "_note": "linearGradient 水平插值",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "200",
+          "height": "160",
+          "bg": "#ffffff"
+        },
+        "children": [
+          {
+            "kind": "img",
+            "props": {
+              "src": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxNDAiIGhlaWdodD0iMTAwIiB2aWV3Qm94PSIwIDAgMTQwIDEwMCI+PGRlZnM+PGxpbmVhckdyYWRpZW50IGlkPSJnIiB4MT0iMCIgeTE9IjAiIHgyPSIxIiB5Mj0iMCI+PHN0b3Agb2Zmc2V0PSIwIiBzdG9wLWNvbG9yPSIjZmYwMDAwIi8+PHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjMDAwMGZmIi8+PC9saW5lYXJHcmFkaWVudD48L2RlZnM+PHJlY3QgeD0iMTAiIHk9IjEwIiB3aWR0aD0iMTIwIiBoZWlnaHQ9IjgwIiBmaWxsPSJ1cmwoI2cpIi8+PC9zdmc+",
+              "width": "140",
+              "height": "100"
+            },
+            "children": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "svg-radial-gradient",
+      "_note": "radialGradient",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "200",
+          "height": "160",
+          "bg": "#ffffff"
+        },
+        "children": [
+          {
+            "kind": "img",
+            "props": {
+              "src": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMjAiIGhlaWdodD0iMTIwIiB2aWV3Qm94PSIwIDAgMTIwIDEyMCI+PGRlZnM+PHJhZGlhbEdyYWRpZW50IGlkPSJyIj48c3RvcCBvZmZzZXQ9IjAiIHN0b3AtY29sb3I9IiNmZmZmMDAiLz48c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiNjNjI4MjgiLz48L3JhZGlhbEdyYWRpZW50PjwvZGVmcz48Y2lyY2xlIGN4PSI2MCIgY3k9IjYwIiByPSI1MCIgZmlsbD0idXJsKCNyKSIvPjwvc3ZnPg==",
+              "width": "120",
+              "height": "120"
+            },
+            "children": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "svg-path-curve",
+      "_note": "path C/Q 曲线",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "200",
+          "height": "160",
+          "bg": "#ffffff"
+        },
+        "children": [
+          {
+            "kind": "img",
+            "props": {
+              "src": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxNDAiIGhlaWdodD0iMTIwIiB2aWV3Qm94PSIwIDAgMTQwIDEyMCI+PHBhdGggZD0iTTEwLDExMCBDMTAsMjAgMTMwLDIwIDEzMCwxMTAgWiIgZmlsbD0iIzAwYWNjMSIvPjxwYXRoIGQ9Ik0yMCw2MCBRNzAsMTAgMTIwLDYwIiBmaWxsPSJub25lIiBzdHJva2U9IiMwMDAwMDAiIHN0cm9rZS13aWR0aD0iMyIvPjwvc3ZnPg==",
+              "width": "140",
+              "height": "120"
+            },
+            "children": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "svg-viewbox-scale",
+      "_note": "viewBox 2x 缩放",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "200",
+          "height": "160",
+          "bg": "#ffffff"
+        },
+        "children": [
+          {
+            "kind": "img",
+            "props": {
+              "src": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMDAiIGhlaWdodD0iMTAwIiB2aWV3Qm94PSIwIDAgNTAgNTAiPjxyZWN0IHg9IjUiIHk9IjUiIHdpZHRoPSI0MCIgaGVpZ2h0PSI0MCIgZmlsbD0iIzVlMzViMSIvPjxjaXJjbGUgY3g9IjI1IiBjeT0iMjUiIHI9IjEwIiBmaWxsPSIjZmZmZmZmIi8+PC9zdmc+",
+              "width": "100",
+              "height": "100"
+            },
+            "children": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "svg-group-transform",
+      "_note": "g transform translate/rotate/scale",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "200",
+          "height": "160",
+          "bg": "#ffffff"
+        },
+        "children": [
+          {
+            "kind": "img",
+            "props": {
+              "src": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxNjAiIGhlaWdodD0iMTIwIiB2aWV3Qm94PSIwIDAgMTYwIDEyMCI+PGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMjAsMjApIHJvdGF0ZSgxNSkiPjxyZWN0IHg9IjAiIHk9IjAiIHdpZHRoPSI2MCIgaGVpZ2h0PSI0MCIgZmlsbD0iIzAzOWJlNSIvPjwvZz48ZyB0cmFuc2Zvcm09InNjYWxlKDEuNSkiPjxjaXJjbGUgY3g9IjgwIiBjeT0iNzAiIHI9IjEyIiBmaWxsPSIjZWY2YzAwIi8+PC9nPjwvc3ZnPg==",
+              "width": "160",
+              "height": "120"
+            },
+            "children": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "svg-inline",
+      "_note": "内联 SVG 文本 src（非 data URI） [SKIP: golden 能力边界]",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "200",
+          "height": "160",
+          "bg": "#ffffff"
+        },
+        "children": [
+          {
+            "kind": "img",
+            "props": {
+              "src": "<svg xmlns='http://www.w3.org/2000/svg' width='100' height='100'><polygon points='50,5 95,95 5,95' fill='#d81b60'/></svg>",
+              "width": "100",
+              "height": "100"
+            },
+            "children": []
+          }
+        ]
+      },
+      "_skip_golden": "浏览器 <img src> 不接受原始 SVG 文本（显示裂图），仅 data URI/文件可用；Rust svg_bytes 支持内联文本属超集能力，无法用浏览器标杆公平对比"
+    }
+  ]
+}

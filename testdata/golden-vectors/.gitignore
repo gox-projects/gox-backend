@@ -1,0 +1,3 @@
+# 浏览器 golden 截图（由 web/golden/render.mjs 生成，不入库）
+*.png
+manifest.json

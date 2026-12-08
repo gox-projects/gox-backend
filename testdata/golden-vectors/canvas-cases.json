@@ -1,0 +1,308 @@
+{
+  "viewport": [
+    200,
+    160
+  ],
+  "_comment": "Canvas 实现（tiny-skia）浏览器标杆：v1 canvas-ops + v2 canvas-cmds，覆盖 rect/circle/line/path/clear/stroke/transform/alpha。",
+  "cases": [
+    {
+      "name": "canvas-v1-rect",
+      "_note": "v1 rect 圆角填充",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "200",
+          "height": "160",
+          "bg": "#ffffff"
+        },
+        "children": [
+          {
+            "kind": "canvas",
+            "props": {
+              "width": "200",
+              "height": "160",
+              "canvas-ops": "[{\"op\":\"rect\",\"x\":10,\"y\":10,\"w\":80,\"h\":60,\"fill\":\"#1e88e5\",\"radius\":10}]"
+            },
+            "children": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "canvas-v1-circle",
+      "_note": "v1 circle 填充",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "200",
+          "height": "160",
+          "bg": "#ffffff"
+        },
+        "children": [
+          {
+            "kind": "canvas",
+            "props": {
+              "width": "200",
+              "height": "160",
+              "canvas-ops": "[{\"op\":\"circle\",\"cx\":100,\"cy\":80,\"r\":50,\"fill\":\"#43a047\"}]"
+            },
+            "children": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "canvas-v1-line",
+      "_note": "v1 line 描边",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "200",
+          "height": "160",
+          "bg": "#ffffff"
+        },
+        "children": [
+          {
+            "kind": "canvas",
+            "props": {
+              "width": "200",
+              "height": "160",
+              "canvas-ops": "[{\"op\":\"line\",\"x1\":10,\"y1\":10,\"x2\":190,\"y2\":150,\"stroke\":\"#d32f2f\",\"stroke-width\":6}]"
+            },
+            "children": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "canvas-v1-path",
+      "_note": "v1 path C/Q",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "200",
+          "height": "160",
+          "bg": "#ffffff"
+        },
+        "children": [
+          {
+            "kind": "canvas",
+            "props": {
+              "width": "200",
+              "height": "160",
+              "canvas-ops": "[{\"op\":\"path\",\"d\":\"M10,150 C10,20 190,20 190,150 Z\",\"fill\":\"#00acc1\"},{\"op\":\"path\",\"d\":\"M20,80 Q100,10 180,80\",\"stroke\":\"#000000\",\"stroke-width\":3}]"
+            },
+            "children": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "canvas-v1-stroke",
+      "_note": "v1 描边 rect/circle（省略 fill 表示不填充）",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "200",
+          "height": "160",
+          "bg": "#ffffff"
+        },
+        "children": [
+          {
+            "kind": "canvas",
+            "props": {
+              "width": "200",
+              "height": "160",
+              "canvas-ops": "[{\"op\":\"rect\",\"x\":10,\"y\":10,\"w\":80,\"h\":60,\"stroke\":\"#1565c0\",\"stroke-width\":5,\"radius\":8},{\"op\":\"circle\",\"cx\":150,\"cy\":80,\"r\":35,\"stroke\":\"#2e7d32\",\"stroke-width\":4}]"
+            },
+            "children": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "canvas-v1-clear",
+      "_note": "v1 clear 局部擦除",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "200",
+          "height": "160",
+          "bg": "#ffffff"
+        },
+        "children": [
+          {
+            "kind": "canvas",
+            "props": {
+              "width": "200",
+              "height": "160",
+              "canvas-ops": "[{\"op\":\"rect\",\"x\":0,\"y\":0,\"w\":200,\"h\":160,\"fill\":\"#f44336\"},{\"op\":\"clear\",\"x\":50,\"y\":40,\"w\":100,\"h\":80}]"
+            },
+            "children": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "canvas-v1-overlap",
+      "_note": "v1 多图形 z 序",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "200",
+          "height": "160",
+          "bg": "#ffffff"
+        },
+        "children": [
+          {
+            "kind": "canvas",
+            "props": {
+              "width": "200",
+              "height": "160",
+              "canvas-ops": "[{\"op\":\"rect\",\"x\":20,\"y\":20,\"w\":100,\"h\":100,\"fill\":\"#3f51b5\"},{\"op\":\"circle\",\"cx\":150,\"cy\":60,\"r\":40,\"fill\":\"#ff9800\"},{\"op\":\"circle\",\"cx\":80,\"cy\":120,\"r\":30,\"fill\":\"#009688\"}]"
+            },
+            "children": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "canvas-v2-fillrect",
+      "_note": "v2 fillRect 圆角",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "200",
+          "height": "160",
+          "bg": "#ffffff"
+        },
+        "children": [
+          {
+            "kind": "canvas",
+            "props": {
+              "width": "200",
+              "height": "160",
+              "canvas-cmds": "[{\"op\":\"fillRect\",\"m\":{\"A\":1,\"B\":0,\"C\":0,\"D\":1,\"E\":0,\"F\":0},\"alpha\":1,\"x\":10,\"y\":10,\"w\":120,\"h\":80,\"radius\":12,\"fill\":\"#673ab7\"}]"
+            },
+            "children": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "canvas-v2-strokerect",
+      "_note": "v2 strokeRect",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "200",
+          "height": "160",
+          "bg": "#ffffff"
+        },
+        "children": [
+          {
+            "kind": "canvas",
+            "props": {
+              "width": "200",
+              "height": "160",
+              "canvas-cmds": "[{\"op\":\"strokeRect\",\"m\":{\"A\":1,\"B\":0,\"C\":0,\"D\":1,\"E\":0,\"F\":0},\"alpha\":1,\"x\":20,\"y\":20,\"w\":120,\"h\":90,\"radius\":10,\"stroke\":\"#c62828\",\"line-width\":5}]"
+            },
+            "children": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "canvas-v2-path",
+      "_note": "v2 fill/stroke path",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "200",
+          "height": "160",
+          "bg": "#ffffff"
+        },
+        "children": [
+          {
+            "kind": "canvas",
+            "props": {
+              "width": "200",
+              "height": "160",
+              "canvas-cmds": "[{\"op\":\"fill\",\"m\":{\"A\":1,\"B\":0,\"C\":0,\"D\":1,\"E\":0,\"F\":0},\"alpha\":1,\"d\":\"M10,150 L100,10 L190,150 Z\",\"fill\":\"#0288d1\"},{\"op\":\"stroke\",\"m\":{\"A\":1,\"B\":0,\"C\":0,\"D\":1,\"E\":0,\"F\":0},\"alpha\":1,\"d\":\"M20,130 Q100,40 180,130\",\"stroke\":\"#000000\",\"line-width\":4}]"
+            },
+            "children": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "canvas-v2-clearrect",
+      "_note": "v2 clearRect 局部擦除",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "200",
+          "height": "160",
+          "bg": "#ffffff"
+        },
+        "children": [
+          {
+            "kind": "canvas",
+            "props": {
+              "width": "200",
+              "height": "160",
+              "canvas-cmds": "[{\"op\":\"fillRect\",\"m\":{\"A\":1,\"B\":0,\"C\":0,\"D\":1,\"E\":0,\"F\":0},\"alpha\":1,\"x\":0,\"y\":0,\"w\":200,\"h\":160,\"fill\":\"#8bc34a\"},{\"op\":\"clearRect\",\"m\":{\"A\":1,\"B\":0,\"C\":0,\"D\":1,\"E\":0,\"F\":0},\"alpha\":1,\"x\":60,\"y\":50,\"w\":80,\"h\":60}]"
+            },
+            "children": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "canvas-v2-transform",
+      "_note": "v2 transform 平移+缩放",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "200",
+          "height": "160",
+          "bg": "#ffffff"
+        },
+        "children": [
+          {
+            "kind": "canvas",
+            "props": {
+              "width": "200",
+              "height": "160",
+              "canvas-cmds": "[{\"op\":\"fillRect\",\"m\":{\"A\":1,\"B\":0,\"C\":0,\"D\":1,\"E\":20,\"F\":20},\"alpha\":1,\"x\":0,\"y\":0,\"w\":60,\"h\":40,\"fill\":\"#ff5722\"},{\"op\":\"fillRect\",\"m\":{\"A\":1.5,\"B\":0,\"C\":0,\"D\":1.5,\"E\":90,\"F\":30},\"alpha\":1,\"x\":0,\"y\":0,\"w\":60,\"h\":40,\"fill\":\"#2196f3\"}]"
+            },
+            "children": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "canvas-v2-alpha",
+      "_note": "v2 globalAlpha 半透明叠加",
+      "scene": {
+        "kind": "div",
+        "props": {
+          "width": "200",
+          "height": "160",
+          "bg": "#ffffff"
+        },
+        "children": [
+          {
+            "kind": "canvas",
+            "props": {
+              "width": "200",
+              "height": "160",
+              "canvas-cmds": "[{\"op\":\"fillRect\",\"m\":{\"A\":1,\"B\":0,\"C\":0,\"D\":1,\"E\":0,\"F\":0},\"alpha\":1,\"x\":10,\"y\":10,\"w\":100,\"h\":100,\"fill\":\"#f44336\"},{\"op\":\"fillRect\",\"m\":{\"A\":1,\"B\":0,\"C\":0,\"D\":1,\"E\":0,\"F\":0},\"alpha\":0.5,\"x\":80,\"y\":40,\"w\":100,\"h\":100,\"fill\":\"#2196f3\"}]"
+            },
+            "children": []
+          }
+        ]
+      }
+    }
+  ]
+}

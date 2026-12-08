@@ -18,17 +18,22 @@ use std::sync::Arc;
 /// 仿射变换 [a,b,c,d,e,f]：x'=a*x+c*y+e, y'=b*x+d*y+f。
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
 pub struct Matrix {
-    #[serde(default)]
+    // Go runtime/canvas.Matrix 的字段是导出的 A..F 且无 json tag，序列化出的
+    // 协议键是大写（{"A":1,"D":1,...}）；而本结构字段名是小写 a..f。缺少 alias
+    // 时 serde 会用 default 静默吞掉全部大写键 ⇒ 得到 a=d=0 的退化矩阵 ⇒
+    // 整块 v2 canvas 被缩成 0 像素、什么都画不出（浏览器标杆一抓一个准）。
+    // 同时保留小写 alias 以兼容手写/历史场景。Go 是产物、此协议以 Go 为准。
+    #[serde(default, alias = "A")]
     pub a: f32,
-    #[serde(default)]
+    #[serde(default, alias = "B")]
     pub b: f32,
-    #[serde(default)]
+    #[serde(default, alias = "C")]
     pub c: f32,
-    #[serde(default)]
+    #[serde(default, alias = "D")]
     pub d: f32,
-    #[serde(default)]
+    #[serde(default, alias = "E")]
     pub e: f32,
-    #[serde(default)]
+    #[serde(default, alias = "F")]
     pub f: f32,
 }
 
@@ -474,6 +479,22 @@ mod tests {
         assert_eq!(cmds.len(), 1);
         assert_eq!(cmds[0].op, "fillRect");
         assert_eq!(cmds[0].w, 3.0);
+    }
+
+    /// 回归：Go runtime/canvas.Matrix 序列化为大写 A..F（无 json tag），
+    /// Rust 必须识别。旧版只认小写 ⇒ 大写键被 default 吞成 a=d=0 的退化
+    /// 矩阵 ⇒ 整块 v2 canvas 缩成 0 像素、像素全空（浏览器 golden 抓到）。
+    #[test]
+    fn decode_go_uppercase_matrix() {
+        // 完全模拟 Go json.Marshal(canvas.Identity()) 的产出。
+        let go = r##"[{"op":"fillRect","m":{"A":1,"B":0,"C":0,"D":1,"E":0,"F":0},"alpha":1,"x":0,"y":0,"w":10,"h":10,"fill":"#f00"}]"##;
+        let cmds = decode(go);
+        assert_eq!(cmds.len(), 1, "Go 大写矩阵指令必须能解析");
+        assert!(cmds[0].m.is_identity(), "大写 A=1,D=1 应识别为单位矩阵，实得 {:?}", cmds[0].m);
+        // 真正画一遍：单位矩阵下应铺满 10×10 的红色像素，退化矩阵则全空。
+        let mut pm = tiny_skia::Pixmap::new(10, 10).unwrap();
+        exec_cmd(&mut pm, &cmds[0]);
+        assert!(pm.pixel(5, 5).unwrap().alpha() > 0, "大写矩阵的 fillRect 应画出像素");
     }
 
     #[test]

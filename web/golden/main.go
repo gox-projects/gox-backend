@@ -43,7 +43,14 @@ func buildNode(n goldenNode) *scene.Node {
 		node.Text = n.Text
 	} else {
 		node.Type = scene.NodeDiv
-		node.Kind = "div"
+		// 保留真实标签：img（SVG src）、canvas（canvas-ops/cmds）等非 div
+		// 节点必须维持 Kind，Web 后端才能走 <img>/<canvas> 原生渲染通道。
+		// 早期版本一律建成 div 只服务 threeway 的 div/text 场景；扩展 SVG/
+		// Canvas 标杆后必须保真，否则浏览器侧拿不到 SVG/Canvas 的真实像素。
+		node.Kind = n.Kind
+		if node.Kind == "" {
+			node.Kind = "div"
+		}
 	}
 	idGen++
 	node.ID = idGen
