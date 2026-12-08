@@ -15,10 +15,31 @@ package rustbackend
 
 // CPUI CPU Offscreen：同源几何链路 + cpui-render 桥接光栅化（与 DEEIX-AI/cpui 表现一致）。
 extern int gx_offscreen_render_scene_cpu(const uint8_t* buf, int len, int w, int h, float dpr, uint8_t* out, int cap);
+// CPUI 窗口：同 gx_window_new_ex 签名，末端走 CPUI 光栅 + softbuffer 上屏（无 wgpu surface）。
+// 仅在静态库 --features cpui 构建时导出。
+extern void* gx_window_new_cpui(int width, int height, const char* title, int decorated, int transparent, int always_on_top, float opacity);
 */
 import "C"
 
 import "unsafe"
+
+func init() {
+	// 注入 CPUI 建窗钩子：仅本 build tag 编译时生效。主构建 cpuWindowNew 保持 nil。
+	cpuWindowNew = cWindowNewCPUEx
+}
+
+// cWindowNewCPUEx 创建 CPUI 后端窗口（CPUI 光栅 + softbuffer 上屏，无 wgpu surface）。
+// 参数语义与 cWindowNewEx 完全一致，仅底层 C ABI 不同。
+func cWindowNewCPUEx(width, height int, title string, decorated int, transparent, alwaysOnTop bool, opacity float32) unsafe.Pointer {
+	ct := C.CString(title)
+	defer C.free(unsafe.Pointer(ct))
+	return C.gx_window_new_cpui(
+		C.int(width), C.int(height), ct,
+		C.int(decorated),
+		cBool(transparent), cBool(alwaysOnTop),
+		C.float(opacity),
+	)
+}
 
 // offscreenRenderSceneCPU 用同源几何链路 + CPUI CPU 桥接光栅化渲染场景帧。
 // 与 offscreenRenderScene 出入参一致：返回 (RGBA8888, 错误码)；错误码 0=成功，

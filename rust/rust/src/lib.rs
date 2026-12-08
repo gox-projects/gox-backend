@@ -735,7 +735,8 @@ pub extern "C" fn gx_window_new_ex(
 
 /// CPUI 窗口创建：与 gx_window_new_ex 同签名，但渲染走 CPUI + softbuffer 纯 CPU 上屏。
 /// 复用同一套窗口/事件/输入/平台/诊断链路，仅上屏末端不同。
-#[cfg(not(target_os = "android"))]
+/// 仅在 feature "cpui" 下编译（依赖独立仓 gox-render-cpu + softbuffer）。
+#[cfg(all(feature = "cpui", not(target_os = "android")))]
 #[no_mangle]
 pub extern "C" fn gx_window_new_cpui(
     width: c_int,
@@ -827,7 +828,7 @@ pub extern "C" fn gx_window_set_event_cb(handle: *mut c_void, cb: EventCallback,
 /// 启动时间探针：仅当 GX_STARTUP_PROBE 设置时开启，默认零开销。
 /// CPUI 模式：把一帧 GpuFrame + TextSpec 用 CPUI 光栅化后直写 softbuffer 窗口。
 /// snapshot 像素为 0xAARRGGBB，softbuffer 的 &mut [u32] 亦为 0xAARRGGBB，直接拷贝。
-#[cfg(not(target_os = "android"))]
+#[cfg(all(feature = "cpui", not(target_os = "android")))]
 fn render_cpu_to_softbuffer(
     cpu: &mut gox_render_cpu::CpuRenderer,
     surface: &mut softbuffer::Surface<Arc<Window>, Arc<Window>>,
@@ -882,8 +883,11 @@ fn winit_app_for(backend: &Backend) -> WinitApp {
         ime_cursor: backend.ime_cursor.clone(),
         win_slot: backend.window.clone(),
         cpu_mode: backend.cpu_mode,
+        #[cfg(feature = "cpui")]
         cpu_renderer: None,
+        #[cfg(feature = "cpui")]
         soft_surface: None,
+        #[cfg(feature = "cpui")]
         soft_context: None,
     }
 }
@@ -998,11 +1002,15 @@ struct WinitApp {
     /// Backend 的窗口共享槽（Arc 克隆）：resumed 填充、Exit 清空，供 C ABI 访问。
     win_slot: Arc<Mutex<Option<Arc<Window>>>>,
     /// CPUI 渲染模式：true 时 resumed 用 softbuffer 而非 wgpu surface/present 线程。
+    /// 仅 feature "cpui" 下可能为 true（gx_window_new_cpui 置位）；默认恒 false。
     cpu_mode: bool,
     /// CPUI 桥接渲染器（仅 cpu_mode）：把 GpuFrame+TextSpec 渲到 CPU 像素缓冲。
+    #[cfg(feature = "cpui")]
     cpu_renderer: Option<gox_render_cpu::CpuRenderer>,
     /// softbuffer 呈现上下文（仅 cpu_mode）：纯 CPU 把像素写进 winit 窗口。
+    #[cfg(feature = "cpui")]
     soft_surface: Option<softbuffer::Surface<Arc<Window>, Arc<Window>>>,
+    #[cfg(feature = "cpui")]
     soft_context: Option<softbuffer::Context<Arc<Window>>>,
 }
 
@@ -1106,7 +1114,8 @@ impl winit::application::ApplicationHandler<GxEvent> for WinitApp {
             })
         };
         *self.state.lock().unwrap() = Some(pollster::block_on(Renderer::new(provider)));
-        if self.cpu_mode {
+        #[cfg(feature = "cpui")]
+        let cpu_setup_done = if self.cpu_mode {
             // CPUI 模式：不移交 wgpu surface、不启动 present 线程；改用 softbuffer
             // 在事件循环线程内把 CPU 像素直写窗口（纯 CPU 上屏，无 wgpu surface）。
             let ctx = softbuffer::Context::new(window.clone())
@@ -1120,7 +1129,14 @@ impl winit::application::ApplicationHandler<GxEvent> for WinitApp {
                 .expect("cpu renderer offscreen");
             self.cpu_renderer = Some(renderer);
             eprintln!("[rust-backend] CPUI mode: softbuffer 上屏 + CPUI 光栅（无 wgpu surface）");
+            true
         } else {
+            false
+        };
+        // 无 cpui feature 时 cpu_mode 恒 false（gx_window_new_cpui 不编译），恒走 wgpu 分支。
+        #[cfg(not(feature = "cpui"))]
+        let cpu_setup_done = false;
+        if !cpu_setup_done {
             // P4.6 present 线程化：surface 从 Renderer 移交给 PresentHub 并启动
             // 渲染线程——get_current_texture 的 Fifo 背压阻塞从此只发生在渲染线程。
             let (surface, mut hub_cfg, modes) = {
@@ -1266,7 +1282,8 @@ impl winit::application::ApplicationHandler<GxEvent> for WinitApp {
                 };
                 // P4.6 present 线程化（GPU）/ softbuffer 直写（CPUI）：
                 // prepare（CPU 布局/文本/GpuFrame）在事件循环线程完成。
-                if self.cpu_mode {
+                #[cfg(feature = "cpui")]
+                let cpu_done = if self.cpu_mode {
                     if let Some((frame, _gpu_text)) = renderer.prepare() {
                         let specs = renderer.cpu_text_specs();
                         let (w, h) = (frame.w, frame.h);
@@ -1280,8 +1297,16 @@ impl winit::application::ApplicationHandler<GxEvent> for WinitApp {
                         self.cpu_renderer = cpu_r;
                         self.soft_surface = soft_s;
                     }
-                } else if let Some((frame, text)) = renderer.prepare() {
-                    self.hub.submit(frame, text);
+                    true
+                } else {
+                    false
+                };
+                #[cfg(not(feature = "cpui"))]
+                let cpu_done = false;
+                if !cpu_done {
+                    if let Some((frame, text)) = renderer.prepare() {
+                        self.hub.submit(frame, text);
+                    }
                 }
                 // 回流实测尺寸：把本帧布局结果经事件回调送回 Host，供虚拟列表按
                 // node_id 订阅并修正 offsets/锚定。text 承载紧凑 JSON 数组。
@@ -2930,7 +2955,7 @@ pub static GX_KEEPALIVE_NATIVE_EVENT_FREE: unsafe extern "C" fn(ptr: *mut c_char
 pub static GX_KEEPALIVE_GPU_NEW_OFFSCREEN: extern "C" fn(w: i32, h: i32) -> *mut gx_gpu::capi::GxGpuDev =
     gx_gpu::capi::gx_gpu_new_offscreen;
 
-#[cfg(not(target_os = "android"))]
+#[cfg(all(feature = "cpui", not(target_os = "android")))]
 #[used]
 pub static GX_KEEPALIVE_WINDOW_NEW_CPUI: extern "C" fn(
     w: c_int, h: c_int, title: *const c_char, decorated: c_int,

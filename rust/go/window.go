@@ -31,6 +31,12 @@ import (
 //
 // 增量由 Host 通过 Frame 契约随帧交付（Present），后端不再反向持有 App 取
 // Changes——这正是 Host 架构评审 P0「增量提交通道」要求的接入方式。
+// cpuWindowNew 是 CPUI 建窗钩子（与 cWindowNewEx 同签名）。
+// 主构建为 nil（永远走 wgpu）；带 build tag gox_cpui 的 cpui_backend.go 在包
+// 初始化时注入 CPUI 实现。这样主构建的 cgo prolog 不引用 gx_window_new_cpui，
+// 链接无 cpui feature 的静态库时不会 undefined reference（远端 CI 修复的约束）。
+var cpuWindowNew func(width, height int, title string, decorated int, transparent, alwaysOnTop bool, opacity float32) unsafe.Pointer
+
 type Window struct {
 	dumpSeq int
 	handle  unsafe.Pointer
@@ -374,8 +380,11 @@ func (w *Window) Open(cfg app.WindowConfig) error {
 	}
 	w.cfg = cfg
 	var handle unsafe.Pointer
-	if w.cpuMode {
-		handle = cWindowNewCPUEx(cfg.Width, cfg.Height, cfg.Title,
+	// cpuMode 建窗钩子：默认 nil（走 wgpu）。带 build tag gox_cpui 的
+	// cpui_backend.go 注入 CPUI 建窗函数（引用 gx_window_new_cpui 符号），
+	// 主构建不触碰该符号——静态库默认无 cpui feature 时也能干净链接。
+	if w.cpuMode && cpuWindowNew != nil {
+		handle = cpuWindowNew(cfg.Width, cfg.Height, cfg.Title,
 			decoratedC(cfg.Decorated), cfg.Transparent, cfg.AlwaysOnTop, cfg.Opacity)
 	} else {
 		handle = cWindowNewEx(cfg.Width, cfg.Height, cfg.Title,

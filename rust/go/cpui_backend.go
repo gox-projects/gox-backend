@@ -1,3 +1,5 @@
+//go:build gox_cpui
+
 package rustbackend
 
 // cpui_backend.go：CPUI 完整后端（app.Backend 注入形态）。
