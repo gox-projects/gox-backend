@@ -1383,7 +1383,7 @@ mod tests {
                         store: wgpu::StoreOp::Store,
                     },
                 })],
-                depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None,
+                depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None, multiview_mask: None,
             });
             gpu.draw(&mut pass, &f);
         }
@@ -1459,7 +1459,7 @@ mod tests {
                         store: wgpu::StoreOp::Store,
                     },
                 })],
-                depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None,
+                depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None, multiview_mask: None,
             });
             gpu.draw(&mut pass, &f);
         }
@@ -1475,7 +1475,7 @@ mod tests {
                         store: wgpu::StoreOp::Store,
                     },
                 })],
-                depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None,
+                depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None, multiview_mask: None,
             });
             gpu.draw(&mut pass, &f);
         }
@@ -1538,7 +1538,7 @@ mod tests {
                         store: wgpu::StoreOp::Store,
                     },
                 })],
-                depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None,
+                depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None, multiview_mask: None,
             });
             gpu.draw(&mut pass, &f);
         }
@@ -1576,7 +1576,7 @@ mod tests {
                             store: wgpu::StoreOp::Store,
                         },
                     })],
-                    depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None,
+                    depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None, multiview_mask: None,
                 });
                 gpu.draw(&mut pass, f);
             }
@@ -1680,7 +1680,7 @@ mod tests {
                             store: wgpu::StoreOp::Store,
                         },
                     })],
-                    depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None,
+                    depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None, multiview_mask: None,
                 });
                 gpu.draw(&mut p, $f);
             }};
@@ -1810,7 +1810,7 @@ mod tests {
                         store: wgpu::StoreOp::Store,
                     },
                 })],
-                depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None,
+                depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None, multiview_mask: None,
             });
             // 宿主预写（修复后路径）：两次 draw 前各预写一次。
             gpu.prepare_screen(&f1);
