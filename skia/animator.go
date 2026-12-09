@@ -17,6 +17,24 @@ type Animator struct {
 	colorTg map[animKey]uint32
 	curNum  map[animKey]float64
 	curCol  map[animKey]uint32
+
+	// 动画事件（transition*/animation* 族）：apply 时累积，调用方每帧 take 后
+	// 经 Window.FireEvent 派发到 on* handler（与 Rust 端 style::Animator 同构）。
+	events []AnimEvent
+	// 声明式 animation 的 start 跟踪：key=节点 id + 动画名，值=动画是否已结束。
+	animStarted map[string]bool
+}
+
+// AnimEvent 是 Skia 后端的动画合成事件。Node 为目标节点（供 FireEvent 定位），
+// 其余字段与 scene.EventField* / Rust AnimEvent 对齐。
+type AnimEvent struct {
+	Node     *scene.Node
+	Kind     string // "transition" / "animation"
+	Native   string // "onTransitionStart" 等
+	Property string // transition 属性名
+	Name     string // animation 名
+	Elapsed  float64
+	Pseudo   string
 }
 
 type animKey struct {
@@ -33,6 +51,9 @@ type animState struct {
 	color    bool
 	fromARGB uint32
 	toARGB   uint32
+	// 事件定位信息（供动画结束时发 onTransitionEnd）
+	node     *scene.Node
+	property string
 }
 
 func NewAnimator() *Animator {
@@ -40,9 +61,62 @@ func NewAnimator() *Animator {
 		anims:   make(map[animKey]*animState),
 		targets: make(map[animKey]float64),
 		colorTg: make(map[animKey]uint32),
-		curNum:  make(map[animKey]float64),
-		curCol:  make(map[animKey]uint32),
+		curNum:      make(map[animKey]float64),
+		curCol:      make(map[animKey]uint32),
+		animStarted: make(map[string]bool),
 	}
+}
+
+// TakeEvents 取走本帧累积的动画事件，取后清空（避免重复派发）。
+func (a *Animator) TakeEvents() []AnimEvent {
+	if a == nil {
+		return nil
+	}
+	out := a.events
+	a.events = nil
+	return out
+}
+
+// ScanAnimationEvents 扫描树中声明式 animation（无状态周期动画），首次采样到
+// 发 onAnimationStart、有限次数跑完发 onAnimationEnd。用 animStarted 跨帧跟踪。
+// 与 applyAnimations 独立——后者只采样 opacity，这里只产事件。
+func (a *Animator) ScanAnimationEvents(root *scene.Node, now time.Time) {
+	if a == nil || root == nil {
+		return
+	}
+	var visit func(*scene.Node)
+	visit = func(n *scene.Node) {
+		if n == nil {
+			return
+		}
+		if n.ID != scene.NoNode {
+			if spec, ok := scene.AnimationFromProps(n.Props); ok {
+				key := n.ID.String() + "\u0000" + spec.Name
+				finished := spec.Iterations > 0 && now.UnixMilli() >= spec.DurationMS*int64(spec.Iterations)
+				if finished {
+					if a.animStarted[key] {
+						a.animStarted[key] = false
+						a.events = append(a.events, AnimEvent{
+							Node: n, Kind: "animation", Native: "onAnimationEnd",
+							Name: spec.Name,
+							Elapsed: float64(spec.DurationMS) * float64(spec.Iterations) / 1000,
+						})
+					}
+				} else if !a.animStarted[key] {
+					a.animStarted[key] = true
+					phase := float64(now.UnixMilli()%spec.DurationMS) / 1000
+					a.events = append(a.events, AnimEvent{
+						Node: n, Kind: "animation", Native: "onAnimationStart",
+						Name: spec.Name, Elapsed: phase,
+					})
+				}
+			}
+		}
+		for _, c := range n.Children {
+			visit(c)
+		}
+	}
+	visit(root)
 }
 
 // Active 报告是否有正在进行的过渡动画。动画期间每帧的插值值不同、但不产生
@@ -102,8 +176,13 @@ func (a *Animator) apply(root *scene.Node, now time.Time) func() {
 							from: from, to: target, start: now,
 							duration: time.Duration(tr.duration) * time.Millisecond,
 							easing:   tr.easing,
+							node: n, property: tr.property,
 						}
 						a.targets[k] = target
+						a.events = append(a.events, AnimEvent{
+							Node: n, Kind: "transition", Native: "onTransitionStart",
+							Property: tr.property, Elapsed: float64(tr.delay) / 1000,
+						})
 					}
 					if v := a.sampleNum(k, now); v != nil {
 						old, hit := n.Props[tr.property]
@@ -133,8 +212,13 @@ func (a *Animator) apply(root *scene.Node, now time.Time) func() {
 							color: true, fromARGB: from, toARGB: target,
 							start: now, duration: time.Duration(tr.duration) * time.Millisecond,
 							easing: tr.easing,
+							node: n, property: tr.property,
 						}
 						a.colorTg[k] = target
+						a.events = append(a.events, AnimEvent{
+							Node: n, Kind: "transition", Native: "onTransitionStart",
+							Property: tr.property, Elapsed: float64(tr.delay) / 1000,
+						})
 					}
 					if v := a.sampleColor(k, now); v != nil {
 						old, hit := n.Props[tr.property]
@@ -170,6 +254,10 @@ func (a *Animator) sampleNum(k animKey, now time.Time) *float64 {
 		v := st.to
 		a.curNum[k] = v
 		delete(a.anims, k)
+		a.events = append(a.events, AnimEvent{
+			Node: st.node, Kind: "transition", Native: "onTransitionEnd",
+			Property: st.property, Elapsed: st.duration.Seconds(),
+		})
 		return &v
 	}
 	t := easingValue(st.easing, float32(elapsed.Seconds()/st.duration.Seconds()))
@@ -188,6 +276,10 @@ func (a *Animator) sampleColor(k animKey, now time.Time) *uint32 {
 		v := st.toARGB
 		a.curCol[k] = v
 		delete(a.anims, k)
+		a.events = append(a.events, AnimEvent{
+			Node: st.node, Kind: "transition", Native: "onTransitionEnd",
+			Property: st.property, Elapsed: st.duration.Seconds(),
+		})
 		return &v
 	}
 	t := float64(easingValue(st.easing, float32(elapsed.Seconds()/st.duration.Seconds())))

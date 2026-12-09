@@ -1335,6 +1335,27 @@ const ANIMATABLE_PROPS: &[&str] = &[
     "transform",
 ];
 
+/// 动画引擎产出的合成事件（transition*/animation* 族），由宿主每帧 take 后
+/// 经 protocol::InputEvent 回投 Go，最终由 scene.DispatchBubble 派发到业务 handler。
+/// node_id 用场景节点的稳定 id（GRX3 下为 nid 十进制，与 NodeID.String 同口径）。
+#[derive(Clone, Debug, PartialEq)]
+pub struct AnimEvent {
+    /// 协议 kind："transition" / "animation"
+    pub kind: &'static str,
+    /// JSX 原样事件名，如 "onTransitionStart" / "onAnimationEnd"
+    pub native: &'static str,
+    /// 目标节点 id（十进制 nid 或 GRX1 字符串 id）
+    pub node_id: String,
+    /// transition 的属性名（propertyName）；animation 事件留空
+    pub property: String,
+    /// animation 名；transition 事件留空
+    pub name: String,
+    /// 已运行秒数（elapsedTime）
+    pub elapsed: f32,
+    /// 伪元素（一般为空）
+    pub pseudo: String,
+}
+
 /// 正在进行的单属性动画。
 #[derive(Clone, Debug)]
 struct Anim {
@@ -1344,6 +1365,10 @@ struct Anim {
     duration: f32,
     delay: f32,
     easing: Easing,
+    /// 所属节点 id（用于结束事件定位）
+    node_id: String,
+    /// 过渡属性名（用于结束事件的 propertyName）
+    property: String,
 }
 
 /// 每个节点每个属性的动画状态。key = (node_id, property)。
@@ -1361,6 +1386,12 @@ pub struct Animator {
     /// 本帧正在动画的节点 nid 集合（供 Inspector 重绘闪烁标记动画节点）。
     /// 每帧 apply 重置；transition 与声明式 animation 都会写入。
     active_nids: std::collections::HashSet<u64>,
+    /// 累积的动画事件（transition*/animation* 族），宿主每帧 take 后回投 Go。
+    /// 用 Vec 保证同帧多节点事件的顺序稳定。
+    events: Vec<AnimEvent>,
+    /// 声明式 animation 的活跃 tracking：key=(nid, anim 名缩写) → 是否已发过 start。
+    /// 用于在首次采样到声明式动画时发 onAnimationStart、有限次数跑完时发 onAnimationEnd。
+    anim_started: std::collections::HashSet<String>,
 }
 
 impl Animator {
@@ -1371,7 +1402,14 @@ impl Animator {
             now_ms: 0,
             has_animation: false,
             active_nids: std::collections::HashSet::new(),
+            events: Vec::new(),
+            anim_started: std::collections::HashSet::new(),
         }
+    }
+
+    /// 取走本帧累积的动画事件（transition*/animation* 族）。取后清空，避免重复回投。
+    pub fn take_events(&mut self) -> Vec<AnimEvent> {
+        std::mem::take(&mut self.events)
     }
 
     /// 本帧正在动画的节点 nid（Inspector 重绘闪烁只读此集合）。
@@ -1393,16 +1431,40 @@ impl Animator {
         self.has_animation
     }
 
+    /// 场景节点 → 事件目标 id：GRX1 用字符串 id，GRX3（id 空）用 nid 十进制，
+    /// 与 Go 侧 NodeID.String() / 宿主 dispatcher 的 root.ID.String() 同口径。
+    fn event_node_id(n: &SceneNode) -> String {
+        if n.id.is_empty() {
+            n.nid.to_string()
+        } else {
+            n.id.clone()
+        }
+    }
+
     /// 返回当前插值值（若动画已结束则返回 to 并移除动画）。
     /// delay 期间固定在 from；delay 结束后按 (elapsed-delay)/duration 推进。
+    /// 动画真正跑完（active>=duration）时产出 onTransitionEnd 事件。
     fn sample(&mut self, key: &(String, String)) -> Option<AnimValue> {
         let now = self.now_ms;
-        let a = self.anims.get(key)?;
+        let a = self.anims.get(key)?.clone();
         let elapsed = now.saturating_sub(a.start_ms) as f32;
         let active = elapsed - a.delay;
         if active >= a.duration {
             let to = a.to.clone();
             self.anims.remove(key);
+            // from==to 的"虚假动画"（首帧 prev=None 建立）无视觉变化，CSS 下
+            // 不会触发 transitionend——只给真正插值的动画发结束事件，保持 start/end 配对。
+            if a.from != a.to {
+                self.events.push(AnimEvent {
+                    kind: "transition",
+                    native: "onTransitionEnd",
+                    node_id: a.node_id.clone(),
+                    property: a.property.clone(),
+                    name: String::new(),
+                    elapsed: (a.duration + a.delay) / 1000.0,
+                    pseudo: String::new(),
+                });
+            }
             Some(to)
         } else if active < 0.0 {
             Some(a.from.clone()) // 延迟阶段：停在起点
@@ -1443,6 +1505,7 @@ impl Animator {
         };
         let key = (node_key, property.to_string());
         let prev = self.targets.get(&key).cloned();
+        let had_prev = prev.is_some(); // prev 后续被 move 进 .or()，先留存布尔
         if prev.as_ref() != Some(&target) {
             // 目标变化：从「当前插值值」起新动画，平滑衔接中途改向。
             let from = self.sample(&key).or(prev).unwrap_or_else(|| target.clone());
@@ -1455,8 +1518,22 @@ impl Animator {
                     duration: tr.duration,
                     delay: tr.delay,
                     easing: tr.easing,
+                    node_id: Self::event_node_id(src),
+                    property: property.to_string(),
                 },
             );
+            // 目标真正变化才发 onTransitionStart（首帧 prev=None 从 target 起、无动画不发）。
+            if had_prev {
+                self.events.push(AnimEvent {
+                    kind: "transition",
+                    native: "onTransitionStart",
+                    node_id: Self::event_node_id(src),
+                    property: property.to_string(),
+                    name: String::new(),
+                    elapsed: tr.delay / 1000.0,
+                    pseudo: String::new(),
+                });
+            }
             self.targets.insert(key.clone(), target);
         }
         if let Some(v) = self.sample(&key) {
@@ -1472,13 +1549,55 @@ impl Animator {
         if let Some(spec) = animation_from_props(src) {
             self.has_animation = true;
             self.active_nids.insert(src.nid); // 声明式动画节点 → 重绘闪烁
-            if !spec.keyframes.is_empty() {
-                // 自定义关键帧：逐属性采样写回临时树（优先级仍高于 transition）。
-                for (prop, val) in spec.sample_keyframes(self.now_ms as i64) {
-                    dst.props.insert(prop, val);
+            let node_id = Self::event_node_id(src);
+            let anim_name = src
+                .props
+                .get("animation")
+                .and_then(|s| s.split_whitespace().next())
+                .unwrap_or("custom")
+                .to_string();
+            let track_key = format!("{}\u{0}{}", node_id, anim_name);
+            let finished = spec.iterations > 0
+                && (self.now_ms as i64) >= spec.duration_ms * spec.iterations;
+            if finished {
+                // 有限次数动画跑完：只发一次 onAnimationEnd，并从 tracking 移除以便复用。
+                if self.anim_started.remove(&track_key) {
+                    self.events.push(AnimEvent {
+                        kind: "animation",
+                        native: "onAnimationEnd",
+                        node_id: node_id.clone(),
+                        property: String::new(),
+                        name: anim_name.clone(),
+                        elapsed: spec.duration_ms as f32 * spec.iterations as f32 / 1000.0,
+                        pseudo: String::new(),
+                    });
                 }
-            } else if let Some(op) = spec.sample_blink(self.now_ms as i64) {
-                dst.props.insert("opacity".into(), format!("{:.3}", op));
+            } else {
+                // 首次采样到活跃动画 → onAnimationStart（elapsed 取当前相位）。
+                if self.anim_started.insert(track_key) {
+                    let phase = if spec.duration_ms > 0 {
+                        ((self.now_ms as i64) % spec.duration_ms) as f32 / 1000.0
+                    } else {
+                        0.0
+                    };
+                    self.events.push(AnimEvent {
+                        kind: "animation",
+                        native: "onAnimationStart",
+                        node_id: node_id.clone(),
+                        property: String::new(),
+                        name: anim_name.clone(),
+                        elapsed: phase,
+                        pseudo: String::new(),
+                    });
+                }
+                if !spec.keyframes.is_empty() {
+                    // 自定义关键帧：逐属性采样写回临时树（优先级仍高于 transition）。
+                    for (prop, val) in spec.sample_keyframes(self.now_ms as i64) {
+                        dst.props.insert(prop, val);
+                    }
+                } else if let Some(op) = spec.sample_blink(self.now_ms as i64) {
+                    dst.props.insert("opacity".into(), format!("{:.3}", op));
+                }
             }
         }
         // 收集该节点的 transition 声明。
@@ -1944,6 +2063,110 @@ mod tests {
         let out = a.apply(&n);
         let v: f32 = out.props["width"].parse().unwrap();
         assert!((v - 200.0).abs() < 0.1, "结束应=200, got {}", v);
+    }
+
+    #[test]
+    fn animator_emits_transition_start_end_events() {
+        // 目标变化应发 onTransitionStart，动画跑完发 onTransitionEnd，
+        // 且事件带正确的 node_id / propertyName / elapsedTime（用户要的四事件契约）。
+        let mut a = Animator::new();
+        let mut n = node(&[("transition", "opacity 200ms linear"), ("opacity", "0")]);
+        a.set_now(0);
+        a.apply(&n);
+        assert!(a.take_events().is_empty(), "首帧无历史不应发事件");
+
+        // 目标 0→1：发 onTransitionStart
+        n.props.insert("opacity".into(), "1".into());
+        a.set_now(1000);
+        a.apply(&n);
+        let evs = a.take_events();
+        assert_eq!(evs.len(), 1, "目标变化发 1 个事件: {:?}", evs);
+        assert_eq!(evs[0].native, "onTransitionStart");
+        assert_eq!(evs[0].kind, "transition");
+        assert_eq!(evs[0].property, "opacity");
+        assert_eq!(evs[0].node_id, "n1");
+
+        // 跑完：发 onTransitionEnd
+        a.set_now(1200);
+        a.apply(&n);
+        let evs = a.take_events();
+        assert_eq!(evs.len(), 1, "结束发 1 个事件: {:?}", evs);
+        assert_eq!(evs[0].native, "onTransitionEnd");
+        assert!((evs[0].elapsed - 0.2).abs() < 0.01, "elapsed 应=0.2s, got {}", evs[0].elapsed);
+        // take 后清空
+        assert!(a.take_events().is_empty());
+    }
+
+    #[test]
+    fn animator_emits_animation_start_end_events() {
+        // 有限次数声明式动画：首次采样发 onAnimationStart，跑完发 onAnimationEnd。
+        let mut a = Animator::new();
+        let n = node(&[("animation", "blink 100ms 1")]);
+        a.set_now(0);
+        a.apply(&n);
+        let evs = a.take_events();
+        assert_eq!(evs.len(), 1, "首次发 animationStart: {:?}", evs);
+        assert_eq!(evs[0].native, "onAnimationStart");
+        assert_eq!(evs[0].kind, "animation");
+        assert_eq!(evs[0].name, "blink");
+        // 未跑完：不重复发 start
+        a.set_now(50);
+        a.apply(&n);
+        assert!(a.take_events().is_empty(), "中点不重复发事件");
+        // 跑完（1 次 × 100ms）：发 animationEnd
+        a.set_now(100);
+        a.apply(&n);
+        let evs = a.take_events();
+        assert_eq!(evs.len(), 1, "跑完发 animationEnd: {:?}", evs);
+        assert_eq!(evs[0].native, "onAnimationEnd");
+        assert!((evs[0].elapsed - 0.1).abs() < 0.01, "elapsed 应=0.1s, got {}", evs[0].elapsed);
+    }
+
+    #[test]
+    fn animator_overlay_fade_in_out_opacity() {
+        // 浮层"常驻 + opacity 切换"方案的核心机制验证：节点一直在树里，
+        // open 时 opacity 目标 0→1、close 时 1→0，transition 必须逐帧插值，
+        // 而不是瞬间跳变。这里用组件实际声明的 "opacity 160ms ease"。
+        let mut a = Animator::new();
+        // 关闭态首帧：opacity=0，无历史 → 直接 0
+        let mut n = node(&[
+            ("gx-role", "popover"),
+            ("transition", "opacity 160ms ease"),
+            ("opacity", "0"),
+        ]);
+        n.id = "fade-popover".into();
+        a.set_now(0);
+        let v: f32 = a.apply(&n).props["opacity"].parse().unwrap();
+        assert!(v.abs() < 0.01, "关闭态首帧 opacity≈0, got {}", v);
+
+        // open：目标 0→1，动画从当前 0 起。
+        n.props.insert("opacity".into(), "1".into());
+        a.set_now(1000);
+        let v: f32 = a.apply(&n).props["opacity"].parse().unwrap();
+        assert!(v.abs() < 0.01, "open t=0 opacity≈0（起点）, got {}", v);
+        // t=40ms（25%）ease ≈ 0.408；t=80ms（50%）ease = 0.8024。
+        // 关键：中间帧严格落在 (0,1) 内，证明是渐变而非瞬变。
+        a.set_now(1040);
+        let v25: f32 = a.apply(&n).props["opacity"].parse().unwrap();
+        a.set_now(1080);
+        let v50: f32 = a.apply(&n).props["opacity"].parse().unwrap();
+        assert!(v25 > 0.05 && v25 < 0.75, "open 25% 应在渐变中, got {}", v25);
+        assert!(v50 > v25 && v50 < 1.0, "open 50% 应更接近 1 但未到, got {}", v50);
+        a.set_now(1160);
+        let v100: f32 = a.apply(&n).props["opacity"].parse().unwrap();
+        assert!((v100 - 1.0).abs() < 0.01, "open 结束 opacity=1, got {}", v100);
+
+        // close：目标 1→0，从当前 1 起平滑回落。
+        n.props.insert("opacity".into(), "0".into());
+        a.set_now(2000);
+        let v: f32 = a.apply(&n).props["opacity"].parse().unwrap();
+        assert!((v - 1.0).abs() < 0.01, "close t=0 opacity≈1（起点）, got {}", v);
+        a.set_now(2080);
+        let cv: f32 = a.apply(&n).props["opacity"].parse().unwrap();
+        assert!(cv > 0.05 && cv < 0.95, "close 50% 应在渐变中, got {}", cv);
+        a.set_now(2160);
+        let cv100: f32 = a.apply(&n).props["opacity"].parse().unwrap();
+        assert!(cv100.abs() < 0.01, "close 结束 opacity=0, got {}", cv100);
     }
 
     #[test]

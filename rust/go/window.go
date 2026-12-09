@@ -159,7 +159,10 @@ func (w *Window) leaseOpened() (unsafe.Pointer, bool) {
 func (e inputEvent) reliable() bool {
 	switch e.Kind {
 	case "click", "focus", "ime_enabled", "ime_commit", "ime_preedit", "backspace",
-		"keydown", "keyup", "key", "pointer_down", "pointer_up", "wheel":
+		"keydown", "keyup", "key", "pointer_down", "pointer_up", "wheel",
+		// 动画/过渡起止是一次性语义事件：Start 与 End 必须各自送达，若在高频
+		// pointer_move 流下被合并槽覆盖会丢失 End，导致 handler 永久停在"进行中"。
+		"animation", "transition":
 		return true
 	default:
 		return false // pointer_move 及未来新增的高频状态事件 → 合并槽

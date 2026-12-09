@@ -234,3 +234,17 @@ func TestInputEventSVGPathID(t *testing.T) {
 		t.Fatalf("普通 click 不应带 pathId")
 	}
 }
+
+// 动画/过渡起止是一次性语义事件：必须走可靠队列而非合并槽，
+// 否则在高频 pointer_move 流下 Start/End 会被相互覆盖丢失。
+func TestAnimationEventsAreReliable(t *testing.T) {
+	for _, kind := range []string{"animation", "transition"} {
+		if !(inputEvent{Kind: kind}).reliable() {
+			t.Errorf("%s 事件必须走可靠队列（reliable=true）", kind)
+		}
+	}
+	// 高频状态事件仍走合并槽（回归守卫）。
+	if (inputEvent{Kind: "pointer_move"}).reliable() {
+		t.Error("pointer_move 仍应走合并槽")
+	}
+}

@@ -595,6 +595,12 @@ impl Renderer {
         std::mem::take(&mut self.pending_measured)
     }
 
+    /// 取走动画引擎累积的 transition*/animation* 合成事件（回流到 Host 派发）。
+    /// 取后清空，避免重复回投。
+    pub fn take_anim_events(&mut self) -> Vec<crate::style::AnimEvent> {
+        self.animator.take_events()
+    }
+
     /// 命中测试：返回坐标处的 node_id（供 hover/active 伪状态使用）。
     /// 与 hit_click 共用同一命中规则（浮层优先、最小面积、裁剪检查）。
     pub fn hit_node_id(&self, x: f32, y: f32) -> Option<String> {

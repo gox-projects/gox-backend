@@ -1336,6 +1336,20 @@ impl winit::application::ApplicationHandler<GxEvent> for WinitApp {
                     };
                     fire(&self.cb, &self.cb_ctx, &ev.to_json());
                 }
+                // 动画事件（transition*/animation*）：Animator 每帧采样产出，经事件
+                // 回调回投 Host，由 scene.DispatchBubble 派发到 on* handler。
+                for ae in renderer.take_anim_events() {
+                    let ev = if ae.kind == "animation" {
+                        protocol::InputEvent::animation(
+                            &ae.node_id, ae.native, &ae.name, ae.elapsed, &ae.pseudo,
+                        )
+                    } else {
+                        protocol::InputEvent::transition(
+                            &ae.node_id, ae.native, &ae.property, ae.elapsed, &ae.pseudo,
+                        )
+                    };
+                    fire(&self.cb, &self.cb_ctx, &ev.to_json());
+                }
                 // video 事件（state/meta/time）：解码线程产出，经事件回调回传 Host。
                 for ve in video::take_events() {
                     let ev = protocol::InputEvent {

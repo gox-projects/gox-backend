@@ -64,8 +64,12 @@ func (w *Window) Present(frame *app.Frame) error {
 	if frame.FullSync {
 		w.cache.valid = false
 	}
+	now := time.Now()
+	var animEvents []AnimEvent
 	if w.anim != nil {
-		restore := w.anim.apply(root, time.Now())
+		w.anim.ScanAnimationEvents(root, now)
+		restore := w.anim.apply(root, now)
+		animEvents = w.anim.TakeEvents()
 		w.log, w.hits = renderCached(&w.cache, w.canvas, root, float32(w.width), float32(w.height), w.fonts)
 		restore()
 	} else {
@@ -78,5 +82,6 @@ func (w *Window) Present(frame *app.Frame) error {
 	w.mu.Unlock()
 
 	scene.PublishMeasured(measured)
+	w.dispatchAnimEvents(animEvents)
 	return nil
 }

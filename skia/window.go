@@ -120,8 +120,11 @@ func (w *Window) Draw(root *scene.Node) error {
 	now := w.now()
 	restoreAnim := applyAnimations(root, now)
 	var restoreTrans func()
+	var animEvents []AnimEvent
 	if w.anim != nil {
+		w.anim.ScanAnimationEvents(root, now)
 		restoreTrans = w.anim.apply(root, now)
+		animEvents = w.anim.TakeEvents()
 	}
 	w.log, w.hits = renderCached(&w.cache, w.canvas, root, float32(w.width), float32(w.height), w.fonts)
 	if restoreTrans != nil {
@@ -135,7 +138,23 @@ func (w *Window) Draw(root *scene.Node) error {
 	w.mu.Unlock()
 
 	scene.PublishMeasured(measured)
+	w.dispatchAnimEvents(animEvents)
 	return nil
+}
+
+// dispatchAnimEvents 把动画合成事件派发到对应节点的 on* handler。
+// 必须在锁外调用——handler 可能写 signal 触发重绘，锁内会重入 Draw/Present。
+func (w *Window) dispatchAnimEvents(events []AnimEvent) {
+	for _, ev := range events {
+		if ev.Node == nil {
+			continue
+		}
+		if ev.Kind == "animation" {
+			w.Animation(ev.Node, ev.Native, ev.Name, ev.Elapsed, ev.Pseudo)
+		} else {
+			w.Transition(ev.Node, ev.Native, ev.Property, ev.Elapsed, ev.Pseudo)
+		}
+	}
 }
 
 // Run 是 headless 后端：无事件循环，立即返回。
