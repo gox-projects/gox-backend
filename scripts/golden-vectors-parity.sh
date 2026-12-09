@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
-# SVG / Canvas 实现 —— 浏览器截图标杆视觉一致性验证（一键）。
+# SVG / Canvas / Icon 实现 —— 浏览器截图标杆视觉一致性验证（一键）。
 #
 # 核心理念（用户拍板）：真实浏览器渲染 = 视觉权威基准。
 #   - SVG：浏览器 <img src="data:image/svg+xml;base64,..."> 原生渲染作 golden，
 #     验证 Rust 后端 resvg（svg_pick.rs）栅格化一致性；
 #   - Canvas：浏览器真实 <canvas> 2D ctx 执行指令作 golden，验证 Rust tiny-skia
-#     （canvas.rs v1 + canvas_bitmap.rs v2）一致性。
+#     （canvas.rs v1 + canvas_bitmap.rs v2）一致性；
+#   - Icon：调用真实 icon.IconOps（SVG→canvas.Op）产出 ops，浏览器 canvas 2D vs
+#     Rust tiny-skia 绘制同一批 ops，覆盖内置图标 + 外部 SVG 的解析/绘制整链路。
+#     （曾抓到 Web 端 strokeRect 丢圆角的真 bug，见 dom_js.go。）
 # 两端统一"视口尺寸 + 白底 wrapper"背景口径；容差 12 / 容差外 >5% 判 FAIL。
 #
 # 用法（任意目录）：bash scripts/golden-vectors-parity.sh [--only NAME] [--keep-shots]
-#   --only NAME      只验证单个场景（跨 svg/canvas 两套场景按名匹配）
+#   --only NAME      只验证单个场景（跨 svg/canvas/icon 三套场景按名匹配）
 #   --keep-shots     保留 Rust 实拍 PNG 到 $OUT_DIR/rust/
 #
 # 前置：Node 20+（playwright）、Go 1.27（js/wasm）、Rust 静态库已 cargo build --release
@@ -48,8 +51,15 @@ if go version 2>/dev/null | grep -q 'go1.21' && [ -x "$GO121/bin/go" ]; then
   export GOROOT="$GO121" GOSUMDB=off
 fi
 
-echo "=== [1/2] 生成浏览器 golden（真实 Chromium + Web 后端 wasm）==="
-for suite in svg-cases canvas-cases; do
+# 重新生成 Icon 标杆用例：调用真实 icon.IconOps（gox-core 唯一来源），
+# 确保 cases 始终反映当前解析实现，而非陈旧的手写快照。
+echo "=== [0/3] 用真实 icon.IconOps 生成 Icon 标杆用例 ==="
+(cd "$ROOT/rust/go" && "$GO_BIN" run ./tools/genicon --out "$VECTORS_DIR/icon-cases.json") || {
+  echo "❌ Icon 标杆用例生成失败"; exit 1;
+}
+
+echo "=== [1/3] 生成浏览器 golden（真实 Chromium + Web 后端 wasm）==="
+for suite in svg-cases canvas-cases icon-cases; do
   GEN_ARGS=(--cases "$VECTORS_DIR/$suite.json" --out "$VECTORS_DIR")
   if [ -n "$ONLY" ]; then GEN_ARGS+=(--only "$ONLY"); fi
   if ! node "$ROOT/web/golden/render.mjs" "${GEN_ARGS[@]}"; then
@@ -58,7 +68,7 @@ for suite in svg-cases canvas-cases; do
 done
 
 echo ""
-echo "=== [2/2] Rust 渲染 + 与 golden 容差对比 ==="
+echo "=== [2/3] Rust 渲染 + 与 golden 容差对比 ==="
 RUST_SHOTS=""
 if [ "$KEEP" -eq 1 ]; then
   RUST_SHOTS="$OUT_DIR/rust"
@@ -66,7 +76,7 @@ if [ "$KEEP" -eq 1 ]; then
 fi
 
 RC=0
-for suite in svg-cases canvas-cases; do
+for suite in svg-cases canvas-cases icon-cases; do
   REPORT="$OUT_DIR/$suite-report.json"
   export GOLDEN_DIR="$VECTORS_DIR" GOLDEN_REPORT="$REPORT" GOX_REQUIRE_GPU_OFFSCREEN=1
   export GOLDEN_CASES="$VECTORS_DIR/$suite.json"

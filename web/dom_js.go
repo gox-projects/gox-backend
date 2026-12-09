@@ -933,7 +933,16 @@ func drawOp(ctx js.Value, op canvas.Op) {
 		if op.Stroke != "" {
 			ctx.Set("strokeStyle", op.Stroke)
 			ctx.Set("lineWidth", op.StrokeWidth)
-			ctx.Call("strokeRect", op.X, op.Y, op.W, op.H)
+			// 圆角矩形描边必须走 roundRect 路径：strokeRect 画的是直角矩形，
+			// 会丢掉 op.Radius。内置图标 photo/mail/lock 的 rect 全是
+			// fill="" + stroke=currentColor + rx，Web 端因此画出直角而
+			// Skia/Rust 画出圆角（图标视觉不一致）。与 fill 分支同口径。
+			if op.Radius > 0 {
+				roundRect(ctx, op.X, op.Y, op.W, op.H, op.Radius)
+				ctx.Call("stroke")
+			} else {
+				ctx.Call("strokeRect", op.X, op.Y, op.W, op.H)
+			}
 		}
 	case canvas.OpCircle:
 		ctx.Call("beginPath")
