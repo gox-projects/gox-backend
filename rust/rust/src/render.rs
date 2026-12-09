@@ -1089,6 +1089,13 @@ impl Renderer {
                     );
                     let uv = [0.0, 0.0, iw, ih];
                     let a = (s.alpha.clamp(0.0, 1.0) * 255.0) as f32;
+                    // 背景图必须裁剪到元素自身矩形：tile_range 故意多铺一圈
+                    // （含负下标）以保证左上角有图可裁，溢出部分靠 scissor 裁掉。
+                    // 原先只传祖先 overflow clip（无祖先时 [0,0,0,0] 不裁剪），
+                    // 导致平铺图溢出元素边界（浏览器 CSS 严格裁到 padding box）。
+                    // [rx,ry,rw,rh] 已是元素矩形 ∩ 祖先 clip 的交集，圆角由
+                    // f.tex 的 radius 参数在 shader 内处理，与背景色 quad 同口径。
+                    let bg_clip = [rx, ry, rw, rh];
                     for xi in x0..=x1 {
                         for yi in y0..=y1 {
                             let dst = [
@@ -1097,7 +1104,7 @@ impl Renderer {
                                 tw,
                                 th,
                             ];
-                            f.tex(dst, clip, id, uv, draw_radius, a);
+                            f.tex(dst, bg_clip, id, uv, draw_radius, a);
                         }
                     }
                 }

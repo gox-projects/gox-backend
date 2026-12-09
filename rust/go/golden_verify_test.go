@@ -11,7 +11,9 @@ package rustbackend
 // 判定策略（诚实，非逐像素精确相等）：
 //   - 单通道容差 tol=12 吸收跨渲染技术的抗锯齿/亚像素差异；
 //   - 容差外像素比例 > 5% 判 FAIL（真实渲染语义差异，如布局错位/颜色错误）；
-//   - 容差外比例 ≤ 5% 判 PASS，报告记录精确一致率与最大通道差供人工复核。
+//   - 溢出守卫：浏览器纯白底区出现 Rust 成片内容（多绘制）比例 > 2% 判 FAIL。
+//     总比例会把"背景图溢出元素"这类 bug 稀释到 5% 以下假 PASS，必须单列；
+//   - 其余判 PASS，报告记录精确一致率/溢出率/最大通道差供人工复核。
 //
 // 这不是"逐像素必须相等"——CPU 光栅 vs GPU wgpu 的字体/边缘本就不同。
 // 它验证的是"Rust 渲染的几何与颜色语义是否与浏览器权威一致"。
@@ -30,6 +32,7 @@ package rustbackend
 import (
 	"encoding/json"
 	"fmt"
+	"image/png"
 	"os"
 	"path/filepath"
 	"sort"
@@ -42,6 +45,12 @@ import (
 const (
 	goldenTol      = 12.0 // 单通道容差：吸收抗锯齿/亚像素
 	goldenBigLimit = 0.05 // 容差外像素比例上限：超过即真实差异
+	// 溢出守卫：单看总容差外比例会放过一类真 bug——Rust 在浏览器纯白底区域
+	// 画出成片内容（背景图平铺溢出元素边界，修复前 2200px / 4.93% 卡在 5% 下
+	// 假 PASS）。这类"多绘制"必须单列守卫；阈值 2% 远高于实测抗锯齿上限
+	// （文字/近色边界 ≤0.4%），又远低于溢出量（3.7%），不会误伤语义分歧场景
+	// （如 absolute 相对包含块差异是对称位移，多/少绘制各 1.5%，不算溢出）。
+	goldenOverflowLimit = 0.02
 )
 
 // gn 与 web/golden/main.go 的 goldenNode 同构（threeway scene 协议）。
@@ -81,13 +90,59 @@ func gnOps(n gn, ops *[]scene.Op) {
 }
 
 type goldenCaseReport struct {
-	Name     string  `json:"name"`
-	BigPct   float64 `json:"big_pct"`
-	MaxDelta float64 `json:"max_delta"`
-	Mismatch int     `json:"mismatch"`
-	Total    int     `json:"total"`
-	Pass     bool    `json:"pass"`
-	Reason   string  `json:"reason,omitempty"`
+	Name        string  `json:"name"`
+	BigPct      float64 `json:"big_pct"`
+	OverflowPct float64 `json:"overflow_pct"`
+	MaxDelta    float64 `json:"max_delta"`
+	Mismatch    int     `json:"mismatch"`
+	Total       int     `json:"total"`
+	Pass        bool    `json:"pass"`
+	Reason      string  `json:"reason,omitempty"`
+}
+
+// overflowRatio 统计"基线近白、实拍明显非白"的像素比例——即 Rust 多绘制溢出。
+// 背景图平铺溢出元素边界时，浏览器 golden 是纯白底、Rust 在元素外画出图块，
+// 该比例显著升高；而抗锯齿/语义分歧（对称位移）不会单向拉高它。
+func overflowRatio(wantPath, gotPath string) (float64, int, error) {
+	wf, err := os.Open(wantPath)
+	if err != nil {
+		return 0, 0, err
+	}
+	wi, err := png.Decode(wf)
+	wf.Close()
+	if err != nil {
+		return 0, 0, err
+	}
+	gf, err := os.Open(gotPath)
+	if err != nil {
+		return 0, 0, err
+	}
+	gi, err := png.Decode(gf)
+	gf.Close()
+	if err != nil {
+		return 0, 0, err
+	}
+	wb, gb := wi.Bounds(), gi.Bounds()
+	if wb.Dx() != gb.Dx() || wb.Dy() != gb.Dy() {
+		return 0, 0, fmt.Errorf("尺寸不一致 want %dx%d got %dx%d", wb.Dx(), wb.Dy(), gb.Dx(), gb.Dy())
+	}
+	total := wb.Dx() * wb.Dy()
+	if total == 0 {
+		return 0, 0, nil
+	}
+	nearWhite := func(r, g, b uint32) bool { return (r>>8) >= 250 && (g>>8) >= 250 && (b>>8) >= 250 }
+	visiblyInked := func(r, g, b uint32) bool { return (r>>8) < 200 || (g>>8) < 200 || (b>>8) < 200 }
+	var n int
+	for y := 0; y < wb.Dy(); y++ {
+		for x := 0; x < wb.Dx(); x++ {
+			wr, wg, wbv, _ := wi.At(wb.Min.X+x, wb.Min.Y+y).RGBA()
+			gr, gg, gbv, _ := gi.At(gb.Min.X+x, gb.Min.Y+y).RGBA()
+			if nearWhite(wr, wg, wbv) && visiblyInked(gr, gg, gbv) {
+				n++
+			}
+		}
+	}
+	return float64(n) / float64(total), n, nil
 }
 
 func TestGoldenVerify(t *testing.T) {
@@ -189,16 +244,29 @@ func TestGoldenVerify(t *testing.T) {
 			continue
 		}
 		bigPct := d.Ratio // tolerance 外的比例
+		overflowPct, overflowPx, oerr := overflowRatio(goldenPath, rustPath)
+		if oerr != nil {
+			t.Errorf("%s: overflow 统计: %v", c.Name, oerr)
+			continue
+		}
 		rep := goldenCaseReport{
-			Name: c.Name, BigPct: bigPct, MaxDelta: d.MaxDelta,
-			Mismatch: d.Mismatch, Total: d.Total, Pass: bigPct <= goldenBigLimit,
+			Name: c.Name, BigPct: bigPct, OverflowPct: overflowPct, MaxDelta: d.MaxDelta,
+			Mismatch: d.Mismatch, Total: d.Total,
+			Pass: bigPct <= goldenBigLimit && overflowPct <= goldenOverflowLimit,
 		}
 		if !rep.Pass {
-			rep.Reason = fmt.Sprintf("容差外 %.1f%% > %.0f%%（最大通道差 %.0f）",
-				bigPct*100, goldenBigLimit*100, d.MaxDelta)
+			switch {
+			case overflowPct > goldenOverflowLimit:
+				rep.Reason = fmt.Sprintf("Rust 多绘制溢出 %.1f%%（%dpx > %.0f%%），浏览器白底区出现成片内容",
+					overflowPct*100, overflowPx, goldenOverflowLimit*100)
+			default:
+				rep.Reason = fmt.Sprintf("容差外 %.1f%% > %.0f%%（最大通道差 %.0f）",
+					bigPct*100, goldenBigLimit*100, d.MaxDelta)
+			}
 			t.Errorf("[golden] %s: %s", c.Name, rep.Reason)
 		} else {
-			t.Logf("[golden] %s: PASS（容差外 %.1f%%，最大通道差 %.0f）", c.Name, bigPct*100, d.MaxDelta)
+			t.Logf("[golden] %s: PASS（容差外 %.1f%%，溢出 %.1f%%，最大通道差 %.0f）",
+				c.Name, bigPct*100, overflowPct*100, d.MaxDelta)
 		}
 		reports = append(reports, rep)
 	}
@@ -209,7 +277,8 @@ func TestGoldenVerify(t *testing.T) {
 	if reportPath != "" {
 		data, _ := json.MarshalIndent(map[string]any{
 			"backend": "rust-gpu-offscreen", "reference": "web-wasm-chromium",
-			"tol": goldenTol, "big_limit": goldenBigLimit, "cases": reports,
+			"tol": goldenTol, "big_limit": goldenBigLimit,
+			"overflow_limit": goldenOverflowLimit, "cases": reports,
 		}, "", "  ")
 		_ = os.WriteFile(reportPath, data, 0o644)
 	}
