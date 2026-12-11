@@ -13,6 +13,14 @@ import (
 	gxvideo "github.com/robertpanvip/gox-core/runtime/video"
 )
 
+// videoNodeID 取节点的稳定身份，供 VideoState 按 NodeID 查解码器状态。
+func videoNodeID(n *scene.Node) scene.NodeID {
+	if n == nil {
+		return scene.NoNode
+	}
+	return n.ID
+}
+
 // TestVideoRefCommandControl 验证命令式 pause/play 真正驱动后端解码器。
 func TestVideoRefCommandControl(t *testing.T) {
 	requireFFmpeg(t)
