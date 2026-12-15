@@ -3,9 +3,31 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-VERSION="${GX_RUST_VERSION:-rust-v0.5.1}"
 REPO="${GX_RUST_REPO:-gox-projects/gox-backend}"
 CACHE_DIR="${GX_RUST_CACHE_DIR:-$HOME/.cache/gox-backend}"
+
+# 默认选择最新正式 rust-v* Release；GX_RUST_VERSION 可用于固定版本。
+if [ -z "${GX_RUST_VERSION:-}" ] && [ -z "${GX_RUST_BASE_URL:-}" ]; then
+  if ! command -v python3 >/dev/null 2>&1; then
+    echo "自动查询最新 Release 需要 python3；也可用 GX_RUST_VERSION 指定版本" >&2
+    exit 1
+  fi
+  VERSION="$(curl -fsSL --retry 3 \
+    -H 'Accept: application/vnd.github+json' \
+    "https://api.github.com/repos/${REPO}/releases?per_page=100" |
+    python3 -c '
+import json, re, sys
+releases = json.load(sys.stdin)
+versions = [r["tag_name"] for r in releases
+            if not r.get("draft") and not r.get("prerelease")
+            and re.fullmatch(r"rust-v[0-9]+\.[0-9]+\.[0-9]+", r.get("tag_name", ""))]
+if not versions:
+    sys.exit("没有找到正式的 rust-v* Release")
+print(max(versions, key=lambda v: tuple(map(int, v[6:].split(".")))))
+')"
+fi
+VERSION="${GX_RUST_VERSION:-${VERSION:-rust-prebuilt}}"
+echo "使用 Rust 预编译版本: ${VERSION}"
 
 case "$(uname -s)" in
   Linux) goos=linux ;;

@@ -74,7 +74,7 @@ bash scripts/check-release-gomod.sh rust/go  # 也可只检查指定目录
 
 ```bash
 bash scripts/install-rust-prebuilt.sh
-# 指定正式版本（默认 rust-v0.5.1）
+# 可选：固定到某个正式版本（不设置则自动选择最新 rust-v* Release）
 GX_RUST_VERSION=rust-v0.5.1 bash scripts/install-rust-prebuilt.sh
 ```
 
