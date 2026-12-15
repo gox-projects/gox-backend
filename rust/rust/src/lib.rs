@@ -858,6 +858,7 @@ fn render_cpu_to_softbuffer(
     }
 }
 
+#[cfg(not(target_os = "android"))]
 fn winit_app_for(backend: &Backend) -> WinitApp {
     WinitApp {
         state: backend.renderer.clone(),

@@ -74,8 +74,8 @@ bash scripts/check-release-gomod.sh rust/go  # 也可只检查指定目录
 
 ```bash
 bash scripts/install-rust-prebuilt.sh
-# 指定正式版本（默认 rust-v0.5.0）
-GX_RUST_VERSION=rust-v0.5.0 bash scripts/install-rust-prebuilt.sh
+# 指定正式版本（默认 rust-v0.5.1）
+GX_RUST_VERSION=rust-v0.5.1 bash scripts/install-rust-prebuilt.sh
 ```
 
 脚本会下载 GitHub Release 资产、校验 SHA256，并安装到 cgo 期望的 `rust/rust/target/release/`。支持 Linux x86_64、macOS arm64、Windows x86_64，以及 Android arm64/x86_64。Linux 仍需 GTK3、C 编译器和 pkg-config。

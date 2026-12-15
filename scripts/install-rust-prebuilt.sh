@@ -3,7 +3,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-VERSION="${GX_RUST_VERSION:-rust-v0.5.0}"
+VERSION="${GX_RUST_VERSION:-rust-v0.5.1}"
 REPO="${GX_RUST_REPO:-gox-projects/gox-backend}"
 CACHE_DIR="${GX_RUST_CACHE_DIR:-$HOME/.cache/gox-backend}"
 
