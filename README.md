@@ -66,11 +66,23 @@ bash scripts/check-release-gomod.sh rust/go  # 也可只检查指定目录
 2. 将各模块 `require` 升级到该版本、删除相对 `replace`；
 3. `go mod tidy && go build ./... && bash scripts/check-release-gomod.sh` 全绿后才打 tag 发布。
 
-> 当前仓库是本地开发态（检查脚本会报 FAIL，属预期）。本仓的 GitHub Release workflow 发布的是 Rust 静态库（非 Go module），不受此检查影响；它只约束未来把 Go module 推到 proxy 的场景。
+> `rust/go` 的正式发布模块使用真实 `gox-core` 版本且不含相对 `replace`；本地联调仍由根 `go.work` 或消费项目的 replace 完成。
+
+## 使用预编译 Rust 后端（无需 Rust）
+
+正式用户无需安装 Rust toolchain，也无需执行 `cargo build`。先 checkout 本仓，再运行一条命令下载当前平台的静态库：
+
+```bash
+bash scripts/install-rust-prebuilt.sh
+# 指定正式版本（默认 rust-v0.5.0）
+GX_RUST_VERSION=rust-v0.5.0 bash scripts/install-rust-prebuilt.sh
+```
+
+脚本会下载 GitHub Release 资产、校验 SHA256，并安装到 cgo 期望的 `rust/rust/target/release/`。支持 Linux x86_64、macOS arm64、Windows x86_64，以及 Android arm64/x86_64。Linux 仍需 GTK3、C 编译器和 pkg-config。
 
 ## 构建与测试
 
-需 Go 1.27+ 与 Rust toolchain。
+源码开发需 Go 1.27+ 与 Rust toolchain；使用预编译产物时不需 Rust。
 
 ```bash
 make build        # 编译 Rust 静态库 + 校验各 Go 模块

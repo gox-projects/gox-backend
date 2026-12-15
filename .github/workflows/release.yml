@@ -186,6 +186,7 @@ jobs:
             [ -f "dist/$f.tar.gz" ] || { echo "缺少 $f.tar.gz，桌面资产不全，不发布"; exit 1; }
           done
           ls -la dist/
+          (cd dist && sha256sum *.tar.gz > checksums.txt)
 
       - name: 发布（滚动 rust-prebuilt / tag 版本）
         env:
