@@ -747,6 +747,8 @@ const EMIT_INHERIT_PROPS: &[&str] = &[
     "word-break",
     "overflow-wrap",
     "word-wrap",
+    "text-overflow",
+    "line-clamp",
 ];
 
 /// 裁剪矩形的哈希摘要（emit 缓存签名用：裁剪变化必须使子树缓存失效）。
@@ -1167,6 +1169,10 @@ impl DisplayList {
             letter_spacing: f32,
             /// 超长英文单词是否逐字硬断（word-break / overflow-wrap，CSS 继承属性）。
             long_word_break: crate::wrap::LongWordBreak,
+            /// text-overflow:ellipsis（CSS 继承属性）：单行溢出时截断+省略号。
+            ellipsis: bool,
+            /// line-clamp 行数（CSS -webkit-line-clamp，0=不限）。
+            line_clamp: usize,
         }
 
         impl TextInherit {
@@ -1233,6 +1239,16 @@ impl DisplayList {
                         .map(|s| crate::style::white_space_nowrap(s))
                         .unwrap_or(parent.nowrap),
                     long_word_break,
+                    ellipsis: props
+                        .get("text-overflow")
+                        .map(|s| crate::style::text_overflow_ellipsis(s))
+                        .unwrap_or(parent.ellipsis),
+                    // line-clamp 虽非 CSS 继承属性，但约束容器内文本布局，需沿
+                    // GX 文本继承链传给子文本节点（否则容器内文字拿不到行数上限）。
+                    line_clamp: props
+                        .get("line-clamp")
+                        .map(|s| crate::style::line_clamp_of(s))
+                        .unwrap_or(parent.line_clamp),
                     // text-decoration / text-decoration-line（含 RN textDecorationLine）
                     // 为 CSS 继承属性；父节点声明时子节点继承。
                     strikethrough: ["text-decoration", "text-decoration-line"]
@@ -1332,6 +1348,7 @@ impl DisplayList {
                             nowrap: my_tinh.nowrap,
                             letter_spacing: my_tinh.letter_spacing,
                             long_word_break: my_tinh.long_word_break,
+                            line_clamp: my_tinh.line_clamp,
                             wrapped: Vec::new(),
                         },
                     )
@@ -2057,7 +2074,7 @@ impl DisplayList {
                     .taffy
                     .get_node_context(tnode)
                     .map(|mc| (mc.wrapped.as_slice(), mc.nowrap));
-                let lines = crate::wrap::resolve_wrap_lines(
+                let mut lines = crate::wrap::resolve_wrap_lines(
                     measured,
                     &folded,
                     size,
@@ -2065,8 +2082,28 @@ impl DisplayList {
                     my_tinh.nowrap,
                     my_tinh.long_word_break,
                 );
-                let text = lines.join("\n");
+                // line-clamp：限制行数，末行省略号（measure 缓存可能已处理，幂等）。
+                crate::util::clamp_lines_with_ellipsis(
+                    &mut lines,
+                    my_tinh.line_clamp,
+                    size,
+                    w,
+                    my_tinh.letter_spacing,
+                );
                 let multiline = lines.len() > 1;
+                // text-overflow:ellipsis：单行溢出时截断+省略号（对齐 Web）。
+                // 只作用于单行；需在算 tw 前改写 lines，使居中定位与新文本一致。
+                if my_tinh.ellipsis && !multiline && w > 0.0 {
+                    if let Some(line) = lines.first_mut() {
+                        *line = crate::util::apply_ellipsis(
+                            line,
+                            size,
+                            w,
+                            my_tinh.letter_spacing,
+                        );
+                    }
+                }
+                let text = lines.join("\n");
                 // text-align 居中/右对齐的 text 宽度：取最长行的真实 advance
                 // （与绘制字形同源，默认族对齐 Web 标准字体）+ (行内字符数-1)×
                 // letter-spacing（CSS/cosmic：最后一字后不加间距）。

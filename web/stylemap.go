@@ -34,7 +34,7 @@ func isStyleKey(key string) bool {
 		"margin-horizontal", "margin-vertical",
 		"text-align", "line-height", "letter-spacing", "z-index", "cursor",
 		"white-space", "text-decoration", "text-decoration-line",
-		"word-break", "overflow-wrap", "word-wrap",
+		"word-break", "overflow-wrap", "word-wrap", "text-overflow", "line-clamp",
 		"animation", "animation-keyframes", "pointer-events":
 		return true
 	}

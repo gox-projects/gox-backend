@@ -531,6 +531,21 @@ pub fn long_word_break_of(v: &str) -> Option<bool> {
     }
 }
 
+/// text-overflow 是否启用省略号（CSS 继承属性，值 "ellipsis"）。
+pub fn text_overflow_ellipsis(v: &str) -> bool {
+    v.trim().eq_ignore_ascii_case("ellipsis")
+}
+
+/// 解析 line-clamp 行数（CSS -webkit-line-clamp，正整数；0/非法/auto=不限）。
+/// GX 用 line-clamp，语义同 -webkit-line-clamp。
+pub fn line_clamp_of(v: &str) -> usize {
+    let s = v.trim();
+    if s.is_empty() || s.eq_ignore_ascii_case("auto") || s.eq_ignore_ascii_case("none") {
+        return 0;
+    }
+    s.parse::<f32>().ok().filter(|&n| n > 0.0).map(|n| n as usize).unwrap_or(0)
+}
+
 /// 报告 text-decoration / text-decoration-line 值是否含删除线（line-through）。
 /// 大小写不敏感，支持空格分隔多值（如 "underline line-through"）；与 Skia 端
 /// hasStrikethrough、Web 浏览器原生语义一致。

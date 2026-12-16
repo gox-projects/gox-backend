@@ -2162,6 +2162,71 @@
           "value": "break-word"
         }
       ]
+    },
+    {
+      "name": "text-overflow-ellipsis",
+      "scene": {
+        "kind": "div",
+        "children": [
+          {
+            "kind": "div",
+            "name": "el",
+            "props": {
+              "width": "60",
+              "height": "30",
+              "white-space": "nowrap",
+              "overflow": "hidden",
+              "text-overflow": "ellipsis"
+            },
+            "children": [
+              {
+                "kind": "text",
+                "text": "abcdefghijklmnop"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": [
+        {
+          "kind": "style",
+          "name": "el",
+          "prop": "text-overflow",
+          "value": "ellipsis"
+        }
+      ]
+    },
+    {
+      "name": "line-clamp-2",
+      "scene": {
+        "kind": "div",
+        "children": [
+          {
+            "kind": "div",
+            "name": "lc",
+            "props": {
+              "width": "60",
+              "line-clamp": "2",
+              "font-size": "16",
+              "line-height": "1.2"
+            },
+            "children": [
+              {
+                "kind": "text",
+                "text": "aaaa bbbb cccc dddd eeee ffff gggg hhhh"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": [
+        {
+          "kind": "style",
+          "name": "lc",
+          "prop": "line-clamp",
+          "value": "2"
+        }
+      ]
     }
   ]
 }

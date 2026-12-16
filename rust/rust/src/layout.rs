@@ -75,6 +75,8 @@ const LAYOUT_PROPS: &[&str] = &[
     "word-break",
     "overflow-wrap",
     "word-wrap",
+    "text-overflow",
+    "line-clamp",
     // 浮层定位（scan 第二遍）：角色判定影响 position:absolute 与锚点定位
     "gx-role",
     "gx-anchor",

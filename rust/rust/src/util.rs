@@ -15,6 +15,8 @@ pub(crate) struct TextMeasure {
     pub(crate) letter_spacing: f32,
     /// 超长英文单词行宽不足时是否逐字硬断（word-break/overflow-wrap，CSS 继承）。
     pub(crate) long_word_break: crate::wrap::LongWordBreak,
+    /// line-clamp 行数（0=不限）。measure 端据此限制行数，布局高度随之截断。
+    pub(crate) line_clamp: usize,
     /// measure 阶段算出的折行结果，供绘制端复用（根治 Issue 2：绘制端若用文本
     /// 自身盒宽重新折行，会与 measure 的 avail.width 口径不一致——差 0.88px
     /// 即可把 1 行折成 2 行、第二行溢出被裁剪、整段文字消失）。由 measure_text
@@ -46,13 +48,14 @@ pub(crate) fn measure_text(
         taffy::style::AvailableSpace::Definite(w) if w > 0.0 => w,
         _ => 0.0,
     };
-    let lines = crate::wrap::wrap_text(
+    let mut lines = crate::wrap::wrap_text(
         &c.text,
         c.size,
         max_width,
         c.nowrap,
         c.long_word_break,
     );
+    clamp_lines_with_ellipsis(&mut lines, c.line_clamp, c.size, max_width, c.letter_spacing);
     // 每行宽度 = Σ字符 advance + (该行字符数-1)×letter-spacing（CSS/cosmic 同口径，
     // 最后一字后不加）。取最长行作为测量宽度，行数由 wrap_text 统一决定。
     let line_w = lines
@@ -485,6 +488,86 @@ pub(crate) fn text_width_real(text: &str, size: f32) -> f32 {
     w
 }
 
+/// 对单行文本应用 CSS text-overflow:ellipsis。
+///
+/// 当单行文本真实宽度超过 max_width 时，截断为能放下的最长前缀并追加 "..."。
+/// 用真实 advance（与绘制字形同源）逐字符累加定位截断点；省略号本身也占宽，
+/// 需为其预留宽度。返回原文本（若无需截断）或截断后的 "前缀..."。
+pub(crate) fn apply_ellipsis(
+    text: &str,
+    size: f32,
+    max_width: f32,
+    letter_spacing: f32,
+) -> String {
+    if max_width <= 0.0 || text.is_empty() {
+        return text.to_string();
+    }
+    let full = text_width_real(text, size)
+        + text.chars().count().saturating_sub(1) as f32 * letter_spacing;
+    if full <= max_width + 0.5 {
+        return text.to_string(); // 未溢出，无需省略
+    }
+    let ell = "...";
+    let ell_w = text_width_real(ell, size); // 3 个点，无字间距
+    let budget = (max_width - ell_w).max(0.0);
+    let chars: Vec<char> = text.chars().collect();
+    let mut w = 0.0f32;
+    let mut take = 0usize;
+    for (i, &ch) in chars.iter().enumerate() {
+        let cw = text_width_real(&ch.to_string(), size)
+            + if i > 0 { letter_spacing } else { 0.0 };
+        if w + cw > budget + 0.5 {
+            break;
+        }
+        w += cw;
+        take = i + 1;
+    }
+    let mut out: String = chars[..take].iter().collect();
+    out.push_str(ell);
+    out
+}
+
+/// 应用 line-clamp：超过 max 行时截断到 max 行，末行追加省略号（对齐 Web）。
+///
+/// max=0 表示不限。末行用 apply_ellipsis 截断以容纳 "..."（用同一行宽预算）。
+pub(crate) fn clamp_lines_with_ellipsis(
+    lines: &mut Vec<String>,
+    max: usize,
+    size: f32,
+    max_width: f32,
+    letter_spacing: f32,
+) {
+    if max == 0 || lines.len() <= max {
+        return;
+    }
+    lines.truncate(max);
+    if let Some(last) = lines.last_mut() {
+        // 末行留出省略号宽度：即使末行本身未超宽，也要截断一截给 "..."。
+        let ell = "...";
+        let ell_w = text_width_real(ell, size);
+        let budget = (max_width - ell_w).max(0.0);
+        let full = text_width_real(last, size);
+        if full + ell_w > max_width + 0.5 {
+            // 复用 apply_ellipsis 的截断逻辑，但预算用 budget（已扣省略号）。
+            let chars: Vec<char> = last.chars().collect();
+            let mut w = 0.0f32;
+            let mut take = 0usize;
+            for (i, &ch) in chars.iter().enumerate() {
+                let cw = text_width_real(&ch.to_string(), size)
+                    + if i > 0 { letter_spacing } else { 0.0 };
+                if w + cw > budget + 0.5 {
+                    break;
+                }
+                w += cw;
+                take = i + 1;
+            }
+            let mut s: String = chars[..take].iter().collect();
+            s.push_str(ell);
+            *last = s;
+        }
+    }
+}
+
 /// 对一段文本做真实 shaping 并返回平均字符 advance。
 fn shaping_advance(fs: &mut FontSystem, text: &str, family: Option<&str>, size: f32) -> f32 {
     let mut b = Buffer::new(fs, Metrics::new(size, size * 1.35));
@@ -524,6 +607,36 @@ pub(crate) fn measure_advances(family_stack: &str, size: f32) -> (f32, f32) {
 mod measure_tests {
     use super::*;
 
+    #[test]
+    fn line_clamp_limits_lines_and_marks_last() {
+        let mut lines = vec!["aaaa".to_string(), "bbbb".to_string(), "cccc".to_string()];
+        clamp_lines_with_ellipsis(&mut lines, 2, 16.0, 100.0, 0.0);
+        // 未超宽（100px 放得下 "bbbb"）→ 截到 2 行，末行无省略号也允许（Web 仅在溢出时加）。
+        assert_eq!(lines.len(), 2);
+        // 超宽场景：末行追加省略号。
+        let mut lines2 = vec!["abcdefghij".to_string(), "klmnopqrst".to_string(), "uvwxyz".to_string()];
+        clamp_lines_with_ellipsis(&mut lines2, 2, 16.0, 50.0, 0.0);
+        assert_eq!(lines2.len(), 2);
+        assert!(lines2[1].ends_with("..."), "末行应带省略号, got {:?}", lines2[1]);
+        // max=0 不限。
+        let mut lines3 = vec!["a".to_string(), "b".to_string()];
+        clamp_lines_with_ellipsis(&mut lines3, 0, 16.0, 10.0, 0.0);
+        assert_eq!(lines3.len(), 2);
+    }
+
+    #[test]
+    fn ellipsis_truncates_only_when_overflowing() {
+        // 未溢出：原样返回。
+        assert_eq!(apply_ellipsis("abc", 16.0, 100.0, 0.0), "abc");
+        // 溢出：截断并追加 "..."，结果宽度不超过预算。
+        let out = apply_ellipsis("abcdefghijklmnop", 16.0, 60.0, 0.0);
+        assert!(out.ends_with("..."), "溢出应以省略号结尾, got {out}");
+        assert!(out.len() < "abcdefghijklmnop".len(), "应截断");
+        assert!(text_width_real(&out, 16.0) <= 60.5, "截断后应放得下, got {out}");
+        // 省略号本身见不到开头之外的完整超长词。
+        assert!(!out.starts_with("abcdefghijklmnop"));
+    }
+
     /// 测量端与绘制端同源：narrow/wide 必须为正（字体库在无头环境也能加载），
     /// 且等宽字体栈下 ASCII/CJK advance 关系符合等宽渲染预期。
     #[test]
@@ -553,6 +666,7 @@ mod measure_tests {
             nowrap: false,
             letter_spacing: 0.0,
             long_word_break: crate::wrap::LongWordBreak::Keep,
+            line_clamp: 0,
             wrapped: Vec::new(),
         }
     }

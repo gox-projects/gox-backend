@@ -361,6 +361,23 @@ func (d *jsDriver) SetAttr(e ElemID, key, value string) {
 		}
 		return
 	}
+	// line-clamp 是三端统一的多行截断 prop：浏览器原生只认 -webkit-line-clamp
+	// 且必须配合 display:-webkit-box + box-orient:vertical。把 GX 的 line-clamp
+	// 翻译成这套 CSS（对齐 Skia/Rust 的 N 行截断语义）。
+	if strings.EqualFold(key, "line-clamp") {
+		style := el.v.Get("style")
+		if strings.TrimSpace(value) == "" || strings.EqualFold(strings.TrimSpace(value), "none") {
+			style.Call("removeProperty", "-webkit-line-clamp")
+			style.Call("removeProperty", "display")
+			style.Call("removeProperty", "-webkit-box-orient")
+		} else {
+			style.Call("setProperty", "display", "-webkit-box")
+			style.Call("setProperty", "-webkit-box-orient", "vertical")
+			style.Call("setProperty", "-webkit-line-clamp", value)
+			style.Call("setProperty", "overflow", "hidden")
+		}
+		return
+	}
 	// corner-style=continuous 是 Apple 连续圆角（squircle）开关：Web 用 CSS
 	// corner-shape: superellipse(1.38) 渐进增强，并把 border-radius 放大 1.24×
 	// （官方实测拟合 Apple 曲线）。不支持 corner-shape 的浏览器忽略该声明、
