@@ -34,9 +34,9 @@ import (
 )
 
 var (
-	_ app.Window         = (*Window)(nil)
-	_ app.FramePresenter = (*Window)(nil)
-	_ app.HostedWindow   = (*Window)(nil)
+	_ app.Window           = (*Window)(nil)
+	_ app.FramePresenter   = (*Window)(nil)
+	_ app.HostedWindow     = (*Window)(nil)
 	_ scheduler.FrameClock = (*PaintClock)(nil)
 )
 
@@ -52,10 +52,10 @@ type TouchSink interface {
 type TouchAction int
 
 const (
-	TouchBegin   TouchAction = 0 // ACTION_DOWN
-	TouchMove    TouchAction = 1 // ACTION_MOVE
-	TouchEnd     TouchAction = 2 // ACTION_UP
-	TouchCancel  TouchAction = 3 // ACTION_CANCEL
+	TouchBegin  TouchAction = 0 // ACTION_DOWN
+	TouchMove   TouchAction = 1 // ACTION_MOVE
+	TouchEnd    TouchAction = 2 // ACTION_UP
+	TouchCancel TouchAction = 3 // ACTION_CANCEL
 )
 
 // TouchEvent 是平台无关的触摸事件（Kotlin onTouchEvent 经 JNI 转成此结构）。
@@ -66,22 +66,8 @@ type TouchEvent struct {
 	PointerID int
 }
 
-// TextInputEvent 是系统 IME 文本事件（对齐 TouchSink 的 sink 模式）。
-// Kind 取值见 TextInput* 常量；Text 为 commitText 的内容或按键名。
-type TextInputEvent struct {
-	Kind  TextInputKind
-	Text  string
-	Arg1  int // deleteSurroundingText(before) / keyCode
-	Arg2  int // deleteSurroundingText(after)
-}
-
-type TextInputKind int
-
-const (
-	TextCommit        TextInputKind = 0 // 提交文本（commitText）
-	TextDeleteAround  TextInputKind = 1 // 删除光标前后字符
-	TextKey           TextInputKind = 2 // 按键（回车/退格/方向键等）
-)
+// TextInputEvent / TextInputKind / TextInput* 常量定义已移至 text_command.go（无
+// build tag，平台无关），以便在 linux 下单测语义适配；字段与 wire 契约零改动。
 
 // TextInputSink 是 IME 文本回调：Kotlin InputConnection 收到的文本/按键经
 // JNI 转成 TextInputEvent，本包透传给上层业务（编辑器 Insert/Backspace 等）。
@@ -102,9 +88,9 @@ type Window struct {
 	painted bool
 	opened  bool
 
-	physW  int
-	physH  int
-	dpr    float32
+	physW int
+	physH int
+	dpr   float32
 
 	// hits 来自 V2 渲染内核同源布局盒（gx_android_frame_meta），不再依赖 Skia
 	// 整树 CPU 光栅化。跨帧持有一份快照供触摸命中/滚动/编辑器定位/E2E 使用。
@@ -439,8 +425,8 @@ func (w *Window) refreshHitsAndMeasured() {
 		_ = json.Unmarshal(row[9], &hasClip)
 		_ = json.Unmarshal(row[10], &cursor)
 		hits = append(hits, scene.HitBox{
-			Node:    byID[scene.ParseNodeID(nidStr)],
-			X: x, Y: y, W: bw, H: bh,
+			Node: byID[scene.ParseNodeID(nidStr)],
+			X:    x, Y: y, W: bw, H: bh,
 			ClipX: cx, ClipY: cy, ClipW: cw, ClipH: ch, HasClip: hasClip,
 			Cursor: cursor,
 		})

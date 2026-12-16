@@ -158,8 +158,10 @@ func (w *Window) leaseOpened() (unsafe.Pointer, bool) {
 // 最新位置，丢中间值无语义影响。
 func (e inputEvent) reliable() bool {
 	switch e.Kind {
-	case "click", "focus", "ime_enabled", "ime_commit", "ime_preedit", "backspace",
-		"keydown", "keyup", "key", "pointer_down", "pointer_up", "wheel",
+	case "click", "focus", "ime_enabled", "ime_disabled", "ime_commit", "ime_preedit", "backspace",
+		// key_command（阶段 4 的 Escape/Delete/Ctrl+快捷键归一命令）是可靠的一次性语义事件，
+		// 必须先于 ime 写入：若被当高频事件走 mergeSlot，快速连按会互相覆盖导致丢命令。
+		"key_command", "keydown", "keyup", "key", "pointer_down", "pointer_up", "wheel",
 		// 动画/过渡起止是一次性语义事件：Start 与 End 必须各自送达，若在高频
 		// pointer_move 流下被合并槽覆盖会丢失 End，导致 handler 永久停在"进行中"。
 		"animation", "transition":
@@ -816,6 +818,18 @@ type InputEvent struct {
 	Muted           bool    // 媒体静音
 	ClipboardData   string  // copy/cut/paste 剪贴板文本
 	CompositionData string  // composition* 组合文本
+
+	// 统一文本输入协议（UTF-8 byte offset；与 Rust protocol::InputEvent 对齐）。
+	// session_id/seq/revision 三者职责分离：聚焦会话 / 会话内事件序 / 文本状态版本。
+	SessionID uint64 // 聚焦会话 id，0 表示非输入事件
+	Seq       uint64 // 会话内事件序号（保序），0 表示非输入事件
+	Revision  uint64 // 权威文本版本，用于丢弃过期事件
+	MarkedStart int32 // Preedit 替换的文档范围起止（byte），-1 表示由 Core 维护
+	MarkedEnd   int32
+	SelStart    int32 // Composition 内部选区 / OS 反向选区（byte），-1 表示无
+	SelEnd      int32
+	DeleteBefore int32 // DeleteSurroundingText：删除光标前/后字节数
+	DeleteAfter  int32
 }
 
 // EventContext 把 Rust 回投的 InputEvent 转成统一合成事件上下文，供业务一行派发到

@@ -17,8 +17,8 @@ func TestClipboardGetSet(t *testing.T) {
 // 事件分级：键盘/指针按下抬起/滚轮/IME 是可靠事件（不能丢）；
 // pointer_move 可合并只保留最新（拖拽只需最新位置）。
 func TestEventReliabilityClasses(t *testing.T) {
-	reliable := []string{"click", "focus", "ime_enabled", "ime_commit", "ime_preedit",
-		"backspace", "key", "pointer_down", "pointer_up", "wheel"}
+	reliable := []string{"click", "focus", "ime_enabled", "ime_disabled", "ime_commit", "ime_preedit",
+		"backspace", "key_command", "key", "pointer_down", "pointer_up", "wheel"}
 	for _, kind := range reliable {
 		if !(inputEvent{Kind: kind}).reliable() {
 			t.Errorf("%s 应为可靠事件", kind)

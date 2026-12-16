@@ -43,6 +43,9 @@ mod scene;
 mod svg_pick;
 mod style;
 mod text_effects;
+/// 统一文本输入事件模型（GPUI InputHandler 语义映射）：平台无关的命令/会话/序号建模，
+/// 只做事件翻译与信封附加，不含编辑算法、不持有权威文本。渐进替换 lib.rs 现有 IME/Keyboard 分支用。
+mod text_input;
 mod util;
 mod video;
 mod audio;
@@ -76,7 +79,7 @@ use winit::{
     dpi::LogicalSize,
     event::{ElementState, Ime, MouseButton, WindowEvent},
     event_loop::{EventLoop, EventLoopProxy},
-    keyboard::{Key, NamedKey},
+    keyboard::Key,
     platform::pump_events::EventLoopExtPumpEvents,
     window::Window,
 };
@@ -885,6 +888,7 @@ fn winit_app_for(backend: &Backend) -> WinitApp {
         passthrough: backend.passthrough.clone(),
         ime_allowed: backend.ime_allowed.clone(),
         ime_cursor: backend.ime_cursor.clone(),
+        text_input: text_input::TextInputAdapter::new(),
         win_slot: backend.window.clone(),
         cpu_mode: backend.cpu_mode,
         #[cfg(feature = "cpui")]
@@ -1003,6 +1007,9 @@ struct WinitApp {
     /// IME 允许标志与候选框锚点（与 Backend 共享）：resumed 创建窗口后应用。
     ime_allowed: Arc<std::sync::atomic::AtomicU8>,
     ime_cursor: Arc<Mutex<(f32, f32, f32, f32)>>,
+    /// 统一文本输入适配器（阶段 3）：IME/键盘事件经它产出语义命令 + 会话信封，
+    /// 再转协议事件。仅建模与翻译，不持有权威文本、不实现编辑算法。
+    text_input: text_input::TextInputAdapter,
     /// Backend 的窗口共享槽（Arc 克隆）：resumed 填充、Exit 清空，供 C ABI 访问。
     win_slot: Arc<Mutex<Option<Arc<Window>>>>,
     /// CPUI 渲染模式：true 时 resumed 用 softbuffer 而非 wgpu surface/present 线程。
@@ -1579,35 +1586,33 @@ impl winit::application::ApplicationHandler<GxEvent> for WinitApp {
                 }
             }
             WindowEvent::Ime(ime) => match ime {
-                Ime::Enabled => fire(&self.cb, &self.cb_ctx, ev_json("ime_enabled")),
-                // P1-3：IME 被系统关闭也回报上层，避免 Go 侧焦点状态与 winit
-                // 实际状态脱节（上层可据此重置 caret / 重新申请）。
-                Ime::Disabled => fire(&self.cb, &self.cb_ctx, ev_json("ime_disabled")),
-                Ime::Preedit(s, _) => {
-                    let ev = protocol::InputEvent {
-                        kind: "ime_preedit".into(),
-                        node_id: String::new(),
-                        event: String::new(),
-                        text: s,
-                        x: 0.0,
-                        y: 0.0,
-                        mods: String::new(),
-                        ..Default::default()
-                    };
-                    fire(&self.cb, &self.cb_ctx, &ev.to_json());
+                // 阶段 3：IME 会话开始。建会话（node_id 由 GoX 侧管理，wire 保持空串兼容），
+                // 老 kind ime_enabled 继续 fire，Go 侧零改动。
+                Ime::Enabled => {
+                    self.text_input.on_focus("");
+                    fire(&self.cb, &self.cb_ctx, ev_json("ime_enabled"));
+                }
+                // IME 关闭 = 会话结束，显式清掉可能残留的 preedit。
+                Ime::Disabled => {
+                    self.text_input.on_blur();
+                    fire(&self.cb, &self.cb_ctx, ev_json("ime_disabled"));
+                }
+                Ime::Preedit(s, cursor) => {
+                    // 平台兜底：跳过 Enabled 直接来 Preedit 时先建会话，避免丢事件。
+                    self.text_input.ensure_session("");
+                    if let Some(ev) = self.text_input.on_preedit(&s, cursor) {
+                        // 字节光标（cursor）不再被 `_` 丢弃：经 to_wire 透传 sel_start/end。
+                        let wire = text_input::to_wire(&ev, "ime_preedit");
+                        fire(&self.cb, &self.cb_ctx, &wire.to_json());
+                    }
                 }
                 Ime::Commit(s) => {
-                    let ev = protocol::InputEvent {
-                        kind: "ime_commit".into(),
-                        node_id: String::new(),
-                        event: String::new(),
-                        text: s,
-                        x: 0.0,
-                        y: 0.0,
-                        mods: String::new(),
-                        ..Default::default()
-                    };
-                    fire(&self.cb, &self.cb_ctx, &ev.to_json());
+                    self.text_input.ensure_session("");
+                    if let Some(ev) = self.text_input.on_commit(&s) {
+                        // 整串一次成事件：s 不再被逐 rune break 丢字（Go 侧整串落地见阶段 6）。
+                        let wire = text_input::to_wire(&ev, "ime_commit");
+                        fire(&self.cb, &self.cb_ctx, &wire.to_json());
+                    }
                 }
             },
             WindowEvent::KeyboardInput {
@@ -1620,37 +1625,83 @@ impl winit::application::ApplicationHandler<GxEvent> for WinitApp {
                     },
                 ..
             } => {
-                // 原始按键事件（翻译层消费：方向键移动 / Home/End / Ctrl 组合快捷键）。
+                // 原始按键事件（翻译层消费：方向键移动 / Home/End）。
                 // repeat 用 event 字段区分 "down"/"repeat"；Up 不发（现有消费方都只关心按下）。
                 let phase = if repeat { "repeat" } else { "down" };
                 let mods = mods_str(self.modifiers);
+                let key_label = key_name(&logical_key);
                 fire(
                     &self.cb,
                     &self.cb_ctx,
-                    &input_json("key", "", phase, &key_name(&logical_key), 0.0, 0.0, &mods),
+                    &input_json("key", "", phase, &key_label, 0.0, 0.0, &mods),
                 );
-                if logical_key == Key::Named(NamedKey::Backspace) {
-                    fire(&self.cb, &self.cb_ctx, ev_json("backspace"));
-                } else if logical_key == Key::Named(NamedKey::Escape) {
-                    el.exit();
-                } else if let Some(text) = logical_key.to_text() {
-                    // IME 未激活时（如纯 ASCII / XTEST 注入），字符走 KeyboardInput 而非 Ime::Commit。
-                    // 过滤控制字符，其余按 commit 回写文本框。
-                    if !text.chars().any(|c| c.is_control()) {
-                        let ev = protocol::InputEvent {
-                            kind: "ime_commit".into(),
-                            node_id: String::new(),
-                            event: String::new(),
-                            text: text.to_string(),
-                            x: 0.0,
-                            y: 0.0,
-                            // 必须携带修饰键：Ctrl/Alt 组合键的字符（Ctrl+A 的 'a'）
-                            // 翻译层按 mods 过滤，不带会回放字符破坏选区语义
-                            // （Ctrl+A 全选 → ime 'a' 插入覆盖选区 → Ctrl+C 复制空）。
-                            mods: mods_str(self.modifiers),
-                            ..Default::default()
-                        };
-                        fire(&self.cb, &self.cb_ctx, &ev.to_json());
+
+                // 阶段 4：键盘语义分类（纯函数，平台判定在此、语义在 text_input 内核）。
+                let m = self.modifiers;
+                let has_text = logical_key.to_text().is_some();
+                let semantic = text_input::classify_key(
+                    &key_label,
+                    m.control_key(),
+                    m.alt_key(),
+                    m.super_key(),
+                    has_text,
+                    &mods,
+                );
+                match semantic {
+                    Some(text_input::SemanticKey::Backspace) => {
+                        // demo 依赖旧 kind "backspace"：仍发它，但经适配器附加会话信封。
+                        self.text_input.ensure_session("");
+                        if let Some(ev) = self.text_input.on_semantic_key(text_input::SemanticKey::Backspace) {
+                            let wire = text_input::to_wire(&ev, "backspace");
+                            fire(&self.cb, &self.cb_ctx, &wire.to_json());
+                        }
+                    }
+                    Some(text_input::SemanticKey::Escape) => {
+                        // BUG 修复：不再 el.exit() 硬编码关窗。Escape 是 UI 命令，交 Go 装配层决定
+                        // （取消 composition / 清选择 / 关弹窗）。新 kind key_command，旧消费者忽略。
+                        self.text_input.ensure_session("");
+                        if let Some(ev) = self.text_input.on_semantic_key(text_input::SemanticKey::Escape) {
+                            let wire = text_input::to_wire(&ev, "key_command");
+                            fire(&self.cb, &self.cb_ctx, &wire.to_json());
+                        }
+                    }
+                    Some(text_input::SemanticKey::Delete) => {
+                        self.text_input.ensure_session("");
+                        if let Some(ev) = self.text_input.on_semantic_key(text_input::SemanticKey::Delete) {
+                            let wire = text_input::to_wire(&ev, "key_command");
+                            fire(&self.cb, &self.cb_ctx, &wire.to_json());
+                        }
+                    }
+                    Some(text_input::SemanticKey::KeyCommand { key, mods }) => {
+                        // Ctrl+A/C/X/V/Z/Y：剪贴板相关（copy/cut/paste）由 Rust 读 OS 剪贴板填载荷。
+                        self.text_input.ensure_session("");
+                        if let Some(ev) = self.text_input.on_semantic_key(
+                            text_input::SemanticKey::KeyCommand { key: key.clone(), mods: mods.clone() },
+                        ) {
+                            let mut wire = text_input::to_wire(&ev, "key_command");
+                            if key == "paste" {
+                                wire.clipboard_data = read_clipboard_text();
+                            }
+                            fire(&self.cb, &self.cb_ctx, &wire.to_json());
+                        }
+                    }
+                    None => {
+                        // 普通可打印字符（含 Ctrl 非快捷键组合）：维持现有 ime_commit 兼容通道。
+                        if let Some(text) = logical_key.to_text() {
+                            if !text.chars().any(|c| c.is_control()) {
+                                let ev = protocol::InputEvent {
+                                    kind: "ime_commit".into(),
+                                    node_id: String::new(),
+                                    event: String::new(),
+                                    text: text.to_string(),
+                                    x: 0.0,
+                                    y: 0.0,
+                                    mods: mods.clone(),
+                                    ..Default::default()
+                                };
+                                fire(&self.cb, &self.cb_ctx, &ev.to_json());
+                            }
+                        }
                     }
                 }
             }
@@ -2274,6 +2325,23 @@ fn clipboard() -> Option<&'static Mutex<arboard::Clipboard>> {
         std::sync::OnceLock::new();
     CLIP.get_or_init(|| arboard::Clipboard::new().ok().map(Mutex::new))
         .as_ref()
+}
+
+/// 键盘快捷键内部读取剪贴板文本（Ctrl+V）：返回 String，失败/空为 ""。
+/// 与 gx_clipboard_get 共用进程级 arboard 实例；不跨 FFI，纯 Rust 内部消费。
+#[cfg(not(target_os = "android"))]
+fn read_clipboard_text() -> String {
+    #[cfg(feature = "clipboard")]
+    {
+        clipboard()
+            .and_then(|c| c.lock().ok())
+            .and_then(|mut c| c.get_text().ok())
+            .unwrap_or_default()
+    }
+    #[cfg(not(feature = "clipboard"))]
+    {
+        String::new()
+    }
 }
 
 /// 读取剪贴板文本。返回堆上 C 字符串（NUL 结尾，UTF-8；失败/空返回 ""），

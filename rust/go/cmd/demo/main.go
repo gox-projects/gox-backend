@@ -175,24 +175,17 @@ func main() {
 	win.SetDispatcher(func(ev rb.InputEvent) {
 		// 真实鼠标移入/移出 → onMouseEnter/onMouseLeave（Tooltip 等 hover 组件依赖）。
 		rb.DispatchHoverEvent(app.Instance().Root(), ev)
+		// 统一文本输入命令（阶段 5/6）：Rust 只发语义命令，编辑行为由 GoX widgets 决定。
+		if applyTextCommand(app, func() string { return name() }, ev) {
+			return
+		}
 		switch ev.Kind {
-		case "ime_commit":
-			// 走预制 Input 的受控通道：把字符派发到当前焦点输入框的 onInput。
-			for _, ch := range ev.Text {
-				widgets.InputChar(focusedInput(app), ch)
-				break
-			}
-			fmt.Printf("[demo] ime_commit %q -> name=%q\n", ev.Text, name())
-		case "ime_preedit":
-			fmt.Printf("[demo] ime_preedit %q\n", ev.Text)
-		case "click":
-			fmt.Printf("[demo] click node=%s event=%s\n", ev.NodeID, ev.Event)
 		case "focus":
 			// 命中输入框 → 设焦点（预制 Input 的边框/光标由 signal 自动重绘）
 			widgets.Focus(findNode(app, ev.NodeID))
 			fmt.Printf("[demo] focus node=%s\n", ev.NodeID)
-		case "backspace":
-			widgets.InputBackspace(focusedInput(app))
+		case "click":
+			fmt.Printf("[demo] click node=%s event=%s\n", ev.NodeID, ev.Event)
 		}
 	})
 
@@ -224,4 +217,25 @@ func findNodeIn(n *scene.Node, id string) *scene.Node {
 // focusedInput 从当前帧取回聚焦的输入框节点（按稳定 id 定位）。
 func focusedInput(app *gxapp.App) *scene.Node {
 	return widgets.FocusedInputIn(app.Instance().Root())
+}
+
+// applyTextCommand 把 Rust 事件翻译成中立命令，交给 gox-core 通用适配器执行。
+// 装配层只剩三件事：事件→命令转换、构造 target、注入平台能力（剪贴板/Escape）。
+// 编辑语义只此一份（widgets.ApplyTextCommand），单行 Input 与多行 Editor 共用。
+func applyTextCommand(app *gxapp.App, value func() string, ev rb.InputEvent) bool {
+	cmd, ok := rb.ToTextCommand(ev)
+	if !ok {
+		return false
+	}
+	target := &widgets.InputTarget{Node: focusedInput(app), Value: value}
+	env := widgets.TextCommandEnv{
+		ClipboardGet: rb.ClipboardGet,
+		ClipboardSet: func(s string) { rb.ClipboardSet(s) },
+		Escape:       func() { fmt.Println("[demo] escape: cancelled composition/selection") },
+	}
+	consumed := widgets.ApplyTextCommand(target, cmd, env)
+	if consumed {
+		fmt.Printf("[demo] %s -> name=%q\n", ev.Kind, value())
+	}
+	return consumed
 }

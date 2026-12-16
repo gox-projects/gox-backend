@@ -176,6 +176,33 @@ pub struct InputEvent {
     /// 仅 SVG img 节点的 click 事件携带；桥接层写入 SyntheticEvent["pathId"]。
     #[serde(default)]
     pub path_id: String,
+
+    // ---- 统一文本输入协议（UTF-8 byte offset；全 serde default 向后兼容）----
+    // 三者职责分离：session_id=聚焦会话、seq=会话内事件序、revision=文本状态版本。
+    /// 聚焦会话 id（一次 focus→blur；跨窗口/App 全局单调）。0 表示非输入事件。
+    #[serde(default)]
+    pub session_id: u64,
+    /// 会话内事件序号（单调递增，保序；0 表示非输入事件）。
+    #[serde(default)]
+    pub seq: u64,
+    /// 文本状态版本（权威文本每次变更递增；Go 用于丢弃过期事件）。
+    #[serde(default)]
+    pub revision: u64,
+    /// Preedit 替换的文档范围起止（UTF-8 byte）；-1 表示由 Core 维护。
+    #[serde(default)]
+    pub marked_start: i32,
+    #[serde(default)]
+    pub marked_end: i32,
+    /// Composition 内部选区 / OS 反向选区（UTF-8 byte）；-1 表示无。
+    #[serde(default)]
+    pub sel_start: i32,
+    #[serde(default)]
+    pub sel_end: i32,
+    /// DeleteSurroundingText：删除光标前/后的字节数。
+    #[serde(default)]
+    pub delete_before: i32,
+    #[serde(default)]
+    pub delete_after: i32,
 }
 
 impl InputEvent {
@@ -500,5 +527,38 @@ mod tests {
                 assert!(json.contains(&format!("\"{}\"", key)), "missing {}: {}", key, json);
             }
         }
+    }
+
+    /// 统一文本输入协议字段：序列化键名 + serde(default) 缺字段兼容 + 旧事件不 break。
+    #[test]
+    fn text_input_fields_wire_compatible() {
+        let mut ev = InputEvent::default();
+        ev.kind = "composition_update".into();
+        ev.session_id = 7;
+        ev.seq = 12;
+        ev.revision = 3;
+        ev.marked_start = -1;
+        ev.marked_end = -1;
+        ev.sel_start = 3;
+        ev.sel_end = 3;
+        ev.delete_before = 0;
+        ev.delete_after = 0;
+        let json = ev.to_json();
+        for key in ["session_id", "seq", "revision", "marked_start", "marked_end",
+                    "sel_start", "sel_end", "delete_before", "delete_after"] {
+            assert!(json.contains(&format!("\"{}\"", key)), "missing {}: {}", key, json);
+        }
+
+        // 旧事件 JSON（无新字段）仍可反序列化为 0/-? 默认值：
+        // u64 字段默认 0；i32 字段 serde(default) 默认 0（Go 侧按 -1 语义自行解释哨兵）。
+        let legacy = r#"{"kind":"ime_commit","text":"你好"}"#;
+        let parsed: InputEvent = serde_json::from_str(legacy).unwrap();
+        assert_eq!(parsed.kind, "ime_commit");
+        assert_eq!(parsed.text, "你好");
+        assert_eq!(parsed.session_id, 0);
+        assert_eq!(parsed.seq, 0);
+        // 旧 wire 不携带 offset 字段 → 全 0（调用方以 kind 区分语义，不误读为合法 range）。
+        assert_eq!(parsed.marked_start, 0);
+        assert_eq!(parsed.delete_before, 0);
     }
 }
