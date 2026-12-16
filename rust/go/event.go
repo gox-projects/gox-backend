@@ -52,4 +52,9 @@ type inputEvent struct {
 	// 用指针区分「字段缺失/未提供」(nil → 对外 -1，core 回退几何命中)
 	// 与「命中第 0 列」(指向 0)——Go 的 int 零值无法区分这两种状态。
 	CharIndex *int `json:"char_index"`
+
+	// HitNodeID 是字级命中的文本节点 id（十进制串），与 CharIndex 成对回传。
+	// core 据此沿祖先链反查命中的是哪个 Input 实例，解决多输入框跨框错配。
+	// 空串表示未提供（编辑器/老 wire/非文本命中）。
+	HitNodeID string `json:"hit_node_id"`
 }

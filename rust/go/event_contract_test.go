@@ -220,15 +220,16 @@ func TestWireToPublicFullFields(t *testing.T) {
 // 这里用真实 snake_case JSON 驱动，任何一层断链都会失败。
 func TestWireCharIndexToEditorCommand(t *testing.T) {
 	cases := []struct {
-		name   string
-		wire   string
-		wantCI int // 期望 InputEvent.CharIndex
+		name     string
+		wire     string
+		wantCI   int    // 期望 InputEvent.CharIndex
+		wantNID  string // 期望 InputEvent.HitNodeID
 	}{
-		{"命中第 5 列", `{"kind":"pointer_down","char_index":5,"x":10,"y":20}`, 5},
-		{"命中第 0 列（与缺失区分）", `{"kind":"pointer_down","char_index":0}`, 0},
-		{"未命中 -1", `{"kind":"pointer_down","char_index":-1}`, -1},
-		{"老后端/字段缺失 → -1", `{"kind":"pointer_down"}`, -1},
-		{"pointer_move 命中第 7 列", `{"kind":"pointer_move","char_index":7}`, 7},
+		{"命中第 5 列", `{"kind":"pointer_down","char_index":5,"hit_node_id":"42","x":10,"y":20}`, 5, "42"},
+		{"命中第 0 列（与缺失区分）", `{"kind":"pointer_down","char_index":0,"hit_node_id":"7"}`, 0, "7"},
+		{"未命中 -1", `{"kind":"pointer_down","char_index":-1}`, -1, ""},
+		{"老后端/字段缺失 → -1", `{"kind":"pointer_down"}`, -1, ""},
+		{"pointer_move 命中第 7 列", `{"kind":"pointer_move","char_index":7,"hit_node_id":"99"}`, 7, "99"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -239,6 +240,9 @@ func TestWireCharIndexToEditorCommand(t *testing.T) {
 			pub := w.toPublic()
 			if pub.CharIndex != tc.wantCI {
 				t.Fatalf("toPublic CharIndex=%d，期望 %d（wire=%s）", pub.CharIndex, tc.wantCI, tc.wire)
+			}
+			if pub.HitNodeID != tc.wantNID {
+				t.Fatalf("toPublic HitNodeID=%q，期望 %q（wire=%s）", pub.HitNodeID, tc.wantNID, tc.wire)
 			}
 			// 端到端：pointer 事件经 ToEditorCommand 后 CharIndex 应无损透传。
 			if w.Kind == "pointer_down" || w.Kind == "pointer_move" {

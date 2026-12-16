@@ -285,6 +285,7 @@ func (ev inputEvent) toPublic() InputEvent {
 		ClipboardData: ev.ClipboardData, CompositionData: ev.CompositionData,
 		PathID: ev.PathID,
 		CharIndex: charIndexFromWire(ev.CharIndex),
+		HitNodeID: ev.HitNodeID,
 	}
 }
 
@@ -813,6 +814,11 @@ type InputEvent struct {
 	// CharIndex 是字级命中：Rust 用渲染层 cluster 表二分出点击落在文本第几个 rune（行内列）。
 	// 仅 pointer_down / pointer_move 携带（>=0 有效），-1 表示未提供，core 回退旧路径。
 	CharIndex int `json:"char_index,omitempty"`
+
+	// HitNodeID 是字级命中的文本节点 id（十进制串），与 CharIndex 成对回传。
+	// core 据此沿祖先链反查命中的是哪个 Input 实例，解决多输入框跨框错配。
+	// 空串表示未提供（编辑器/老 wire/非文本命中）。
+	HitNodeID string `json:"hit_node_id,omitempty"`
 
 	// TouchesJSON / ChangedTouchesJSON 为触点 JSON 数组，EventContext 解析成 []scene.TouchPoint。
 	TouchesJSON        string

@@ -179,6 +179,13 @@ func main() {
 		if applyTextCommand(app, func() string { return name() }, ev) {
 			return
 		}
+		// Input 指针命中：字级命中（hit_node_id 反查实例 + char_index 精准定位）。
+		// 命中落到哪个输入框由渲染层回传的节点 id 决定，避免多输入框跨框错配。
+		if hit, ok := rb.ToInputHit(ev); ok {
+			if widgets.ApplyInputHit(app.Instance().Root(), hit) {
+				return
+			}
+		}
 		switch ev.Kind {
 		case "focus":
 			// 命中输入框 → 设焦点（预制 Input 的边框/光标由 signal 自动重绘）

@@ -185,6 +185,11 @@ pub struct InputEvent {
     /// -1 表示未提供/非文本命中，core 回退旧路径。用于 Input/Editor 光标精准定位。
     #[serde(default = "default_char_index")]
     pub char_index: i32,
+    /// 字级命中的文本节点 id（十进制字符串），与 char_index 成对回传。
+    /// core 据此沿祖先链反查命中的是哪个 Input 实例，解决多输入框跨框错配。
+    /// 空串表示未提供（编辑器/老 wire/非文本命中）——编辑器行号仍走行盒几何。
+    #[serde(default)]
+    pub hit_node_id: String,
 
     // ---- 统一文本输入协议（UTF-8 byte offset；全 serde default 向后兼容）----
     // 三者职责分离：session_id=聚焦会话、seq=会话内事件序、revision=文本状态版本。
@@ -473,24 +478,29 @@ mod tests {
 
     #[test]
     fn input_event_char_index_wire() {
-        // 字级命中：Rust 序列化 char_index，Go wire 按此键名反序列化。
+        // 字级命中：Rust 序列化 char_index + hit_node_id，Go wire 按此键名反序列化。
         let ev = InputEvent {
             kind: "pointer_down".into(),
             char_index: 7,
+            hit_node_id: "42".into(),
             ..Default::default()
         };
         let json = ev.to_json();
         assert!(json.contains("\"char_index\":7"), "{}", json);
+        assert!(json.contains("\"hit_node_id\":\"42\""), "{}", json);
         // 回读一致。
         let back: InputEvent = serde_json::from_str(&json).unwrap();
         assert_eq!(back.char_index, 7);
+        assert_eq!(back.hit_node_id, "42");
         // 未命中为 -1，序列化保留（Go 据此判定回退几何命中）。
         let miss = InputEvent { kind: "pointer_down".into(), char_index: -1, ..Default::default() };
         let back: InputEvent = serde_json::from_str(&miss.to_json()).unwrap();
         assert_eq!(back.char_index, -1);
-        // JSON 里缺失 char_index 时，serde 默认 -1（老 wire 兼容）。
+        assert_eq!(back.hit_node_id, "", "未命中时 nid 应为空串");
+        // JSON 里缺失字段时，serde 默认值（老 wire 兼容）。
         let old: InputEvent = serde_json::from_str(r#"{"kind":"click"}"#).unwrap();
         assert_eq!(old.char_index, -1, "缺失字段应默认 -1（回退路径）");
+        assert_eq!(old.hit_node_id, "", "缺失字段应默认空串");
     }
 
     #[test]
