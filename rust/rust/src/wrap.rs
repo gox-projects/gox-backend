@@ -22,9 +22,21 @@ pub(crate) fn char_width_em(ch: char) -> f32 {
     if ch.is_ascii() { 0.56 } else { 1.0 }
 }
 
-/// 一段文本的估算宽度（像素）。selection 定位、text-align、measure 共用。
+/// 一段文本的估算宽度（像素）。折行判定、measure 返回宽度、selection 共用。
+///
+/// 口径：ASCII 0.56em、其它 1em。这是**断行/布局口径**，必须与 wrap_line 逐字符
+/// 累加一致，否则真实宽度（常窄于估算）当 avail.width 传入时会误折行。
+/// text-align 的字形居中定位另用 `text_width_real`（真实 advance，与绘制字形同源）。
 pub(crate) fn text_width(text: &str, size: f32) -> f32 {
     text.chars().map(char_width_em).sum::<f32>() * size
+}
+
+/// 一段文本的真实 advance 宽度（像素）。仅用于 text-align 单行居中/右对齐定位。
+///
+/// 由 util.rs 进程级 FontSystem 真实 shaping（默认族对齐 Web 标准字体），与绘制
+/// 端字形同源，让文本墨迹真正居中于行盒（旧估算口径会使字形偏移数像素）。
+pub(crate) fn text_width_real(text: &str, size: f32) -> f32 {
+    crate::util::text_width_real(text, size)
 }
 
 /// 该字符是否允许在其**后**断行（CJK/全角/假名/ Hangul）。
@@ -264,9 +276,22 @@ mod tests {
 
     #[test]
     fn width_and_char_width_shared_caliber() {
+        // 折行/measure 口径不变：断行位置与 measure 返回宽度仍用 0.56em 估算，
+        // 与 text-align 的 text_width_real（真实 advance）职责分离。
         assert_eq!(char_width_em('a'), 0.56);
         assert_eq!(char_width_em('中'), 1.0);
         assert!((text_width("abc", 10.0) - 16.8).abs() < 0.01);
+    }
+
+    #[test]
+    fn text_width_real_is_narrower_than_estimate() {
+        // text-align 定位用真实 advance（默认族对齐 Web 标准字体），通常窄于
+        // 0.56em 估算；缓存保证同参数结果稳定。
+        let real = text_width_real("abcd", 16.0);
+        let est = text_width("abcd", 16.0);
+        assert!(real > 0.0, "真实 advance 应为正");
+        assert!(real < est, "真实宽应窄于估算: real={real} est={est}");
+        assert_eq!(real, text_width_real("abcd", 16.0), "缓存应保证结果稳定");
     }
 
     /// Issue 2 核心回归：绘制端必须优先复用 measure 缓存，哪怕按盒宽重折会

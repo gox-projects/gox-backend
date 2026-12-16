@@ -2038,12 +2038,16 @@ impl DisplayList {
                     crate::wrap::resolve_wrap_lines(measured, &folded, size, w, my_tinh.nowrap);
                 let text = lines.join("\n");
                 let multiline = lines.len() > 1;
-                // 测宽：取最长行的 Σadvance + (行内字符数-1)×letter-spacing，
-                // 与 measure_text 同口径（CSS/cosmic：最后一字后不加间距）。
+                // text-align 居中/右对齐的 text 宽度：取最长行的真实 advance
+                // （与绘制字形同源，默认族对齐 Web 标准字体）+ (行内字符数-1)×
+                // letter-spacing（CSS/cosmic：最后一字后不加间距）。
+                // 这里必须用真实宽度而非 measure 的 0.56em 估算——否则字形墨迹
+                // 会相对行盒偏移数像素（如 center 的 "abcd" 旧估算偏左 ~3px）。
+                // 仅用于 align_offset，不参与折行（折行仍用 wrap::text_width 估算）。
                 let tw = lines
                     .iter()
                     .map(|l| {
-                        let mut lw = crate::wrap::text_width(l, size);
+                        let mut lw = crate::wrap::text_width_real(l, size);
                         let n = l.chars().count() as f32;
                         if n > 1.0 {
                             lw += (n - 1.0) * my_tinh.letter_spacing;

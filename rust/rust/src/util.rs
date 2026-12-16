@@ -408,6 +408,74 @@ const ADVANCE_WIDE_SAMPLE: &str = "中中中中";
 /// 低频调用（装配层启动时一次），缓存后重复调用接近零开销（对齐 skia 语义）。
 static MEASURE_FONT_SYSTEM: OnceLock<Mutex<FontSystem>> = OnceLock::new();
 
+/// 未声明 font-family 时，绘制端与测量端共用的默认字体族。
+///
+/// 对齐 Web：浏览器给未声明字体的文本用「标准字体」——Linux Chromium 默认
+/// Times New Roman，经 fontconfig 解析为 Liberation Serif（衬线）。此前 Rust
+/// 用 `Family::SansSerif`（此环境解析为 Noto Sans），字形宽窄/轮廓与浏览器
+/// 衬线字体不同，golden 文字场景 big_pct 卡在 ~2%。默认族改为 Liberation
+/// Serif 后两端字形同源。仅在 Linux 生效——Windows/macOS 浏览器标准字体不同，
+/// 保持系统默认解析以免影响这些平台的既有行为。
+pub(crate) fn default_text_family() -> Family<'static> {
+    #[cfg(target_os = "linux")]
+    {
+        Family::Name("Liberation Serif")
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Family::SansSerif
+    }
+}
+
+/// 真实 shaping 缓存：(size_bits, text) → 整行 advance。布局期 text_width 高频
+/// 调用，命中缓存后零 shaping 开销；键含 size 位模式避免不同字号串味。
+static TEXT_WIDTH_CACHE: OnceLock<Mutex<std::collections::HashMap<(u32, String), f32>>> =
+    OnceLock::new();
+
+/// 用真实字体 shaping 计算一段文本的 advance 宽度（像素）。
+///
+/// 仅用于绘制端 text-align 单行居中/右对齐定位（经 wrap::text_width_real），
+/// 与绘制字形同源，让字形墨迹真正居中于行盒。折行与 measure 返回宽度仍用
+/// 0.56em 估算（见 wrap::text_width），职责分离避免折行回归。family 用默认族
+/// （对齐 Web 标准字体）；letter_spacing 由调用方在返回宽度上另加。
+pub(crate) fn text_width_real(text: &str, size: f32) -> f32 {
+    let key = (size.to_bits(), text.to_string());
+    let cache = TEXT_WIDTH_CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+    if let Some(&w) = cache.lock().unwrap().get(&key) {
+        return w;
+    }
+    let w = {
+        let mutex = MEASURE_FONT_SYSTEM.get_or_init(|| {
+            let mut fs = FontSystem::new();
+            load_extra_fonts(&mut fs);
+            Mutex::new(fs)
+        });
+        let mut fs = mutex.lock().unwrap();
+        let mut b = Buffer::new(&mut fs, Metrics::new(size, size * 1.35));
+        // 足够大的包裹宽度，保证单行不折行（advance 求和才是完整行宽）。
+        b.set_size(Some(4096.0), Some(400.0));
+        let attrs = Attrs::new().family(default_text_family());
+        b.set_text(text, &attrs, Shaping::Advanced, None);
+        b.shape_until_scroll(&mut fs, false);
+        let mut total = 0.0f32;
+        for run in b.layout_runs() {
+            for g in run.glyphs {
+                total += g.w;
+            }
+        }
+        total
+    };
+    let mut cache = cache.lock().unwrap();
+    // 缓存上限：虚拟列表等场景可能出现大量不同文本，超限清空（纯函数无副作用，
+    // 仅损失一次重算），避免无界增长。
+    const MAX_CACHE: usize = 4096;
+    if cache.len() >= MAX_CACHE {
+        cache.clear();
+    }
+    cache.insert(key, w);
+    w
+}
+
 /// 对一段文本做真实 shaping 并返回平均字符 advance。
 fn shaping_advance(fs: &mut FontSystem, text: &str, family: Option<&str>, size: f32) -> f32 {
     let mut b = Buffer::new(fs, Metrics::new(size, size * 1.35));
@@ -415,7 +483,7 @@ fn shaping_advance(fs: &mut FontSystem, text: &str, family: Option<&str>, size: 
     b.set_size(Some(4096.0), Some(400.0));
     let attrs = match family {
         Some(f) => Attrs::new().family(Family::Name(f)),
-        None => Attrs::new().family(Family::SansSerif),
+        None => Attrs::new().family(default_text_family()),
     };
     b.set_text(text, &attrs, Shaping::Advanced, None);
     b.shape_until_scroll(fs, false);

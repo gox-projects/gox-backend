@@ -1567,7 +1567,7 @@ impl Renderer {
                 b.set_size(None, None);
                 let attrs = match &t.family {
                     Some(f) => Attrs::new().family(Family::Name(f)),
-                    None => Attrs::new().family(Family::SansSerif),
+                    None => Attrs::new().family(crate::util::default_text_family()),
                 };
                 // font-weight：cosmic-text 按字重挑字形（400=常规 / 700=粗体），
                 // 与 Skia 的 FontStyleBold、Web 的 font-weight 数值语义对齐。
@@ -3033,13 +3033,8 @@ mod parity_tests {
         let t = &dl.texts[0];
         assert_eq!(t.text, "a b", "white-space:normal 折叠空白");
         assert_eq!(t.weight, Some(700), "font-weight 进入 TextDraw");
-        // 近似宽 = (0.56*2 + 1*1空格?) "a b" = a(0.56)+空格(0.56)+b(0.56) = 1.68em*16=26.88
-        let tw = t
-            .text
-            .chars()
-            .map(|c| if c.is_ascii() { 0.56 } else { 1.0 })
-            .sum::<f32>()
-            * t.size;
+        // text-align 定位用真实 advance（与绘制字形同源）。
+        let tw = crate::wrap::text_width_real(&t.text, t.size);
         let want_dx = (100.0 - tw) / 2.0;
         assert!(
             (t.x - want_dx).abs() < 0.5,
