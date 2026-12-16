@@ -1,0 +1,667 @@
+{
+ "viewport": [
+  300,
+  200
+ ],
+ "_comment": "Apple HIG 2025+ 组件视觉对齐场景：token 值取自 gox-core/widgets/apple_theme.go，Web(真实 Web 后端 wasm) vs Rust GPU 像素对比。",
+ "cases": [
+  {
+   "name": "apple-color-system",
+   "scene": {
+    "kind": "div",
+    "props": {
+     "width": "300",
+     "height": "200",
+     "bg": "#ffffff",
+     "padding": "12",
+     "flex-direction": "row",
+     "flex-wrap": "wrap",
+     "align-content": "flex-start",
+     "gap": "4"
+    },
+    "children": [
+     {
+      "kind": "div",
+      "name": "swatch-blue",
+      "props": {
+       "width": "60",
+       "height": "40",
+       "bg": "#0088FF",
+       "border-radius": "4"
+      }
+     },
+     {
+      "kind": "div",
+      "name": "swatch-green",
+      "props": {
+       "width": "60",
+       "height": "40",
+       "bg": "#34C759",
+       "border-radius": "4"
+      }
+     },
+     {
+      "kind": "div",
+      "name": "swatch-red",
+      "props": {
+       "width": "60",
+       "height": "40",
+       "bg": "#FF383C",
+       "border-radius": "4"
+      }
+     },
+     {
+      "kind": "div",
+      "name": "swatch-orange",
+      "props": {
+       "width": "60",
+       "height": "40",
+       "bg": "#FF8D28",
+       "border-radius": "4"
+      }
+     },
+     {
+      "kind": "div",
+      "name": "swatch-yellow",
+      "props": {
+       "width": "60",
+       "height": "40",
+       "bg": "#FFCC00",
+       "border-radius": "4"
+      }
+     },
+     {
+      "kind": "div",
+      "name": "swatch-purple",
+      "props": {
+       "width": "60",
+       "height": "40",
+       "bg": "#CB30E0",
+       "border-radius": "4"
+      }
+     },
+     {
+      "kind": "div",
+      "name": "swatch-pink",
+      "props": {
+       "width": "60",
+       "height": "40",
+       "bg": "#FF2D55",
+       "border-radius": "4"
+      }
+     },
+     {
+      "kind": "div",
+      "name": "swatch-teal",
+      "props": {
+       "width": "60",
+       "height": "40",
+       "bg": "#00C3D0",
+       "border-radius": "4"
+      }
+     },
+     {
+      "kind": "div",
+      "name": "swatch-cyan",
+      "props": {
+       "width": "60",
+       "height": "40",
+       "bg": "#00C0E8",
+       "border-radius": "4"
+      }
+     },
+     {
+      "kind": "div",
+      "name": "swatch-indigo",
+      "props": {
+       "width": "60",
+       "height": "40",
+       "bg": "#6155F5",
+       "border-radius": "4"
+      }
+     },
+     {
+      "kind": "div",
+      "name": "swatch-mint",
+      "props": {
+       "width": "60",
+       "height": "40",
+       "bg": "#00C8B3",
+       "border-radius": "4"
+      }
+     },
+     {
+      "kind": "div",
+      "name": "swatch-gray",
+      "props": {
+       "width": "60",
+       "height": "40",
+       "bg": "#8E8E93",
+       "border-radius": "4"
+      }
+     }
+    ]
+   },
+   "expect": [
+    {
+     "kind": "rect",
+     "bg": "#0088FF",
+     "w": 60,
+     "h": 40,
+     "tol": 1
+    }
+   ]
+  },
+  {
+   "name": "apple-card",
+   "scene": {
+    "kind": "div",
+    "props": {
+     "width": "300",
+     "height": "200",
+     "bg": "#f2f2f7",
+     "padding": "24"
+    },
+    "children": [
+     {
+      "kind": "div",
+      "name": "card",
+      "props": {
+       "width": "220",
+       "height": "100",
+       "bg": "#ffffff",
+       "border-radius": "12",
+       "border": "#ffffff14",
+       "border-width": "0.5",
+       "shadow-color": "#000000",
+       "shadow-offset-x": "0",
+       "shadow-offset-y": "2",
+       "shadow-opacity": "0.2",
+       "shadow-radius": "8"
+      }
+     }
+    ]
+   },
+   "expect": [
+    {
+     "kind": "rect",
+     "bg": "#ffffff",
+     "x": 24,
+     "y": 24,
+     "w": 220,
+     "h": 100,
+     "tol": 2
+    }
+   ]
+  },
+  {
+   "name": "apple-avatar",
+   "scene": {
+    "kind": "div",
+    "props": {
+     "width": "300",
+     "height": "200",
+     "bg": "#f2f2f7",
+     "padding": "20",
+     "flex-direction": "row",
+     "align-items": "flex-start",
+     "gap": "8"
+    },
+    "children": [
+     {
+      "kind": "div",
+      "props": {
+       "bg": "#CB30E0",
+       "border-radius": "50%",
+       "name": "av-purple",
+       "width": "36",
+       "height": "36",
+       "flex-direction": "row",
+       "align-items": "center",
+       "justify-content": "center"
+      },
+      "children": [
+       {
+        "kind": "text",
+        "text": "A",
+        "props": {
+         "font-size": "15",
+         "color": "#ffffff",
+         "font-weight": "bold"
+        }
+       }
+      ]
+     },
+     {
+      "kind": "div",
+      "props": {
+       "bg": "#0088FF",
+       "border-radius": "50%",
+       "name": "av-blue",
+       "width": "36",
+       "height": "36",
+       "flex-direction": "row",
+       "align-items": "center",
+       "justify-content": "center"
+      },
+      "children": [
+       {
+        "kind": "text",
+        "text": "B",
+        "props": {
+         "font-size": "15",
+         "color": "#ffffff",
+         "font-weight": "bold"
+        }
+       }
+      ]
+     },
+     {
+      "kind": "div",
+      "props": {
+       "bg": "#34C759",
+       "border-radius": "50%",
+       "name": "av-green",
+       "width": "36",
+       "height": "36",
+       "flex-direction": "row",
+       "align-items": "center",
+       "justify-content": "center"
+      },
+      "children": [
+       {
+        "kind": "text",
+        "text": "C",
+        "props": {
+         "font-size": "15",
+         "color": "#ffffff",
+         "font-weight": "bold"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "kind": "order",
+     "bgs": [
+      "#CB30E0",
+      "#0088FF",
+      "#34C759"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "apple-badge",
+   "scene": {
+    "kind": "div",
+    "props": {
+     "width": "300",
+     "height": "200",
+     "bg": "#ffffff",
+     "padding": "20",
+     "flex-direction": "column",
+     "gap": "10"
+    },
+    "children": [
+     {
+      "kind": "div",
+      "props": {
+       "bg": "#34C759",
+       "border-radius": "6",
+       "name": "badge-green",
+       "width": "90",
+       "height": "24",
+       "flex-direction": "row",
+       "align-items": "center",
+       "justify-content": "center"
+      },
+      "children": [
+       {
+        "kind": "text",
+        "text": "已发布",
+        "props": {
+         "font-size": "12",
+         "color": "#ffffff"
+        }
+       }
+      ]
+     },
+     {
+      "kind": "div",
+      "props": {
+       "bg": "#FF8D28",
+       "border-radius": "6",
+       "name": "badge-orange",
+       "width": "90",
+       "height": "24",
+       "flex-direction": "row",
+       "align-items": "center",
+       "justify-content": "center"
+      },
+      "children": [
+       {
+        "kind": "text",
+        "text": "草稿",
+        "props": {
+         "font-size": "12",
+         "color": "#ffffff"
+        }
+       }
+      ]
+     },
+     {
+      "kind": "div",
+      "props": {
+       "bg": "#CB30E0",
+       "border-radius": "6",
+       "name": "badge-purple",
+       "width": "90",
+       "height": "24",
+       "flex-direction": "row",
+       "align-items": "center",
+       "justify-content": "center"
+      },
+      "children": [
+       {
+        "kind": "text",
+        "text": "计数",
+        "props": {
+         "font-size": "12",
+         "color": "#ffffff"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "kind": "rect",
+     "bg": "#34C759",
+     "w": 90,
+     "h": 24,
+     "tol": 1
+    }
+   ]
+  },
+  {
+   "name": "apple-buttons",
+   "scene": {
+    "kind": "div",
+    "props": {
+     "width": "300",
+     "height": "200",
+     "bg": "#f2f2f7",
+     "padding": "24",
+     "flex-direction": "column",
+     "gap": "12"
+    },
+    "children": [
+     {
+      "kind": "div",
+      "props": {
+       "bg": "#0088FF",
+       "border-radius": "6",
+       "name": "btn-primary",
+       "width": "200",
+       "height": "40",
+       "flex-direction": "row",
+       "align-items": "center",
+       "justify-content": "center"
+      },
+      "children": [
+       {
+        "kind": "text",
+        "text": "Primary",
+        "props": {
+         "font-size": "13",
+         "color": "#ffffff",
+         "font-weight": "bold"
+        }
+       }
+      ]
+     },
+     {
+      "kind": "div",
+      "props": {
+       "bg": "#FF383C",
+       "border-radius": "6",
+       "name": "btn-danger",
+       "width": "200",
+       "height": "40",
+       "flex-direction": "row",
+       "align-items": "center",
+       "justify-content": "center"
+      },
+      "children": [
+       {
+        "kind": "text",
+        "text": "Delete",
+        "props": {
+         "font-size": "13",
+         "color": "#ffffff",
+         "font-weight": "bold"
+        }
+       }
+      ]
+     },
+     {
+      "kind": "div",
+      "props": {
+       "bg": "#e5e5ea",
+       "border-radius": "6",
+       "name": "btn-secondary",
+       "width": "200",
+       "height": "40",
+       "flex-direction": "row",
+       "align-items": "center",
+       "justify-content": "center"
+      },
+      "children": [
+       {
+        "kind": "text",
+        "text": "Secondary",
+        "props": {
+         "font-size": "13",
+         "color": "#ffffff",
+         "font-weight": "bold"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "kind": "rect",
+     "bg": "#0088FF",
+     "w": 200,
+     "h": 40,
+     "tol": 1
+    }
+   ]
+  },
+  {
+   "name": "apple-typography",
+   "scene": {
+    "kind": "div",
+    "props": {
+     "width": "300",
+     "height": "200",
+     "bg": "#f2f2f7",
+     "padding": "16",
+     "flex-direction": "column",
+     "gap": "4"
+    },
+    "children": [
+     {
+      "kind": "div",
+      "props": {
+       "line-height": "1.2"
+      },
+      "children": [
+       {
+        "kind": "text",
+        "text": "Large Title",
+        "props": {
+         "font-size": "26",
+         "color": "#000000",
+         "font-weight": "bold"
+        }
+       }
+      ]
+     },
+     {
+      "kind": "div",
+      "props": {
+       "line-height": "1.2"
+      },
+      "children": [
+       {
+        "kind": "text",
+        "text": "Title 2",
+        "props": {
+         "font-size": "17",
+         "color": "#000000"
+        }
+       }
+      ]
+     },
+     {
+      "kind": "div",
+      "props": {
+       "line-height": "1.2"
+      },
+      "children": [
+       {
+        "kind": "text",
+        "text": "Body 13pt",
+        "props": {
+         "font-size": "13",
+         "color": "#000000"
+        }
+       }
+      ]
+     },
+     {
+      "kind": "div",
+      "props": {
+       "line-height": "1.2"
+      },
+      "children": [
+       {
+        "kind": "text",
+        "text": "Callout 12pt",
+        "props": {
+         "font-size": "12",
+         "color": "#6e6e73"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "expect": []
+  },
+  {
+   "name": "apple-textfield",
+   "scene": {
+    "kind": "div",
+    "props": {
+     "width": "300",
+     "height": "200",
+     "bg": "#f2f2f7",
+     "padding": "24"
+    },
+    "children": [
+     {
+      "kind": "div",
+      "props": {
+       "bg": "#ffffff",
+       "border-radius": "6",
+       "border": "#d1d1d6",
+       "border-width": "0.5",
+       "name": "textfield",
+       "width": "240",
+       "height": "28",
+       "flex-direction": "row",
+       "align-items": "center",
+       "justify-content": "center"
+      },
+      "children": [
+       {
+        "kind": "text",
+        "text": "项目名称",
+        "props": {
+         "font-size": "13",
+         "color": "#6e6e73"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "kind": "rect",
+     "bg": "#ffffff",
+     "x": 24,
+     "y": 24,
+     "w": 240,
+     "h": 28,
+     "tol": 1
+    }
+   ]
+  },
+  {
+   "name": "apple-panel-nested",
+   "scene": {
+    "kind": "div",
+    "props": {
+     "width": "300",
+     "height": "200",
+     "bg": "#f2f2f7",
+     "padding": "20"
+    },
+    "children": [
+     {
+      "kind": "div",
+      "props": {
+       "width": "260",
+       "height": "140",
+       "bg": "#ffffff",
+       "border-radius": "14",
+       "name": "panel"
+      },
+      "children": [
+       {
+        "kind": "div",
+        "props": {
+         "width": "220",
+         "height": "90",
+         "bg": "#e5e5ea",
+         "border-radius": "10",
+         "name": "nested-card"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "kind": "rect",
+     "bg": "#ffffff",
+     "x": 20,
+     "y": 20,
+     "w": 260,
+     "h": 140,
+     "tol": 2
+    }
+   ]
+  }
+ ]
+}
