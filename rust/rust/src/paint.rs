@@ -681,6 +681,9 @@ pub(crate) fn scrollbar_geometry(
 pub(crate) struct NodeCmds {
     pub(crate) shapes: Vec<ShapeDraw>,
     pub(crate) texts: Vec<TextDraw>,
+    /// 子树内相对索引的绘制命令段（Quad/Text 的索引以本段 shapes/texts 起点为 0）。
+    /// 重放时由 append_cmds 平移到目标 DisplayList 的全局下标。
+    pub(crate) commands: Vec<PaintCommand>,
     pub(crate) hitboxes: Vec<(f32, f32, f32, f32, u64, String, bool, ClipRect, String)>,
     pub(crate) svg_hits: Vec<SvgHitRegion>,
     pub(crate) inputs: Vec<(f32, f32, f32, f32, u64)>,
@@ -689,7 +692,19 @@ pub(crate) struct NodeCmds {
 }
 
 /// 把缓存的指令段按原通道顺序追加进 DisplayList（段复用路径的全部工作）。
+/// commands 段存的是相对索引，此处按当前各池长度平移到全局下标后追加——
+/// 保证缓存命中路径产出的 Paint Order 与全量 emit 逐命令一致。
 pub(crate) fn append_cmds(dl: &mut DisplayList, c: &NodeCmds) {
+    let shape_base = dl.shapes.len();
+    let text_base = dl.texts.len();
+    for cmd in &c.commands {
+        let shifted = match *cmd {
+            PaintCommand::Quad(i) => PaintCommand::Quad(shape_base + i),
+            PaintCommand::Text(i) => PaintCommand::Text(text_base + i),
+            PaintCommand::LayerEnd => PaintCommand::LayerEnd,
+        };
+        dl.commands.push(shifted);
+    }
     dl.shapes.extend(c.shapes.iter().cloned());
     dl.texts.extend(c.texts.iter().cloned());
     dl.hitboxes.extend(c.hitboxes.iter().cloned());
@@ -861,9 +876,31 @@ pub(crate) struct SvgHitRegion {
     pub(crate) pick: std::sync::Arc<crate::svg_pick::SvgPickMap>,
 }
 
+/// 统一绘制序列中的一条命令——Paint Order 的单一表达。
+///
+/// 只持有指向 `DisplayList.shapes` / `texts` 数据池的索引，**不复制绘制数据本体**：
+/// shapes/texts 是按类型分组的数据池（命中测试、CPUI 桥接、inspector 仍按类型检索），
+/// commands 则是它们按真实绘制顺序交错的视图。二者一一对应，N 个 Quad 命令恰好覆盖
+/// 全部 shapes、N 个 Text 命令恰好覆盖全部 texts。
+///
+/// `LayerEnd` 标记 emit 一遍（主树 / scrim / 浮层）结束的位置，语义等价于旧的
+/// layer_ends 边界，但作为命令流内建项，后续 Scheduler 可直接按它切段，无需平行数组。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PaintCommand {
+    /// 一个矩形/图片/canvas/video 图元，索引进 `DisplayList.shapes`。
+    Quad(usize),
+    /// 一段文字，索引进 `DisplayList.texts`。
+    Text(usize),
+    /// 一遍 emit 的结束边界（层标记）。绘制端据此切分 quad→text 交替段。
+    LayerEnd,
+}
+
 pub(crate) struct DisplayList {
     pub(crate) shapes: Vec<ShapeDraw>,
     pub(crate) texts: Vec<TextDraw>,
+    /// 统一绘制序列：emit 遍历顺序交错的 Quad/Text/LayerEnd。
+    /// 是 Paint Order 的单一权威；渲染 Scheduler 阶段 1b 起按此序列执行。
+    pub(crate) commands: Vec<PaintCommand>,
     /// 绘制分层边界：emit 三遍（主树 / scrim / 浮层内容）各自结束后的 shape 累计
     /// 数与 text 累计数。绘制端据此按层交替画 shapes→texts——上层面板的 quad
     /// 画在下层文字之后，天然遮挡，不再需要给下层文字打覆盖掩码。两个数组
@@ -898,6 +935,7 @@ impl Clone for DisplayList {
         Self {
             shapes: self.shapes.clone(),
             texts: self.texts.clone(),
+            commands: self.commands.clone(),
             shape_layer_ends: self.shape_layer_ends.clone(),
             text_layer_ends: self.text_layer_ends.clone(),
             measured: self.measured.clone(),
@@ -916,6 +954,7 @@ impl DisplayList {
         DisplayList {
             shapes: vec![],
             texts: vec![],
+            commands: vec![],
             shape_layer_ends: vec![],
             text_layer_ends: vec![],
             measured: vec![],
@@ -943,6 +982,7 @@ impl DisplayList {
         let mut dl = DisplayList {
             shapes: vec![],
             texts: vec![],
+            commands: vec![],
             shape_layer_ends: vec![],
             text_layer_ends: vec![],
             measured: vec![],
@@ -1918,6 +1958,7 @@ impl DisplayList {
             let m3 = dl.inputs.len();
             let m4 = dl.scrollbars.len();
             let m5 = dl.measured.len();
+            let m7 = dl.commands.len();
             let p = |k: &str| node.props.get(k).map(|s| s.as_str());
             let color = p("color").map(parse_color).unwrap_or(inherited_color);
             let size = p("font-size").and_then(parse_px).unwrap_or(inherited_size);
@@ -2056,6 +2097,7 @@ impl DisplayList {
                         underline: my_tinh.underline,
                         letter_spacing: my_tinh.letter_spacing,
                                 });
+                    dl.commands.push(PaintCommand::Text(dl.texts.len() - 1));
                     // 行盒顶部 + 字号 ≈ 基线（与 glyphon Metrics 口径近似）。
                     let baseline_y = y + size;
                     // text-decoration:line-through：叠加一条删除线矩形，复用 quad 绘制。
@@ -2069,6 +2111,7 @@ impl DisplayList {
                             st.opacity,
                             my_clip,
                         ));
+                        dl.commands.push(PaintCommand::Quad(dl.shapes.len() - 1));
                     }
                     // text-decoration:underline：叠加下划线矩形（基线下方）。
                     if my_tinh.underline && tw > 0.0 {
@@ -2081,6 +2124,7 @@ impl DisplayList {
                             st.opacity,
                             my_clip,
                         ));
+                        dl.commands.push(PaintCommand::Quad(dl.shapes.len() - 1));
                     }
                 }
                 return y + block_h;
@@ -2281,6 +2325,7 @@ impl DisplayList {
                         scale_x: st.transform.scale_x,
                         scale_y: st.transform.scale_y,
                     });
+                    dl.commands.push(PaintCommand::Quad(dl.shapes.len() - 1));
                 }
                 // pointer-events:none：节点自身不作为鼠标目标（仍绘制，后代照常
                 // 命中——CSS 命中语义）；cursor 随命中框透出供宿主切换系统光标。
@@ -2399,6 +2444,15 @@ impl DisplayList {
                         NodeCmds {
                             shapes: dl.shapes[m0..].to_vec(),
                             texts: dl.texts[m1..].to_vec(),
+                            // 全局索引 → 相对本段起点的索引，供 append_cmds 平移重放。
+                            commands: dl.commands[m7..]
+                                .iter()
+                                .map(|c| match *c {
+                                    PaintCommand::Quad(i) => PaintCommand::Quad(i - m0),
+                                    PaintCommand::Text(i) => PaintCommand::Text(i - m1),
+                                    PaintCommand::LayerEnd => PaintCommand::LayerEnd,
+                                })
+                                .collect(),
                             hitboxes: dl.hitboxes[m2..].to_vec(),
                             svg_hits: dl.svg_hits[m6..].to_vec(),
                             inputs: dl.inputs[m3..].to_vec(),
@@ -2447,6 +2501,7 @@ impl DisplayList {
         // 层 0 结束：主树（无浮层时的完整画面）。
         dl.shape_layer_ends.push(dl.shapes.len());
         dl.text_layer_ends.push(dl.texts.len());
+        dl.commands.push(PaintCommand::LayerEnd);
         // 第二遍：遮罩（拦截外部点击）。
         for ov in overlays.iter().filter(|o| is_scrim(o.node)) {
             emit(
@@ -2475,6 +2530,7 @@ impl DisplayList {
         // 层 1 结束：scrim（全屏遮罩，拦截外部点击）。
         dl.shape_layer_ends.push(dl.shapes.len());
         dl.text_layer_ends.push(dl.texts.len());
+        dl.commands.push(PaintCommand::LayerEnd);
         // 第三遍：内容浮层 popover → modal → portal（最上层），按角色分层保证层级稳定。
         for role in ["popover", "modal", "portal"] {
             for ov in overlays.iter().filter(|o| gx_role(o.node) == role) {
@@ -2507,6 +2563,7 @@ impl DisplayList {
         // 「浮层盖住下层文字、浮层文字盖住面板」，无需事后掩码补丁。
         dl.shape_layer_ends.push(dl.shapes.len());
         dl.text_layer_ends.push(dl.texts.len());
+        dl.commands.push(PaintCommand::LayerEnd);
         // 帧结束：淘汰本帧未出现的槽（滚出视口 / 删除的子树）。
         cache.emit.end_frame();
         dl
@@ -3285,6 +3342,99 @@ mod overlay_tests {
         assert_eq!(hit2.4, 2002, "点击空白遮罩区应命中 scrim(2002), 实际 nid={}", hit2.4);
     }
 
+    /// 阶段 1a：统一绘制序列覆盖完整性与层内 Paint Order。
+    /// commands 必须一一覆盖 shapes/texts（Quad 数=shapes、Text 数=texts），
+    /// 恰好 3 个 LayerEnd；主树文字落在层 0、浮层文字落在层 2；浮层面板
+    /// 的 Quad 命令排在浮层文字的 Text 命令之前——这正是旧「quad/text 平行
+    /// 数组」无法表达、阶段 1b Scheduler 要按序列执行的核心顺序语义。
+    #[test]
+    fn command_stream_covers_pools_and_orders_layers() {
+        use crate::binprotocol::NodeType;
+        use crate::scene::SceneNode;
+        let mk_text = |nid: u64, text: &str, left: &str, top: &str| SceneNode {
+            typ: NodeType::Text, kind: "#text".into(), id: String::new(), nid,
+            text: text.into(),
+            props: [("left", left), ("top", top)].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            events: vec![], children: vec![],
+        };
+        let title = mk_text(4002, "主树标题", "20", "20");
+        let panel = hit_node(4003, "popover", &[
+            ("width", "100"), ("height", "60"), ("bg", "#1e1e1ef2"),
+            ("position", "absolute"), ("left", "100"), ("top", "0"),
+        ], &[], vec![mk_text(4004, "浮层内容", "10", "40")]);
+        let root = SceneNode {
+            typ: NodeType::Div, kind: "div".into(), id: String::new(), nid: 4000,
+            text: String::new(), props: std::collections::HashMap::new(),
+            events: vec![], children: vec![title, panel],
+        };
+        let dl = DisplayList::from_scene(&root, 800.0, 600.0, &mut crate::layout::LayoutCache::new());
+
+        // 覆盖完整性：每类命令数恰好等于对应数据池长度。
+        let quad_n = dl.commands.iter().filter(|c| matches!(c, PaintCommand::Quad(_))).count();
+        let text_n = dl.commands.iter().filter(|c| matches!(c, PaintCommand::Text(_))).count();
+        let end_n = dl.commands.iter().filter(|c| matches!(c, PaintCommand::LayerEnd)).count();
+        assert_eq!(quad_n, dl.shapes.len(), "Quad 命令应一一覆盖 shapes");
+        assert_eq!(text_n, dl.texts.len(), "Text 命令应一一覆盖 texts");
+        assert_eq!(end_n, 3, "应有 3 个 LayerEnd 层标记");
+
+        // 索引合法性：每个 Quad/Text 索引都落在对应池范围内。
+        for c in &dl.commands {
+            match *c {
+                PaintCommand::Quad(i) => assert!(i < dl.shapes.len(), "Quad 索引越界: {}", i),
+                PaintCommand::Text(i) => assert!(i < dl.texts.len(), "Text 索引越界: {}", i),
+                PaintCommand::LayerEnd => {}
+            }
+        }
+
+        // 层归属：主树文字(4002)在第一个 LayerEnd 之前，浮层文字(4004)在第二个之后。
+        let first_end = dl.commands.iter().position(|c| matches!(c, PaintCommand::LayerEnd)).unwrap();
+        let second_end = dl.commands[first_end + 1..]
+            .iter().position(|c| matches!(c, PaintCommand::LayerEnd)).unwrap() + first_end + 1;
+        let main_text_pos = dl.commands.iter().position(|c| matches!(c, PaintCommand::Text(i) if dl.texts[*i].id == 4002)).unwrap();
+        let overlay_text_pos = dl.commands.iter().position(|c| matches!(c, PaintCommand::Text(i) if dl.texts[*i].id == 4004)).unwrap();
+        assert!(main_text_pos < first_end, "主树文字应落在层 0");
+        assert!(overlay_text_pos > second_end, "浮层文字应落在层 2");
+
+        // 层内顺序：浮层面板 Quad 必须排在浮层文字 Text 之前（quad 先画→文字后叠加）。
+        let panel_quad_pos = dl.commands[second_end..].iter().position(|c| {
+            matches!(c, PaintCommand::Quad(i) if dl.shapes[*i].bg_present && dl.shapes[*i].alpha >= 0.85)
+        }).map(|p| p + second_end).expect("浮层面板应有 Quad 命令");
+        assert!(panel_quad_pos < overlay_text_pos, "浮层面板 Quad 应排在浮层文字之前");
+    }
+
+    /// 阶段 1a：emit 缓存命中路径产出的 Paint Order 必须与全量 emit 逐命令一致。
+    /// 这是 commands 缓存段「全局索引⇄相对索引」平移正确性的回归锁——若重映射
+    /// 错位，缓存命中帧的文字/图元顺序会与首帧不一致（表现为偶发浮层遮挡错乱）。
+    #[test]
+    fn command_stream_cache_hit_matches_full_emit() {
+        use crate::binprotocol::NodeType;
+        use crate::scene::SceneNode;
+        fn page() -> SceneNode {
+            let text = SceneNode {
+                typ: NodeType::Text, kind: "#text".into(), id: String::new(), nid: 2,
+                text: "hi".into(),
+                props: [("left", "10"), ("top", "10")].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+                events: vec![], children: vec![],
+            };
+            let mut props: std::collections::HashMap<String, String> =
+                [("bg", "#fff"), ("width", "100"), ("height", "40")].iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string())).collect();
+            props.insert("id".into(), "p".into());
+            SceneNode {
+                typ: NodeType::Div, kind: "div".into(), id: "p".into(), nid: 1,
+                text: String::new(), props, events: vec![], children: vec![text],
+            }
+        }
+        let mut cache = crate::layout::LayoutCache::new();
+        let _ = DisplayList::from_scene(&page(), 800.0, 600.0, &mut cache); // rebuild + 存槽
+        let _ = DisplayList::from_scene(&page(), 800.0, 600.0, &mut cache); // miss + 存槽
+        let c = DisplayList::from_scene(&page(), 800.0, 600.0, &mut cache); // hit
+        assert!(cache.emit.hits >= 1, "静态场景应命中 emit 缓存");
+
+        let fresh = DisplayList::from_scene(&page(), 800.0, 600.0, &mut crate::layout::LayoutCache::new());
+        assert_eq!(c.commands.len(), fresh.commands.len(), "缓存命中与全量的命令数应一致");
+        assert_eq!(c.commands, fresh.commands, "缓存命中与全量的绘制序列应逐命令一致");
+    }
 }
 
 #[cfg(test)]
