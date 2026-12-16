@@ -19,6 +19,23 @@ func TestToEditorCommand_Text(t *testing.T) {
 	}
 }
 
+// TestDeleteForwardEndToEnd 验证 DeleteForward 断链修复的下半段：
+// Rust 发出的 delete kind → ToEditorCommand → ConnectedEditor.OnEvent → 文本真删一字。
+// （上半段 lib.rs 用 to_wire(...,"delete") 已由 cargo check 覆盖。）
+func TestDeleteForwardEndToEnd(t *testing.T) {
+	st := widgets.NewEditorState("abc")
+	st.SetCursor(0, 0) // 光标在行首，Delete 应删掉 'a'
+	ed := widgets.NewConnectedEditorWithState(st, nil, widgets.TextCommandEnv{})
+	cmd, ok := ToEditorCommand(InputEvent{Kind: "delete"})
+	if !ok || cmd.Kind != widgets.EditorCmdText || cmd.TextCommand.Kind != "delete" {
+		t.Fatalf("delete 应转成 EditorCmdText/CmdDelete，实际 %+v ok=%v", cmd, ok)
+	}
+	ed.OnEvent(cmd)
+	if got := st.Text(); got != "bc" {
+		t.Fatalf("DeleteForward 应删掉首字符，期望 \"bc\" 实际 %q", got)
+	}
+}
+
 func TestToEditorCommand_Pointer(t *testing.T) {
 	cmd, ok := ToEditorCommand(InputEvent{Kind: "pointer_down", X: 130, Y: 45, Detail: 2})
 	if !ok || cmd.Kind != widgets.EditorCmdPointer || cmd.X != 130 || cmd.Y != 45 || cmd.Detail != 2 {
@@ -28,6 +45,24 @@ func TestToEditorCommand_Pointer(t *testing.T) {
 	cmd, _ = ToEditorCommand(InputEvent{Kind: "pointer_down"})
 	if cmd.Detail != 1 {
 		t.Fatalf("Detail=0 应归一为 1，实际 %d", cmd.Detail)
+	}
+	// pointer_down 带 shift 应透传（供 core 做 Shift+点击扩展选区）
+	cmd, ok = ToEditorCommand(InputEvent{Kind: "pointer_down", X: 10, Y: 20, Mods: "shift"})
+	if !ok || !cmd.Shift {
+		t.Fatalf("pointer_down 的 shift 应透传，实际 %+v", cmd)
+	}
+}
+
+func TestToEditorCommand_PointerDrag(t *testing.T) {
+	// pointer_move → EditorCmdPointerSel（拖拽扩展，坐标透传）
+	cmd, ok := ToEditorCommand(InputEvent{Kind: "pointer_move", X: 130, Y: 46})
+	if !ok || cmd.Kind != widgets.EditorCmdPointerSel || cmd.X != 130 || cmd.Y != 46 {
+		t.Fatalf("pointer_move 应转成 EditorCmdPointerSel，实际 %+v ok=%v", cmd, ok)
+	}
+	// pointer_up → EditorCmdPointerUp（复位 core 拖拽状态机）
+	cmd, ok = ToEditorCommand(InputEvent{Kind: "pointer_up"})
+	if !ok || cmd.Kind != widgets.EditorCmdPointerUp {
+		t.Fatalf("pointer_up 应转成 EditorCmdPointerUp，实际 %+v ok=%v", cmd, ok)
 	}
 }
 

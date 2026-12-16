@@ -10,8 +10,8 @@ package rustbackend
 //	    if cmd, ok := rb.ToEditorCommand(ev); ok { ed.OnEvent(cmd) }
 //	})
 //
-// 事件委托语义：点击命中父容器（绑了 onClick 的节点）后，LineBox 里带
-// data-line 的行盒让 core 用坐标找到真实被点中的行，读行号 + PickColumn 算列。
+// 职责边界：后端只搬运原生事件与坐标，拖拽状态机由 core 的 ConnectedEditor 维护；
+// 后端不持有 dragging，也不替 core 决定选区语义。
 
 import (
 	"strconv"
@@ -20,9 +20,15 @@ import (
 	widgets "github.com/robertpanvip/gox-core/widgets"
 )
 
+// defaultEditorGutterWidth 是编辑器行号槽默认宽度（42px gutter + 8px gap）。
+// 仅当行盒数据未提供 data-gutter 时回退；布局端可在行 div 上加 data-gutter 覆盖，
+// 使主题/缩放/行号位数变化时无需改 core 命中算法。
+const defaultEditorGutterWidth = 50.0
+
 // EditorLineBoxes 返回一个 LineBoxProvider：从窗口的 DebugAllBoxes 快照里筛出
 // gx-editor-row 行盒，class/data-line/x/y/w/h 全部来自渲染端全节点盒。
 // 行号取 data-line（虚拟滚动下真实文档行号），不是可见顺序。
+// data-line 缺失/非法直接跳过，不让错误布局数据伪装成第一行。
 func EditorLineBoxes(win *Window) widgets.LineBoxProvider {
 	return func() []widgets.LineBox {
 		if win == nil {
@@ -35,20 +41,37 @@ func EditorLineBoxes(win *Window) widgets.LineBoxProvider {
 			if !strings.Contains(cls, "gx-editor-row") {
 				continue
 			}
-			hh, _ := h["h"].(float64)
-			ww, _ := h["w"].(float64)
-			if hh <= 0 || ww <= 0 {
+			hh, okH := h["h"].(float64)
+			ww, okW := h["w"].(float64)
+			if !okH || !okW || hh <= 0 || ww <= 0 {
 				continue
 			}
 			x, _ := h["x"].(float64)
 			y, _ := h["y"].(float64)
-			line := 0
-			if s, ok := h["data-line"].(string); ok {
-				if n, err := strconv.Atoi(s); err == nil {
-					line = n
+
+			// data-line 必须存在且能解析为整数，否则跳过此行盒。
+			ls, ok := h["data-line"].(string)
+			if !ok || ls == "" {
+				continue
+			}
+			line, err := strconv.Atoi(ls)
+			if err != nil {
+				continue
+			}
+
+			// 行号槽宽度：优先取 box props 里的 data-gutter，缺省用常量。
+			gutter := defaultEditorGutterWidth
+			if props, ok := h["props"].(map[string]any); ok {
+				if gs, ok := props["data-gutter"].(string); ok {
+					if n, err := strconv.ParseFloat(gs, 64); err == nil && n >= 0 {
+						gutter = n
+					}
 				}
 			}
-			out = append(out, widgets.LineBox{Line: line, X: x, Y: y, W: ww, H: hh})
+
+			out = append(out, widgets.LineBox{
+				Line: line, X: x, Y: y, W: ww, H: hh, GutterWidth: gutter,
+			})
 		}
 		return out
 	}
@@ -60,8 +83,9 @@ func EditorLineBoxes(win *Window) widgets.LineBoxProvider {
 //
 // 覆盖：
 //   - 文本命令（ime_commit/preedit/backspace/delete/key_command）→ EditorCmdText；
-//   - pointer_down → EditorCmdPointer（Detail 连击：1 定位 / 2 选词 / 3 选行）；
-//   - pointer_move + 左键按住 → EditorCmdPointerSel（拖拽扩展选区，由 app 传 dragging）；
+//   - pointer_down → EditorCmdPointer（Detail 连击：1 定位 / 2 选词 / 3 选行，Shift 扩展）；
+//   - pointer_move → EditorCmdPointerSel（拖拽扩展选区，由 core 内部 dragging 状态决定是否消费）；
+//   - pointer_up → EditorCmdPointerUp（复位 core 拖拽状态机）；
 //   - 方向键/Home/End → EditorCmdMove/Word/Home/End（Shift 扩展选区）；
 //   - Enter → EditorCmdNewline，Tab → EditorCmdTab，Ctrl+Enter → EditorCmdRun。
 func ToEditorCommand(ev InputEvent) (widgets.EditorCommand, bool) {
@@ -86,9 +110,15 @@ func ToEditorCommand(ev InputEvent) (widgets.EditorCommand, bool) {
 			Detail: detail,
 			Shift:  shift,
 		}, true
+	case "pointer_move":
+		return widgets.EditorCommand{
+			Kind:  widgets.EditorCmdPointerSel,
+			X:     float64(ev.X),
+			Y:     float64(ev.Y),
+			Shift: shift,
+		}, true
 	case "pointer_up":
-		// 结束拖拽由 app 复位 dragging；这里不产生编辑动作。
-		return widgets.EditorCommand{}, false
+		return widgets.EditorCommand{Kind: widgets.EditorCmdPointerUp}, true
 	case "wheel":
 		return widgets.EditorCommand{}, false // 滚动由 app/渲染端自治
 	case "key":
@@ -99,7 +129,7 @@ func ToEditorCommand(ev InputEvent) (widgets.EditorCommand, bool) {
 }
 
 // keyToEditorCommand 把非文本 key 事件转成编辑器移动/换行/运行命令。
-// Ctrl+A/C/V/X/Z/Y、Escape、Backspace、Delete 已由 Rust 归一为 key_command，
+// Ctrl+A/C/V/X/Z/Y、Escape、Backspace、Delete 已由 Rust 归一为 key_command/delete，
 // 走 EditorCmdText 分支；这里只处理剩下的导航键与应用命令。
 func keyToEditorCommand(ev InputEvent, shift, ctrl bool) (widgets.EditorCommand, bool) {
 	key := strings.ToLower(ev.Text)

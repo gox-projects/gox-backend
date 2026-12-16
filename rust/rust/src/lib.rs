@@ -1668,7 +1668,11 @@ impl winit::application::ApplicationHandler<GxEvent> for WinitApp {
                     Some(text_input::SemanticKey::Delete) => {
                         self.text_input.ensure_session("");
                         if let Some(ev) = self.text_input.on_semantic_key(text_input::SemanticKey::Delete) {
-                            let wire = text_input::to_wire(&ev, "key_command");
+                            // 明确用 delete kind（与 backspace 对称）：to_wire 对 DeleteForward
+                            // 会把 event 置空，若包成 key_command 会导致 Go 侧 Command 为空、
+                            // applyKeyCommand 落到 default 而不删除。delete kind 直接命中
+                            // ToTextCommand 的 case 与 ApplyTextCommand 的 CmdDelete。
+                            let wire = text_input::to_wire(&ev, "delete");
                             fire(&self.cb, &self.cb_ctx, &wire.to_json());
                         }
                     }
