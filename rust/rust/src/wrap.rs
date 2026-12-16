@@ -73,13 +73,33 @@ fn no_line_end(ch: char) -> bool {
     matches!(ch, '(' | '[' | '{' | '<' | '「' | '『' | '（' | '【' | '《')
 }
 
+/// 超长英文单词在行宽不足时是否允许逐字符硬断。
+///
+/// 对齐 CSS：`word-break:break-all` 与 `overflow-wrap:break-word|anywhere` 允许
+/// 硬断；默认 `word-break:normal` + `overflow-wrap:normal` 时整词溢出不折行
+/// （浏览器实测）。CJK 逐字断走独立的 `can_break_after`，不受此开关影响。
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub(crate) enum LongWordBreak {
+    /// 超长英文词不硬断，整词成一行（CSS 默认 word-break:normal）。
+    #[default]
+    Keep,
+    /// 超长英文词在任意字符处硬断（break-all / overflow-wrap:break-word）。
+    Break,
+}
+
 /// 把（已按 white-space 折叠的）文本按可用宽度折成若干行。
 ///
 /// - `max_width <= 0` 或 `nowrap=true`：不自动折行，只按显式 `\n` 切分。
 /// - 断行规则：CJK 逐字可断、英文按空白断；标点避头尾（闭标点不居行首、
-///   开括号不居行尾）；英文长单词超过行宽时退化为逐字断（浏览器 break-word 行为）。
+///   开括号不居行尾）；超长英文词按 `long_word_break` 决定是否硬断。
 /// - 返回的每行都不含 `\n`；入参 `\n` 一律作为硬换行保留。
-pub(crate) fn wrap_text(text: &str, size: f32, max_width: f32, nowrap: bool) -> Vec<String> {
+pub(crate) fn wrap_text(
+    text: &str,
+    size: f32,
+    max_width: f32,
+    nowrap: bool,
+    long_word_break: LongWordBreak,
+) -> Vec<String> {
     // 空文本 0 行：空 dynChild（如 form-field-error 无错误时）不应占一行
     // 行盒，否则每个空错误槽都多出 1.35×size 的隐形高度（CSS 空元素语义
     // 高度为 0；GPUI 端空文本节点高度为 0，此前两端不一致，widget-showcase
@@ -94,7 +114,7 @@ pub(crate) fn wrap_text(text: &str, size: f32, max_width: f32, nowrap: bool) -> 
             out.push(hard_line.to_string());
             continue;
         }
-        out.extend(wrap_line(hard_line, size, max_width));
+        out.extend(wrap_line(hard_line, size, max_width, long_word_break));
     }
     out
 }
@@ -115,6 +135,7 @@ pub(crate) fn resolve_wrap_lines(
     size: f32,
     box_width: f32,
     nowrap: bool,
+    long_word_break: LongWordBreak,
 ) -> Vec<String> {
     if let Some((cached, cached_nowrap)) = measured {
         // 缓存有效：非空且 nowrap 口径一致（避免继承链变化导致误用）。
@@ -122,14 +143,14 @@ pub(crate) fn resolve_wrap_lines(
             return cached.to_vec();
         }
     }
-    wrap_text(text, size, box_width, nowrap)
+    wrap_text(text, size, box_width, nowrap, long_word_break)
 }
 
 /// 对单个硬行做宽度折行。贪心累加字符，在最后一个合法断点处切分。
 ///
 /// 行尾空白按 CSS 规则丢弃（不占宽、不成行）；断点分两类：空格后（英文按词）
 /// 与 CJK 字符后（逐字）；禁则处理让闭标点跟随前文、开括号跟随后文。
-fn wrap_line(line: &str, size: f32, max_width: f32) -> Vec<String> {
+fn wrap_line(line: &str, size: f32, max_width: f32, long_word_break: LongWordBreak) -> Vec<String> {
     if line.is_empty() {
         return vec![String::new()];
     }
@@ -152,8 +173,15 @@ fn wrap_line(line: &str, size: f32, max_width: f32) -> Vec<String> {
             // 同一文本两条浮点路径在末位可能差 1 ULP——不加容差会把恰好填满
             // 行宽的最后一个字符挤到下一行（实测踩坑："CLEAR"→"CLEA\nR"）。
             if width + cw > max_width + 0.001 && i > start {
-                // 超宽：优先用 last_break，否则在 i 处硬断（超长英文单词逐字断）。
-                cut = Some(last_break.filter(|&b| b > start).unwrap_or(i));
+                // 超宽：优先用合法断点；无断点则是超长英文词——
+                // Keep 时整词成一行（不切，浏览器 word-break:normal 溢出行为），
+                // Break 时在 i 处逐字硬断（break-all / overflow-wrap:break-word）。
+                if let Some(b) = last_break.filter(|&b| b > start) {
+                    cut = Some(b);
+                } else if long_word_break == LongWordBreak::Break {
+                    cut = Some(i);
+                }
+                // Keep 且无断点：cut 保持 None → 剩余整词成一行。
                 break;
             }
 
@@ -217,20 +245,34 @@ mod tests {
     use super::*;
 
     fn w(text: &str, size: f32, max: f32) -> Vec<String> {
-        wrap_text(text, size, max, false)
+        wrap_text(text, size, max, false, LongWordBreak::Break)
     }
 
     #[test]
     fn explicit_newline_always_splits() {
         assert_eq!(w("a\nb", 10.0, 0.0), vec!["a", "b"]);
-        assert_eq!(wrap_text("a\nb", 10.0, 1000.0, true), vec!["a", "b"]);
+        assert_eq!(wrap_text("a\nb", 10.0, 1000.0, true, LongWordBreak::Break), vec!["a", "b"]);
         assert_eq!(w("a\n\nb", 10.0, 0.0), vec!["a", "", "b"]);
     }
 
     #[test]
     fn nowrap_keeps_single_line() {
-        assert_eq!(wrap_text("a b c", 10.0, 1.0, true), vec!["a b c"]);
+        assert_eq!(wrap_text("a b c", 10.0, 1.0, true, LongWordBreak::Break), vec!["a b c"]);
         assert_eq!(w("a b c", 10.0, 0.0), vec!["a b c"]);
+    }
+
+    #[test]
+    fn long_word_break_matches_css_semantics() {
+        // 超长英文词：Keep(word-break:normal) 整词一行；Break(break-all/break-word) 逐字断。
+        let text = "abcdefghij";
+        let keep = wrap_text(text, 10.0, 40.0, false, LongWordBreak::Keep);
+        let brk = wrap_text(text, 10.0, 40.0, false, LongWordBreak::Break);
+        assert_eq!(keep, vec!["abcdefghij"], "normal 时长词不硬断");
+        assert!(brk.len() > 1, "break-all/break-word 时长词逐字断成多行");
+        assert_eq!(brk.join(""), text, "硬断不丢字符");
+        // CJK 逐字断不受 long_word_break 影响（Keep 也应折行）。
+        let cjk = wrap_text("中文测试文字", 10.0, 25.0, false, LongWordBreak::Keep);
+        assert!(cjk.len() > 1, "CJK 在 Keep 下仍逐字折行");
     }
 
     #[test]
@@ -305,7 +347,7 @@ mod tests {
     #[test]
     fn resolve_wrap_prefers_measured_cache() {
         // 负对照：无缓存时按盒宽 110 重折 → 2 行（这正是 bug 表现）。
-        let by_box = resolve_wrap_lines(None, "GoX Counter", 18.0, 110.0, false);
+        let by_box = resolve_wrap_lines(None, "GoX Counter", 18.0, 110.0, false, LongWordBreak::Break);
         assert_eq!(
             by_box,
             vec!["GoX".to_string(), "Counter".to_string()],
@@ -315,7 +357,7 @@ mod tests {
         // 有 measure 缓存（按 avail 折的 1 行）→ 必须采纳，不再重折。
         let cached = vec!["GoX Counter".to_string()];
         let resolved =
-            resolve_wrap_lines(Some((&cached, false)), "GoX Counter", 18.0, 110.0, false);
+            resolve_wrap_lines(Some((&cached, false)), "GoX Counter", 18.0, 110.0, false, LongWordBreak::Break);
         assert_eq!(resolved, cached, "缓存存在时应原样复用 measure 的折行结果");
         assert_eq!(resolved.len(), 1, "采纳缓存后保持 1 行，不会被裁剪");
     }
@@ -323,7 +365,7 @@ mod tests {
     /// 缓存缺失（early-return 路径）时兜底按盒宽重折，保持旧行为。
     #[test]
     fn resolve_wrap_falls_back_when_no_cache() {
-        let resolved = resolve_wrap_lines(None, "GoX Counter", 18.0, 464.0, false);
+        let resolved = resolve_wrap_lines(None, "GoX Counter", 18.0, 464.0, false, LongWordBreak::Break);
         assert_eq!(resolved, vec!["GoX Counter".to_string()], "宽盒兜底仍 1 行");
     }
 
@@ -332,7 +374,7 @@ mod tests {
     fn resolve_wrap_rejects_stale_nowrap_cache() {
         let cached = vec!["GoX Counter".to_string()];
         // 缓存 nowrap=true 但当前 nowrap=false → 口径不符，回退按盒宽重折。
-        let resolved = resolve_wrap_lines(Some((&cached, true)), "GoX Counter", 18.0, 110.0, false);
+        let resolved = resolve_wrap_lines(Some((&cached, true)), "GoX Counter", 18.0, 110.0, false, LongWordBreak::Break);
         assert_eq!(
             resolved,
             vec!["GoX".to_string(), "Counter".to_string()],

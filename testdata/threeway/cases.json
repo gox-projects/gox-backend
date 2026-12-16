@@ -2069,6 +2069,99 @@
           "tol": 2
         }
       ]
+    },
+    {
+      "name": "word-break-normal",
+      "scene": {
+        "kind": "div",
+        "children": [
+          {
+            "kind": "div",
+            "props": {
+              "width": "40",
+              "white-space": "normal",
+              "word-break": "normal"
+            },
+            "children": [
+              {
+                "kind": "text",
+                "text": "abcdefghij"
+              }
+            ],
+            "name": "wb"
+          }
+        ]
+      },
+      "expect": [
+        {
+          "kind": "style",
+          "name": "wb",
+          "prop": "word-break",
+          "value": "normal"
+        }
+      ]
+    },
+    {
+      "name": "word-break-all",
+      "scene": {
+        "kind": "div",
+        "children": [
+          {
+            "kind": "div",
+            "props": {
+              "width": "40",
+              "white-space": "normal",
+              "word-break": "break-all"
+            },
+            "children": [
+              {
+                "kind": "text",
+                "text": "abcdefghij"
+              }
+            ],
+            "name": "wb"
+          }
+        ]
+      },
+      "expect": [
+        {
+          "kind": "style",
+          "name": "wb",
+          "prop": "word-break",
+          "value": "break-all"
+        }
+      ]
+    },
+    {
+      "name": "overflow-wrap-break-word",
+      "scene": {
+        "kind": "div",
+        "children": [
+          {
+            "kind": "div",
+            "props": {
+              "width": "40",
+              "white-space": "normal",
+              "overflow-wrap": "break-word"
+            },
+            "children": [
+              {
+                "kind": "text",
+                "text": "abcdefghij"
+              }
+            ],
+            "name": "wb"
+          }
+        ]
+      },
+      "expect": [
+        {
+          "kind": "style",
+          "name": "wb",
+          "prop": "overflow-wrap",
+          "value": "break-word"
+        }
+      ]
     }
   ]
 }

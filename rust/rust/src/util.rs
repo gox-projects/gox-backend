@@ -13,6 +13,8 @@ pub(crate) struct TextMeasure {
     pub(crate) nowrap: bool,
     /// letter-spacing 字间距（像素）。measure 口径：宽度 = Σ字符 advance + (字符数-1)×spacing。
     pub(crate) letter_spacing: f32,
+    /// 超长英文单词行宽不足时是否逐字硬断（word-break/overflow-wrap，CSS 继承）。
+    pub(crate) long_word_break: crate::wrap::LongWordBreak,
     /// measure 阶段算出的折行结果，供绘制端复用（根治 Issue 2：绘制端若用文本
     /// 自身盒宽重新折行，会与 measure 的 avail.width 口径不一致——差 0.88px
     /// 即可把 1 行折成 2 行、第二行溢出被裁剪、整段文字消失）。由 measure_text
@@ -44,7 +46,13 @@ pub(crate) fn measure_text(
         taffy::style::AvailableSpace::Definite(w) if w > 0.0 => w,
         _ => 0.0,
     };
-    let lines = crate::wrap::wrap_text(&c.text, c.size, max_width, c.nowrap);
+    let lines = crate::wrap::wrap_text(
+        &c.text,
+        c.size,
+        max_width,
+        c.nowrap,
+        c.long_word_break,
+    );
     // 每行宽度 = Σ字符 advance + (该行字符数-1)×letter-spacing（CSS/cosmic 同口径，
     // 最后一字后不加）。取最长行作为测量宽度，行数由 wrap_text 统一决定。
     let line_w = lines
@@ -544,6 +552,7 @@ mod measure_tests {
             line_height: 0.0,
             nowrap: false,
             letter_spacing: 0.0,
+            long_word_break: crate::wrap::LongWordBreak::Keep,
             wrapped: Vec::new(),
         }
     }
@@ -585,7 +594,9 @@ mod measure_tests {
             },
             Some(&mut c2),
         );
-        assert_eq!(c2.wrapped.len(), 3, "窄盒应折成多行");
+        // word-break:normal（默认）：英文整词不硬断，"GoX"/"Counter" 各一行（2 行），
+        // 与浏览器一致；旧版硬断长词口径才得 3 行。
+        assert_eq!(c2.wrapped.len(), 2, "窄盒应折成多行（整词）");
         assert_eq!(c2.wrapped.concat(), "GoXCounter", "折行不得丢字符");
         assert!(sz2.height > sz.height, "多行高度应大于一行");
     }

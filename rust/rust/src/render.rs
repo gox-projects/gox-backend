@@ -4355,7 +4355,9 @@ mod frame_text_tests {
     #[test]
     fn multiline_wrapped_text_renders_all_lines() {
         let Some(mut r) = make_renderer() else { return };
-        assert!(r.apply_frame(&encode_text_frame("AAAAAAAABBBBBBBBBBBB")));
+        // 用带空格的文本保证 word-break:normal（默认整词不硬断）下仍会折成多行，
+        // 维持本用例"折行文本两行都可见"的意图。
+        assert!(r.apply_frame(&encode_text_frame("AAAA BBBB CCCC")));
         let (f, t) = r.prepare().expect("prepare");
         assert_eq!(t.specs.len(), 1);
         // 临时诊断：specs 几何 + shaped buffer 的行/字形分布。

@@ -518,6 +518,19 @@ pub fn white_space_nowrap(v: &str) -> bool {
     matches!(v.trim().to_ascii_lowercase().as_str(), "nowrap" | "pre")
 }
 
+/// 解析超长英文单词是否允许逐字符硬断（CSS 继承属性 word-break / overflow-wrap）。
+/// - `word-break:break-all` → 允许；`word-break:normal|keep-all` → 不允许。
+/// - `overflow-wrap:break-word|anywhere` → 允许；`overflow-wrap:normal` → 不允许。
+/// - `word-wrap` 是 overflow-wrap 的旧别名，同义。
+/// 返回 None 表示该键未声明（走继承）；Some(true)=Break / Some(false)=Keep。
+pub fn long_word_break_of(v: &str) -> Option<bool> {
+    match v.trim().to_ascii_lowercase().as_str() {
+        "break-all" | "break-word" | "anywhere" => Some(true),
+        "normal" | "keep-all" => Some(false),
+        _ => None,
+    }
+}
+
 /// 报告 text-decoration / text-decoration-line 值是否含删除线（line-through）。
 /// 大小写不敏感，支持空格分隔多值（如 "underline line-through"）；与 Skia 端
 /// hasStrikethrough、Web 浏览器原生语义一致。

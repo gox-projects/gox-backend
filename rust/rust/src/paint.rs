@@ -744,6 +744,9 @@ const EMIT_INHERIT_PROPS: &[&str] = &[
     "overflow",
     "overflow-x",
     "overflow-y",
+    "word-break",
+    "overflow-wrap",
+    "word-wrap",
 ];
 
 /// 裁剪矩形的哈希摘要（emit 缓存签名用：裁剪变化必须使子树缓存失效）。
@@ -1162,6 +1165,8 @@ impl DisplayList {
             underline: bool,
             /// letter-spacing 字间距（像素，CSS 继承属性）。绘制端换算成 EM 传给 cosmic-text。
             letter_spacing: f32,
+            /// 超长英文单词是否逐字硬断（word-break / overflow-wrap，CSS 继承属性）。
+            long_word_break: crate::wrap::LongWordBreak,
         }
 
         impl TextInherit {
@@ -1195,6 +1200,18 @@ impl DisplayList {
                     .get("letter-spacing")
                     .and_then(|s| crate::style::parse_px(s))
                     .unwrap_or(parent.letter_spacing);
+                // word-break / overflow-wrap（含 word-wrap 别名）均为 CSS 继承属性，
+                // 任一声明 Break 则允许硬断；全部声明但都非 Break 则 Keep；未声明继承父。
+                let declared_lwb = ["word-break", "overflow-wrap", "word-wrap"]
+                    .iter()
+                    .filter_map(|k| props.get(*k).and_then(|s| crate::style::long_word_break_of(s)));
+                let long_word_break = if declared_lwb.clone().any(|b| b) {
+                    crate::wrap::LongWordBreak::Break
+                } else if declared_lwb.count() > 0 {
+                    crate::wrap::LongWordBreak::Keep
+                } else {
+                    parent.long_word_break
+                };
                 Self {
                     weight: crate::style::font_weight_from_props(props).or(parent.weight),
                     align: props
@@ -1215,6 +1232,7 @@ impl DisplayList {
                         .get("white-space")
                         .map(|s| crate::style::white_space_nowrap(s))
                         .unwrap_or(parent.nowrap),
+                    long_word_break,
                     // text-decoration / text-decoration-line（含 RN textDecorationLine）
                     // 为 CSS 继承属性；父节点声明时子节点继承。
                     strikethrough: ["text-decoration", "text-decoration-line"]
@@ -1313,6 +1331,7 @@ impl DisplayList {
                             line_height: my_tinh.line_h,
                             nowrap: my_tinh.nowrap,
                             letter_spacing: my_tinh.letter_spacing,
+                            long_word_break: my_tinh.long_word_break,
                             wrapped: Vec::new(),
                         },
                     )
@@ -2038,8 +2057,14 @@ impl DisplayList {
                     .taffy
                     .get_node_context(tnode)
                     .map(|mc| (mc.wrapped.as_slice(), mc.nowrap));
-                let lines =
-                    crate::wrap::resolve_wrap_lines(measured, &folded, size, w, my_tinh.nowrap);
+                let lines = crate::wrap::resolve_wrap_lines(
+                    measured,
+                    &folded,
+                    size,
+                    w,
+                    my_tinh.nowrap,
+                    my_tinh.long_word_break,
+                );
                 let text = lines.join("\n");
                 let multiline = lines.len() > 1;
                 // text-align 居中/右对齐的 text 宽度：取最长行的真实 advance

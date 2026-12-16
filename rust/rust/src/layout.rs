@@ -68,10 +68,13 @@ const LAYOUT_PROPS: &[&str] = &[
     "overflow",
     "overflow-x",
     "overflow-y",
-    // 文本测量输入（TextMeasure：text + size + line_height + 折叠语义）
+    // 文本测量输入（TextMeasure：text + size + line_height + 折叠语义 + 长词断行）
     "font-size",
     "line-height",
     "white-space",
+    "word-break",
+    "overflow-wrap",
+    "word-wrap",
     // 浮层定位（scan 第二遍）：角色判定影响 position:absolute 与锚点定位
     "gx-role",
     "gx-anchor",
