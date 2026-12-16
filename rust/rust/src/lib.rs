@@ -25,6 +25,9 @@ mod background;
 mod binprotocol;
 mod canvas;
 mod canvas_bitmap;
+/// 真实字形栅格化 + 字形 Atlas（glyphon 替换 · 阶段 B.2）。
+/// 产出 TexUpload + GlyphPlacement 注入统一绘制序列，不依赖 wgpu/glyphon 主路径。
+mod glyph_atlas;
 mod image;
 mod inspector_overlay;
 mod layout;

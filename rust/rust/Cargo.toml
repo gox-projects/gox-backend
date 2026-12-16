@@ -18,7 +18,12 @@ tiny-skia = "0.11"
 # 平台无关 raw handle（SurfaceProvider trait 返回值；wgpu 25 同版本传递依赖）
 raw-window-handle = "0.6"
 glyphon = "0.12"
-cosmic-text = "0.14"
+# 文字栈提为直接依赖：与 glyphon 0.12 内部同款 cosmic-text 0.19 + swash 0.2.10
+# （两者已在 Cargo.lock）。原 0.14 直依赖几乎未用（仅经 glyphon 重导出引用 Align），
+# 统一到 0.19 后：栅格化口径与 glyphon 像素级一致，且为最终移除 glyphon 铺路。
+# glyph_atlas.rs 用 SwashCache 栅格化真实字形 → coverage/彩色位图 → Prim::Glyph。
+cosmic-text = "0.19"
+swash = "0.2.10"
 pollster = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
