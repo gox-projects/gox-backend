@@ -172,6 +172,9 @@ func main() {
 
 	win.BindApp(app)
 
+	// 连击 tracker：400ms 同点位累计 pointer_down，供 Input 双击选词/三击选行。
+	inputHit := rb.NewHitTranslator()
+
 	win.SetDispatcher(func(ev rb.InputEvent) {
 		// 真实鼠标移入/移出 → onMouseEnter/onMouseLeave（Tooltip 等 hover 组件依赖）。
 		rb.DispatchHoverEvent(app.Instance().Root(), ev)
@@ -179,9 +182,9 @@ func main() {
 		if applyTextCommand(app, func() string { return name() }, ev) {
 			return
 		}
-		// Input 指针命中：字级命中（hit_node_id 反查实例 + char_index 精准定位）。
+		// Input 指针命中：字级命中（hit_node_id 反查实例 + char_index 精准定位）+ 连击选词/选行。
 		// 命中落到哪个输入框由渲染层回传的节点 id 决定，避免多输入框跨框错配。
-		if hit, ok := rb.ToInputHit(ev); ok {
+		if hit, ok := inputHit.ToInputHit(ev); ok {
 			if widgets.ApplyInputHit(app.Instance().Root(), hit) {
 				return
 			}
