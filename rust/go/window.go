@@ -286,6 +286,7 @@ func (ev inputEvent) toPublic() InputEvent {
 		PathID: ev.PathID,
 		CharIndex: charIndexFromWire(ev.CharIndex),
 		HitNodeID: ev.HitNodeID,
+		HitOwnerID: ev.HitOwnerID,
 		HitProbe:  hitProbeFromWire(ev.HitProbe),
 	}
 }
@@ -829,6 +830,10 @@ type InputEvent struct {
 	// core 据此沿祖先链反查命中的是哪个 Input 实例，解决多输入框跨框错配。
 	// 空串表示未提供（编辑器/老 wire/非文本命中）。
 	HitNodeID string `json:"hit_node_id,omitempty"`
+
+	// HitOwnerID 是命中文本所属的编辑器行节点 id（data-line 的 gx-editor-row），
+	// core 与几何命中行盒 nid 比对做归属校验；空串/"0"=非编辑器行/老 wire。
+	HitOwnerID string `json:"hit_owner_id,omitempty"`
 
 	// HitProbe 表示本次 pointer 事件由渲染层做过字级命中探测（新后端恒 true）。
 	// core 据此决定反查不到 Input 时是否回退焦点：仅老 wire（false）回退。

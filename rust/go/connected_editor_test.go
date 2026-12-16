@@ -102,3 +102,45 @@ func TestEditorLineBoxes_Nil(t *testing.T) {
 		t.Fatal("nil window 应返回空的 LineBoxProvider")
 	}
 }
+
+// TestToEditorCommand_HitOwner 验证字级命中归属字段透传到 EditorCommand：
+// core 用它做 NodeID+CharIndex 绑定校验，任何一层漏拷都会让校验失效。
+func TestToEditorCommand_HitOwner(t *testing.T) {
+	cmd, ok := ToEditorCommand(InputEvent{
+		Kind: "pointer_down", X: 10, Y: 20, CharIndex: 3,
+		HitNodeID: "42", HitOwnerID: "11", HitProbe: true,
+	})
+	if !ok {
+		t.Fatal("pointer_down 应转成 EditorCommand")
+	}
+	if cmd.HitNodeID != "42" || cmd.HitOwnerID != "11" || !cmd.HitProbed {
+		t.Fatalf("命中归属字段未透传: node=%q owner=%q probe=%v", cmd.HitNodeID, cmd.HitOwnerID, cmd.HitProbed)
+	}
+	// pointer_move 同样透传（拖拽时归属校验也生效）
+	cmd, ok = ToEditorCommand(InputEvent{
+		Kind: "pointer_move", CharIndex: 5, HitOwnerID: "9", HitProbe: true,
+	})
+	if !ok || cmd.HitOwnerID != "9" || !cmd.HitProbed {
+		t.Fatalf("pointer_move 归属字段未透传: %+v ok=%v", cmd, ok)
+	}
+}
+
+// TestNodeIDFromBox 验证 debug box 的 nid（JSON 数字→float64 / 字符串）归一成十进制串，
+// 避免 "17.0" 这种串导致与 wire 的 "17" 比对失败。
+func TestNodeIDFromBox(t *testing.T) {
+	cases := []struct {
+		in   any
+		want string
+	}{
+		{float64(17), "17"},
+		{float64(0), ""},
+		{int(9), "9"},
+		{"42", "42"},
+		{nil, ""},
+	}
+	for _, c := range cases {
+		if got := nodeIDFromBox(c.in); got != c.want {
+			t.Errorf("nodeIDFromBox(%v)=%q，期望 %q", c.in, got, c.want)
+		}
+	}
+}

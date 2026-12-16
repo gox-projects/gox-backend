@@ -2159,16 +2159,41 @@ impl Renderer {
         (specs, text_spec_map)
     }
 
-    /// 点击命中 → 生成 click 事件 JSON
+    /// 求文本节点 nid 沿祖先链最近的「编辑器行」节点 nid（带 data-line 的 gx-editor-row）。
+    /// 普通 Text / 单行 Input 文本没有该祖先，返回 0；core 据此拒绝跨编辑器/跨节点的
+    /// 字级命中结果参与编辑器光标定位（Editor 的 NodeID+CharIndex 归属绑定）。
+    fn editor_row_owner_nid(&self, nid: u64) -> u64 {
+        fn walk(n: &crate::scene::SceneNode, target: u64, owner: u64) -> Option<u64> {
+            // 沿路径记录最近的 data-line 祖先；到目标节点时带回其所属行节点 nid。
+            let cur_owner = if n.props.contains_key("data-line") { n.nid } else { owner };
+            if n.nid == target {
+                return Some(cur_owner);
+            }
+            for c in &n.children {
+                if let Some(v) = walk(c, target, cur_owner) {
+                    return Some(v);
+                }
+            }
+            None
+        }
+        self.scene
+            .as_ref()
+            .and_then(|root| walk(root, nid, 0))
+            .unwrap_or(0)
+    }
+
     /// 字级命中：给定点击坐标，找包含该点的最小文本节点，用其逐 cluster 实测
-    /// 边界二分出「点到第几个字」的 rune 列。返回 (文本节点 nid, rune 列)。
+    /// 边界二分出「点到第几个字」的 rune 列。
+    /// 返回 (文本节点 nid, rune 列, 所属编辑器行节点 nid)。
+    /// 第三项由 editor_row_owner_nid 沿祖先求出；0 表示命中文本不属于任何编辑器行
+    /// （普通 Text / 单行 Input），core 不得把它的字级列用到编辑器光标定位。
     ///
     /// 文本节点即 display.texts 里的 TextDraw（编辑器每行一个 gx-code-line span，
     /// 单行输入框一个文本段），命中表在 shape 时顺带导出、与绘制同源。
     /// 回传 rune 列而非 cluster 序号：emoji(ZWJ) 一个 cluster 占多 rune，
     /// 只有 rune 列能直接作为 core 光标/选区位置，避免 emoji 之后整体错位。
     /// 命中失败返回 None，core 回退旧的两档估算路径。
-    pub fn hit_char_index(&self, x: f32, y: f32) -> Option<(u64, i32)> {
+    pub fn hit_char_index(&self, x: f32, y: f32) -> Option<(u64, i32, u64)> {
         let mut best: Option<(f32, f32, u64, &crate::util::ClusterHitTable)> = None;
         for t in &self.display.texts {
             let entry = match self.glyph_cache.get(&t.id) {
@@ -2204,7 +2229,8 @@ impl Renderer {
         let local_x = (x - left).max(0.0);
         let cluster = crate::util::cluster_pick_x(&hit.xs, local_x);
         let rune_col = hit.rune_cols.get(cluster).copied().unwrap_or(0);
-        Some((nid, rune_col))
+        let owner_nid = self.editor_row_owner_nid(nid);
+        Some((nid, rune_col, owner_nid))
     }
 
     pub fn hit_click(&self, x: f32, y: f32) -> Option<InputEvent> {

@@ -69,11 +69,38 @@ func EditorLineBoxes(win *Window) widgets.LineBoxProvider {
 				}
 			}
 
+			// 行盒节点 nid（gx-editor-row 的 nid）→ 十进制串，供 core 与字级命中的
+			// EditorCommand.HitOwnerID 做归属校验。debug box 的 nid 是 JSON 数字
+			// （反序列化为 float64），用 %d 转整避免 "17.0" 这种串。
+			nodeID := nodeIDFromBox(h["nid"])
+
 			out = append(out, widgets.LineBox{
 				Line: line, X: x, Y: y, W: ww, H: hh, GutterWidth: gutter,
+				NodeID: nodeID,
 			})
 		}
 		return out
+	}
+}
+
+// nodeIDFromBox 把 debug box 的 nid 字段（JSON 数字/字符串）归一成十进制串。
+// 缺失或非法返回空串——core 处 NodeID 为空时归属校验降级为仅看命中，不误伤。
+func nodeIDFromBox(v any) string {
+	switch n := v.(type) {
+	case float64:
+		if n <= 0 {
+			return ""
+		}
+		return strconv.FormatUint(uint64(n), 10)
+	case int:
+		if n <= 0 {
+			return ""
+		}
+		return strconv.Itoa(n)
+	case string:
+		return n
+	default:
+		return ""
 	}
 }
 
@@ -104,20 +131,26 @@ func ToEditorCommand(ev InputEvent) (widgets.EditorCommand, bool) {
 			detail = 1
 		}
 		return widgets.EditorCommand{
-			Kind:      widgets.EditorCmdPointer,
-			X:         float64(ev.X),
-			Y:         float64(ev.Y),
-			Detail:    detail,
-			Shift:     shift,
-			CharIndex: ev.CharIndex,
+			Kind:       widgets.EditorCmdPointer,
+			X:          float64(ev.X),
+			Y:          float64(ev.Y),
+			Detail:     detail,
+			Shift:      shift,
+			CharIndex:  ev.CharIndex,
+			HitNodeID:  ev.HitNodeID,
+			HitOwnerID: ev.HitOwnerID,
+			HitProbed:  ev.HitProbe,
 		}, true
 	case "pointer_move":
 		return widgets.EditorCommand{
-			Kind:      widgets.EditorCmdPointerSel,
-			X:         float64(ev.X),
-			Y:         float64(ev.Y),
-			Shift:     shift,
-			CharIndex: ev.CharIndex,
+			Kind:       widgets.EditorCmdPointerSel,
+			X:          float64(ev.X),
+			Y:          float64(ev.Y),
+			Shift:      shift,
+			CharIndex:  ev.CharIndex,
+			HitNodeID:  ev.HitNodeID,
+			HitOwnerID: ev.HitOwnerID,
+			HitProbed:  ev.HitProbe,
 		}, true
 	case "pointer_up":
 		return widgets.EditorCommand{Kind: widgets.EditorCmdPointerUp}, true

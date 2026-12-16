@@ -190,6 +190,12 @@ pub struct InputEvent {
     /// 空串表示未提供（编辑器/老 wire/非文本命中）——编辑器行号仍走行盒几何。
     #[serde(default)]
     pub hit_node_id: String,
+    /// 命中文本节点沿祖先最近的「编辑器行」节点 id（带 data-line 的 gx-editor-row，
+    /// 十进制串）。core 把它与几何命中的行盒 nid 比对，验证字级列的来源确实是
+    /// 当前编辑器行——防止旁边普通 Text / 别的编辑器的字级命中被误用到光标定位。
+    /// 空串 / "0" 表示命中文本不属于任何编辑器行（普通 Text / 单行 Input / 老 wire）。
+    #[serde(default)]
+    pub hit_owner_id: String,
     /// 本次 pointer 事件是否由渲染层做过字级命中探测。true 表示 hit_node_id/char_index
     /// 是本次命中的真实结果（哪怕命中普通 Text/空白，hit_node_id 也可能为空）；
     /// core 据此决定是否允许"回退到当前焦点 Input"——仅老 wire（false）才回退，
@@ -489,17 +495,20 @@ mod tests {
             kind: "pointer_down".into(),
             char_index: 7,
             hit_node_id: "42".into(),
+            hit_owner_id: "17".into(),
             hit_probe: true,
             ..Default::default()
         };
         let json = ev.to_json();
         assert!(json.contains("\"char_index\":7"), "{}", json);
         assert!(json.contains("\"hit_node_id\":\"42\""), "{}", json);
+        assert!(json.contains("\"hit_owner_id\":\"17\""), "{}", json);
         assert!(json.contains("\"hit_probe\":true"), "{}", json);
         // 回读一致。
         let back: InputEvent = serde_json::from_str(&json).unwrap();
         assert_eq!(back.char_index, 7);
         assert_eq!(back.hit_node_id, "42");
+        assert_eq!(back.hit_owner_id, "17", "命中所属编辑器行节点 id 应回读一致");
         assert!(back.hit_probe, "命中探测标志应回读为 true");
         // 未命中为 -1，序列化保留（Go 据此判定回退几何命中）。
         let miss = InputEvent { kind: "pointer_down".into(), char_index: -1, ..Default::default() };
@@ -510,6 +519,7 @@ mod tests {
         let old: InputEvent = serde_json::from_str(r#"{"kind":"click"}"#).unwrap();
         assert_eq!(old.char_index, -1, "缺失字段应默认 -1（回退路径）");
         assert_eq!(old.hit_node_id, "", "缺失字段应默认空串");
+        assert_eq!(old.hit_owner_id, "", "老 wire 缺 hit_owner_id 应默认空串");
         assert!(!old.hit_probe, "老 wire 缺 hit_probe 应默认 false（允许回退焦点）");
     }
 
