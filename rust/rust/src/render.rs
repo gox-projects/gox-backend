@@ -15,6 +15,22 @@ use wgpu::{
     PresentMode, RequestAdapterOptions, SurfaceConfiguration, TextureFormat, TextureUsages,
 };
 
+/// 单行文字基线对齐 web/CSS 的上移校准（按字号的线性系数）：
+/// Rust 默认 line-height=1.35×size，浏览器 normal≈1.2×size，行盒顶部对齐时
+/// Rust 基线偏低约 0.17×size（golden 实测字号16px 偏低 2.8px）。仅作用于单行
+/// 文字的绘制 top，不改布局/测量口径，多行文字的行距差异属布局语义不在此处理。
+const WEB_SINGLE_LINE_BASELINE_CALIB: f32 = 0.175;
+
+/// 单行文字基线上移校准量（物理像素）。多行文字返回 0（行距差异属布局语义）。
+/// 抽为纯函数便于单测锁定契约。
+fn web_baseline_calib(line_count: usize, size: f32, scale: f32) -> f32 {
+    if line_count <= 1 {
+        WEB_SINGLE_LINE_BASELINE_CALIB * size * scale
+    } else {
+        0.0
+    }
+}
+
 /// 滚动条淡出目标 alpha（纯函数，便于单测覆盖淡出时序契约）。
 /// 滚动后 ~1.2s 保持不透明，1.2~1.7s 线性淡出，之后归零（滚动条消失）。
 /// 无滚动条时恒为 0。注意调用方需在 idle 推进时每帧重算并置 need_rebuild，
@@ -2104,7 +2120,14 @@ impl Renderer {
                 // 逻辑坐标 → 物理像素：left/top/bounds 均在物理空间。
                 // glyphon 内部按 scale 放大字形栅格化与相对位移，buffer 保持逻辑字号。
                 let left = t.x * scale;
-                let top = t.y * scale;
+                // 单行文字基线对齐 web/CSS：Rust 默认 line-height=1.35×size，
+                // web normal≈1.2×size，行盒顶部对齐时 Rust 基线偏低约 0.17×size。
+                // 仅对真正单行的文字（buffer 实际只有 1 行）做纯绘制层上移校准，
+                // 不改布局/测量口径；多行文字的行距差异属布局语义，偏移无效。
+                // 用 buffer.lines.len() 而非 t.multiline：后者是 emit 折行标志，
+                // 不反映 "\n" 显式换行等实际多行情形（padding 场景即因此被误判）。
+                let baseline_calib = web_baseline_calib(b.lines.len(), t.size, scale);
+                let top = t.y * scale - baseline_calib;
                 let bounds = Self::compute_text_bounds(t.clip, win_w, win_h, scale);
                 specs.push(TextAreaSpec {
                     buffer: b,
@@ -4102,6 +4125,29 @@ mod scrollbar_fade_tests {
     fn no_bar_always_zero() {
         assert_eq!(scrollbar_target_alpha(0, false), 0.0);
         assert_eq!(scrollbar_target_alpha(1000, false), 0.0);
+    }
+}
+
+#[cfg(test)]
+mod web_baseline_calib_tests {
+    use super::{web_baseline_calib, WEB_SINGLE_LINE_BASELINE_CALIB};
+
+    /// 单行文字按字号线性上移校准（对齐 web/CSS normal line-height）。
+    #[test]
+    fn single_line_calibrates_proportional_to_size() {
+        let c = web_baseline_calib(1, 16.0, 1.0);
+        assert!((c - WEB_SINGLE_LINE_BASELINE_CALIB * 16.0).abs() < 1e-6);
+        // 20px 的上移量应大于 16px（线性）。
+        assert!(web_baseline_calib(1, 20.0, 1.0) > c);
+        // 高 DPI 按 scale 放大。
+        assert!((web_baseline_calib(1, 16.0, 2.0) - 2.0 * c).abs() < 1e-6);
+    }
+
+    /// 多行文字不校准（行距差异属布局语义，偏移无效）。
+    #[test]
+    fn multiline_never_calibrates() {
+        assert_eq!(web_baseline_calib(2, 16.0, 1.0), 0.0);
+        assert_eq!(web_baseline_calib(5, 20.0, 1.0), 0.0);
     }
 }
 
