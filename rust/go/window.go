@@ -284,7 +284,17 @@ func (ev inputEvent) toPublic() InputEvent {
 		CurrentTime: ev.CurrentTime, Duration: ev.Duration, Volume: ev.Volume, Muted: ev.Muted,
 		ClipboardData: ev.ClipboardData, CompositionData: ev.CompositionData,
 		PathID: ev.PathID,
+		CharIndex: charIndexFromWire(ev.CharIndex),
 	}
+}
+
+// charIndexFromWire 把 wire 的可选字级命中列转成对外 int：
+// 未提供（老后端/非 pointer 事件）→ -1（core 回退几何命中）；命中第 0 列 → 0。
+func charIndexFromWire(p *int) int {
+	if p == nil {
+		return -1
+	}
+	return *p
 }
 
 // 编译期断言：Frame 契约 + 焦点能力 + P4 目标态的 Host 轮询驱动与唤醒注入。

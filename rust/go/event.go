@@ -47,4 +47,9 @@ type inputEvent struct {
 	ClipboardData   string  `json:"clipboard_data"`
 	CompositionData string  `json:"composition_data"`
 	PathID          string  `json:"path_id"`
+
+	// CharIndex 是渲染层字级命中回传的行内 rune 列（pointer 事件携带）。
+	// 用指针区分「字段缺失/未提供」(nil → 对外 -1，core 回退几何命中)
+	// 与「命中第 0 列」(指向 0)——Go 的 int 零值无法区分这两种状态。
+	CharIndex *int `json:"char_index"`
 }

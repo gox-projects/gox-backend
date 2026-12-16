@@ -214,6 +214,43 @@ func TestWireToPublicFullFields(t *testing.T) {
 	}
 }
 
+// TestWireCharIndexEndToEnd 覆盖字级命中从 Rust wire 到 EditorCommand 的完整链路。
+// 历史 bug：inputEvent(wire) 漏了 char_index 字段 + toPublic 漏拷 → char_index 静默丢失，
+// 且 Go int 零值 0 被 core 当成「命中第 0 列」，导致所有点击跳到行首。
+// 这里用真实 snake_case JSON 驱动，任何一层断链都会失败。
+func TestWireCharIndexToEditorCommand(t *testing.T) {
+	cases := []struct {
+		name   string
+		wire   string
+		wantCI int // 期望 InputEvent.CharIndex
+	}{
+		{"命中第 5 列", `{"kind":"pointer_down","char_index":5,"x":10,"y":20}`, 5},
+		{"命中第 0 列（与缺失区分）", `{"kind":"pointer_down","char_index":0}`, 0},
+		{"未命中 -1", `{"kind":"pointer_down","char_index":-1}`, -1},
+		{"老后端/字段缺失 → -1", `{"kind":"pointer_down"}`, -1},
+		{"pointer_move 命中第 7 列", `{"kind":"pointer_move","char_index":7}`, 7},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var w inputEvent
+			if err := json.Unmarshal([]byte(tc.wire), &w); err != nil {
+				t.Fatalf("wire 反序列化失败: %v", err)
+			}
+			pub := w.toPublic()
+			if pub.CharIndex != tc.wantCI {
+				t.Fatalf("toPublic CharIndex=%d，期望 %d（wire=%s）", pub.CharIndex, tc.wantCI, tc.wire)
+			}
+			// 端到端：pointer 事件经 ToEditorCommand 后 CharIndex 应无损透传。
+			if w.Kind == "pointer_down" || w.Kind == "pointer_move" {
+				cmd, ok := ToEditorCommand(pub)
+				if !ok || cmd.CharIndex != tc.wantCI {
+					t.Fatalf("ToEditorCommand CharIndex=%d ok=%v，期望 %d", cmd.CharIndex, ok, tc.wantCI)
+				}
+			}
+		})
+	}
+}
+
 // SVG 精确点击：Rust wire 的 snake_case path_id → 公开 PathID → SyntheticEvent["pathId"]。
 func TestInputEventSVGPathID(t *testing.T) {
 	var w inputEvent
