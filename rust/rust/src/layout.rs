@@ -66,6 +66,8 @@ const LAYOUT_PROPS: &[&str] = &[
     "bottom",
     "left",
     "overflow",
+    "overflow-x",
+    "overflow-y",
     // 文本测量输入（TextMeasure：text + size + line_height + 折叠语义）
     "font-size",
     "line-height",

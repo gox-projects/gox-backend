@@ -28,7 +28,7 @@ func isStyleKey(key string) bool {
 		"border-top-color", "border-right-color", "border-bottom-color", "border-left-color",
 		"flex-direction", "flex-wrap", "justify-content", "align-items", "align-content",
 		"gap", "row-gap", "column-gap", "position", "top", "right", "bottom", "left",
-		"overflow", "scroll-top", "scroll-left", "transform", "transition", "box-shadow",
+		"overflow", "overflow-x", "overflow-y", "scroll-top", "scroll-left", "transform", "transition", "box-shadow",
 		"flex", "flex-basis", "flex-grow", "flex-shrink", "min-width", "max-width", "min-height", "max-height",
 		"margin", "margin-top", "margin-bottom", "margin-left", "margin-right",
 		"margin-horizontal", "margin-vertical",

@@ -742,6 +742,8 @@ const EMIT_INHERIT_PROPS: &[&str] = &[
     "selection-range",
     "font-family",
     "overflow",
+    "overflow-x",
+    "overflow-y",
 ];
 
 /// 裁剪矩形的哈希摘要（emit 缓存签名用：裁剪变化必须使子树缓存失效）。
@@ -772,7 +774,7 @@ pub(crate) fn child_clip_of(
     h: f32,
 ) -> ClipRect {
     let st = crate::style::parse_style(node);
-    if node.typ == NodeType::Div && st.overflow != crate::style::Overflow::Visible {
+    if node.typ == NodeType::Div && st.overflow.clips_any() {
         clip_intersect(parent_clip, Some((x, y, w, h)))
     } else {
         parent_clip
@@ -1564,7 +1566,7 @@ impl DisplayList {
                 }
             }
             flatten(node, &mut kids);
-            let child_scrollable = st.overflow != crate::style::Overflow::Visible;
+            let child_scrollable = st.overflow.clips_any();
             let child_is_flex = is_flex_container(node);
             let child_nodes: Vec<taffy::NodeId> = kids
                 .iter()
@@ -1655,6 +1657,8 @@ impl DisplayList {
                 // 热路径优化：无 overflow/scroll props 的节点（绝大多数）跳过
                 // parse_style 的字符串解析——默认语义（Visible/0.0）与之一致。
                 let needs_style = node.props.contains_key("overflow")
+                    || node.props.contains_key("overflow-x")
+                    || node.props.contains_key("overflow-y")
                     || node.props.contains_key("scroll-left")
                     || node.props.contains_key("scroll-top")
                     || node.props.contains_key("position");
@@ -1678,7 +1682,7 @@ impl DisplayList {
                 // 命中旧槽会画在未吸附位置（滚动时表头不跟随）。
                 let (x, y) = sticky_adjust_cb(&st, parent_clip, cb, x0, y0, w, h);
                 let my_clip =
-                    if node.typ == NodeType::Div && st_cl != crate::style::Overflow::Visible {
+                    if node.typ == NodeType::Div && st_cl.clips_any() {
                         clip_intersect(parent_clip, Some((x, y, w, h)))
                     } else {
                         parent_clip
@@ -1704,7 +1708,7 @@ impl DisplayList {
                 // 本节点作为直接父的内容盒：overflow 容器取滚动内容底（随
                 // scrollTop 移动），其余节点用自身矩形。签名与 emit 同口径。
                 let child_cb: ClipRect = if node.typ == NodeType::Div
-                    && st_cl != crate::style::Overflow::Visible
+                    && st_cl.clips_any()
                 {
                     let mut content_bottom = 0.0f32;
                     for (i, _) in kids.iter().enumerate() {
@@ -2378,7 +2382,7 @@ impl DisplayList {
             // 本节点作为直接父的内容盒：overflow 容器取滚动内容底（随 scrollTop
             // 移动），其余节点用自身矩形。与 render_sig 的 child_cb 同口径。
             let child_cb: ClipRect = if node.typ == NodeType::Div
-                && st.overflow != crate::style::Overflow::Visible
+                && st.overflow.clips_any()
             {
                 let mut content_bottom = 0.0f32;
                 for (i, _) in kids.iter().enumerate() {
@@ -2424,7 +2428,7 @@ impl DisplayList {
 
             // overflow 容器：内容未滚动底边 = 子树底边 + scrollTop（还原子树被减去的偏移）。
             // 内容高度 = 未滚动底边 - 容器顶。溢出则生成滚动条几何（alpha 由 render 驱动）。
-            if node.typ == NodeType::Div && st.overflow != crate::style::Overflow::Visible {
+            if node.typ == NodeType::Div && st.overflow.clips_any() {
                 let content_h = (subtree_bottom + st.scroll_top - y).max(h);
                 if let Some(sb) = scrollbar_geometry(x, y, w, h, content_h, st.scroll_top, 0.0) {
                     dl.scrollbars.push(sb);
@@ -2434,7 +2438,7 @@ impl DisplayList {
             // 返回给父的"未施加本节点 scroll 前"的内容底边：
             // 本节点子树坐标是 child_oy = y - scroll_top，加回 scroll_top 得到父坐标系下的位置。
             let bottom =
-                if node.typ == NodeType::Div && st.overflow != crate::style::Overflow::Visible {
+                if node.typ == NodeType::Div && st.overflow.clips_any() {
                     subtree_bottom + st.scroll_top
                 } else {
                     subtree_bottom

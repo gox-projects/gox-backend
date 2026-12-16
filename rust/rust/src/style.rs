@@ -21,6 +21,37 @@ pub enum Overflow {
     Auto,
 }
 
+impl Overflow {
+    /// 该轴是否产生裁剪（CSS：visible 不裁剪，其余均裁剪）。
+    pub fn clips_any(self) -> bool {
+        !matches!(self, Overflow::Visible)
+    }
+}
+
+/// 合并 overflow-x / overflow-y 与 shorthand 为单一有效裁剪值。
+///
+/// CSS 规范：若一轴为 visible 而另一轴非 visible，则 visible 计算为 auto——
+/// 因此只要任一轴裁剪，整体即裁剪（取第一个非 visible 的轴值）。Rust 绘制端
+/// 用单一矩形 scissor 裁剪，两轴裁剪与单轴裁剪在视觉上同为"裁到容器矩形"，
+/// 故合并为单一 Overflow 即可对齐浏览器的裁剪效果。
+fn merge_overflow(x: Overflow, y: Overflow) -> Overflow {
+    match (x.clips_any(), y.clips_any()) {
+        (false, false) => Overflow::Visible,
+        (true, _) => x,
+        (_, true) => y,
+    }
+}
+
+/// 解析单个 overflow 值（shorthand 与 x/y 共用）。
+fn parse_overflow_value(v: &str) -> Overflow {
+    match v.trim().to_ascii_lowercase().as_str() {
+        "hidden" => Overflow::Hidden,
+        "scroll" => Overflow::Scroll,
+        "auto" => Overflow::Auto,
+        _ => Overflow::Visible,
+    }
+}
+
 /// 缓动函数。四档关键字走 Web 标准 cubic-bezier 曲线；自定义 cubic-bezier(x1,y1,x2,y2)
 /// 与 CSS 语义一致（控制点 x 限 0..=1，y 不限，与浏览器一致）。
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -588,14 +619,20 @@ pub fn parse_style(n: &SceneNode) -> Style {
             }
         }
     }
+    // overflow shorthand 先设两轴，overflow-x/overflow-y 再逐轴覆盖（CSS 级联顺序）。
+    let mut ov_x = Overflow::Visible;
+    let mut ov_y = Overflow::Visible;
     if let Some(v) = prop(n, "overflow") {
-        s.overflow = match v.trim().to_ascii_lowercase().as_str() {
-            "hidden" => Overflow::Hidden,
-            "scroll" => Overflow::Scroll,
-            "auto" => Overflow::Auto,
-            _ => Overflow::Visible,
-        };
+        ov_x = parse_overflow_value(v);
+        ov_y = ov_x;
     }
+    if let Some(v) = prop(n, "overflow-x") {
+        ov_x = parse_overflow_value(v);
+    }
+    if let Some(v) = prop(n, "overflow-y") {
+        ov_y = parse_overflow_value(v);
+    }
+    s.overflow = merge_overflow(ov_x, ov_y);
     if let Some(v) = prop(n, "scroll-top").and_then(num) {
         s.scroll_top = v;
     }
@@ -1814,6 +1851,25 @@ mod tests {
         assert!(s.inset[1].is_nan());
         assert_eq!(s.overflow, Overflow::Scroll);
         assert_eq!(s.scroll_top, 42.0);
+    }
+
+    #[test]
+    fn parse_overflow_xy_and_merge() {
+        use super::{merge_overflow, parse_overflow_value, Overflow};
+        // shorthand 设两轴。
+        let n = node(&[("overflow", "scroll")]);
+        assert_eq!(parse_style(&n).overflow, Overflow::Scroll);
+        // overflow-x 单独设置：与默认 visible 合并 → 裁剪生效。
+        let n = node(&[("overflow-x", "auto")]);
+        assert_eq!(parse_style(&n).overflow, Overflow::Auto);
+        // shorthand + 逐轴覆盖：shorthand=scroll，x=hidden → 仍裁剪。
+        let n = node(&[("overflow", "scroll"), ("overflow-x", "hidden")]);
+        assert_eq!(parse_style(&n).overflow, Overflow::Hidden);
+        // 合并规则：一轴 visible、另一轴非 visible → 取非 visible（CSS visible→auto）。
+        assert_eq!(merge_overflow(Overflow::Visible, Overflow::Hidden), Overflow::Hidden);
+        assert!(!merge_overflow(Overflow::Visible, Overflow::Visible).clips_any());
+        assert!(parse_overflow_value("hidden").clips_any());
+        assert!(!parse_overflow_value("visible").clips_any());
     }
 
     #[test]
