@@ -2290,6 +2290,33 @@
           "value": "clip"
         }
       ]
+    },
+    {
+      "name": "z-index-nested-context",
+      "_note": "层叠上下文隔离：父A(z=1)的子(999)不能跨越父B(z=2)的子(1)，蓝色应在红色之上",
+      "scene": {
+        "kind": "div",
+        "props": { "width": "200", "height": "200" },
+        "children": [
+          {
+            "kind": "div",
+            "props": { "position": "absolute", "left": "0", "top": "0", "width": "120", "height": "120", "z-index": "1" },
+            "children": [
+              { "kind": "div", "props": { "bg": "#e10d00", "position": "absolute", "left": "0", "top": "0", "width": "120", "height": "120", "z-index": "999" } }
+            ]
+          },
+          {
+            "kind": "div",
+            "props": { "position": "absolute", "left": "40", "top": "40", "width": "120", "height": "120", "z-index": "2" },
+            "children": [
+              { "kind": "div", "props": { "bg": "#0e10d0", "position": "absolute", "left": "0", "top": "0", "width": "120", "height": "120", "z-index": "1" } }
+            ]
+          }
+        ]
+      },
+      "expect": [
+        { "kind": "order", "bgs": ["#e10d00", "#0e10d0"] }
+      ]
     }
   ]
 }
