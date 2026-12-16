@@ -57,4 +57,8 @@ type inputEvent struct {
 	// core 据此沿祖先链反查命中的是哪个 Input 实例，解决多输入框跨框错配。
 	// 空串表示未提供（编辑器/老 wire/非文本命中）。
 	HitNodeID string `json:"hit_node_id"`
+
+	// HitProbe 表示本次 pointer 事件做过字级命中探测（新后端恒 true）。
+	// 用指针区分"字段缺失"（nil=老 wire）与显式 false；老 wire 才允许回退焦点。
+	HitProbe *bool `json:"hit_probe"`
 }

@@ -286,6 +286,7 @@ func (ev inputEvent) toPublic() InputEvent {
 		PathID: ev.PathID,
 		CharIndex: charIndexFromWire(ev.CharIndex),
 		HitNodeID: ev.HitNodeID,
+		HitProbe:  hitProbeFromWire(ev.HitProbe),
 	}
 }
 
@@ -294,6 +295,15 @@ func (ev inputEvent) toPublic() InputEvent {
 func charIndexFromWire(p *int) int {
 	if p == nil {
 		return -1
+	}
+	return *p
+}
+
+// hitProbeFromWire 把 wire 的可选探测标志转成对外 bool：
+// 字段缺失（老后端）→ false（core 允许回退焦点）；显式 true/false → 原值。
+func hitProbeFromWire(p *bool) bool {
+	if p == nil {
+		return false
 	}
 	return *p
 }
@@ -819,6 +829,10 @@ type InputEvent struct {
 	// core 据此沿祖先链反查命中的是哪个 Input 实例，解决多输入框跨框错配。
 	// 空串表示未提供（编辑器/老 wire/非文本命中）。
 	HitNodeID string `json:"hit_node_id,omitempty"`
+
+	// HitProbe 表示本次 pointer 事件由渲染层做过字级命中探测（新后端恒 true）。
+	// core 据此决定反查不到 Input 时是否回退焦点：仅老 wire（false）回退。
+	HitProbe bool `json:"hit_probe,omitempty"`
 
 	// TouchesJSON / ChangedTouchesJSON 为触点 JSON 数组，EventContext 解析成 []scene.TouchPoint。
 	TouchesJSON        string

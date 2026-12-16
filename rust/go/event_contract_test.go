@@ -220,16 +220,17 @@ func TestWireToPublicFullFields(t *testing.T) {
 // 这里用真实 snake_case JSON 驱动，任何一层断链都会失败。
 func TestWireCharIndexToEditorCommand(t *testing.T) {
 	cases := []struct {
-		name     string
-		wire     string
-		wantCI   int    // 期望 InputEvent.CharIndex
-		wantNID  string // 期望 InputEvent.HitNodeID
+		name      string
+		wire      string
+		wantCI    int    // 期望 InputEvent.CharIndex
+		wantNID   string // 期望 InputEvent.HitNodeID
+		wantProbe bool   // 期望 InputEvent.HitProbe（老 wire 缺字段 → false）
 	}{
-		{"命中第 5 列", `{"kind":"pointer_down","char_index":5,"hit_node_id":"42","x":10,"y":20}`, 5, "42"},
-		{"命中第 0 列（与缺失区分）", `{"kind":"pointer_down","char_index":0,"hit_node_id":"7"}`, 0, "7"},
-		{"未命中 -1", `{"kind":"pointer_down","char_index":-1}`, -1, ""},
-		{"老后端/字段缺失 → -1", `{"kind":"pointer_down"}`, -1, ""},
-		{"pointer_move 命中第 7 列", `{"kind":"pointer_move","char_index":7,"hit_node_id":"99"}`, 7, "99"},
+		{"命中第 5 列", `{"kind":"pointer_down","char_index":5,"hit_node_id":"42","hit_probe":true,"x":10,"y":20}`, 5, "42", true},
+		{"命中第 0 列（与缺失区分）", `{"kind":"pointer_down","char_index":0,"hit_node_id":"7","hit_probe":true}`, 0, "7", true},
+		{"未命中 -1（仍做过探测）", `{"kind":"pointer_down","char_index":-1,"hit_probe":true}`, -1, "", true},
+		{"老后端/字段缺失 → -1 且不探测", `{"kind":"pointer_down"}`, -1, "", false},
+		{"pointer_move 命中第 7 列", `{"kind":"pointer_move","char_index":7,"hit_node_id":"99","hit_probe":true}`, 7, "99", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -244,11 +245,18 @@ func TestWireCharIndexToEditorCommand(t *testing.T) {
 			if pub.HitNodeID != tc.wantNID {
 				t.Fatalf("toPublic HitNodeID=%q，期望 %q（wire=%s）", pub.HitNodeID, tc.wantNID, tc.wire)
 			}
-			// 端到端：pointer 事件经 ToEditorCommand 后 CharIndex 应无损透传。
+			if pub.HitProbe != tc.wantProbe {
+				t.Fatalf("toPublic HitProbe=%v，期望 %v（wire=%s）", pub.HitProbe, tc.wantProbe, tc.wire)
+			}
+			// 端到端：pointer 事件经 ToEditorCommand / ToInputHit 后命中字段无损透传。
 			if w.Kind == "pointer_down" || w.Kind == "pointer_move" {
 				cmd, ok := ToEditorCommand(pub)
 				if !ok || cmd.CharIndex != tc.wantCI {
 					t.Fatalf("ToEditorCommand CharIndex=%d ok=%v，期望 %d", cmd.CharIndex, ok, tc.wantCI)
+				}
+				ih, ok := ToInputHit(pub)
+				if !ok || ih.HitProbed != tc.wantProbe {
+					t.Fatalf("ToInputHit HitProbed=%v ok=%v，期望 %v", ih.HitProbed, ok, tc.wantProbe)
 				}
 			}
 		})

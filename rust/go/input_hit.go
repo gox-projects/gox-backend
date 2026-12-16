@@ -17,7 +17,10 @@ import (
 //
 // 字级命中字段从 wire 原样透传：
 //   - HitNodeID：命中的文本节点 id，core 沿祖先链反查目标 Input 实例（跨框安全）；
-//   - CharIndex：可见子串内的 rune 列，core 加窗口起点换算全文列；-1 回退几何命中。
+//   - CharIndex：可见子串内的 rune 列，core 加窗口起点换算全文列；-1 回退几何命中；
+//   - HitProbe：本次是否做过字级命中探测，core 据此决定是否允许回退焦点——
+//     新后端 pointer_down/move 恒 true，命中的是非 Input 时必须返回 false；
+//     老 wire 缺字段→false，才回退当前焦点（兼容）。
 func ToInputHit(ev InputEvent) (widgets.InputHitCommand, bool) {
 	shift := strings.Contains(ev.Mods, "shift")
 	detail := ev.Detail
@@ -33,6 +36,7 @@ func ToInputHit(ev InputEvent) (widgets.InputHitCommand, bool) {
 			X:         float64(ev.X),
 			Shift:     shift,
 			Detail:    detail,
+			HitProbed: ev.HitProbe,
 		}, true
 	case "pointer_move":
 		return widgets.InputHitCommand{
@@ -42,8 +46,10 @@ func ToInputHit(ev InputEvent) (widgets.InputHitCommand, bool) {
 			X:         float64(ev.X),
 			Shift:     shift,
 			Detail:    detail,
+			HitProbed: ev.HitProbe,
 		}, true
 	case "pointer_up":
+		// pointer_up 由普通 input_json 发出，不带命中探测；只做聚焦/no-op。
 		return widgets.InputHitCommand{Kind: widgets.InputHitUp}, true
 	default:
 		return widgets.InputHitCommand{}, false

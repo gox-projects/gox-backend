@@ -1768,6 +1768,7 @@ fn input_json_pointer(
         mods: mods.into(),
         char_index,
         hit_node_id: hit_node_id.into(),
+        hit_probe: true, // pointer_down/move 均做过字级命中探测（命中非 Input 时 core 不得回退焦点）
         ..Default::default()
     };
     ev.to_json()
