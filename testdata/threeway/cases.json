@@ -1924,6 +1924,74 @@
           "css": "8px"
         }
       ]
+    },
+    {
+      "name": "white-space-nowrap",
+      "scene": {
+        "kind": "div",
+        "children": [
+          {
+            "kind": "div",
+            "name": "nw",
+            "props": {
+              "width": "60",
+              "white-space": "nowrap"
+            },
+            "children": [
+              {
+                "kind": "text",
+                "text": "aaa bbb ccc"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": [
+        {
+          "kind": "text",
+          "text": "aaa bbb ccc"
+        },
+        {
+          "kind": "style",
+          "name": "nw",
+          "prop": "white-space",
+          "value": "nowrap"
+        }
+      ]
+    },
+    {
+      "name": "white-space-pre-line",
+      "scene": {
+        "kind": "div",
+        "children": [
+          {
+            "kind": "div",
+            "name": "pl",
+            "props": {
+              "width": "100",
+              "white-space": "pre-line"
+            },
+            "children": [
+              {
+                "kind": "text",
+                "text": "a   b\nc   d"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": [
+        {
+          "kind": "text",
+          "text": "a b\nc d"
+        },
+        {
+          "kind": "style",
+          "name": "pl",
+          "prop": "white-space",
+          "value": "pre-line"
+        }
+      ]
     }
   ]
 }
