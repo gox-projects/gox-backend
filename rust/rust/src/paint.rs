@@ -1604,7 +1604,7 @@ impl DisplayList {
                 true,
                 false,
                 true,
-                (226, 232, 240),
+                (0, 0, 0), // CSS 默认文字色为黑色；对齐 web，避免浅灰默认色导致文字冲淡
                 16.0,
                 avail_w,
                 avail_h,
@@ -2481,7 +2481,7 @@ impl DisplayList {
             *root_node,
             &ctx,
             &mut dl,
-            (226, 232, 240),
+            (0, 0, 0), // CSS 默认文字色为黑色；对齐 web，避免浅灰默认色导致文字冲淡
             16.0,
             0.0,
             0.0,
@@ -2509,7 +2509,7 @@ impl DisplayList {
                 ov.tnode,
                 &ctx,
                 &mut dl,
-                (226, 232, 240),
+                (0, 0, 0), // CSS 默认文字色为黑色；对齐 web，避免浅灰默认色导致文字冲淡
                 16.0,
                 0.0,
                 0.0,
@@ -2539,7 +2539,7 @@ impl DisplayList {
                     ov.tnode,
                     &ctx,
                     &mut dl,
-                    (226, 232, 240),
+                    (0, 0, 0), // CSS 默认文字色为黑色；对齐 web，避免浅灰默认色导致文字冲淡
                     16.0,
                     0.0,
                     0.0,

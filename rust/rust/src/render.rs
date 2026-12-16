@@ -4216,6 +4216,11 @@ mod frame_text_tests {
         put32(&mut tnode, 4, kind_text);
         put32(&mut tnode, 8, id_t);
         put32(&mut tnode, 12, text_off);
+        // 显式把 font-size / color 两个属性挂到文本节点（GRX1：prop_start u32@16,
+        // prop_count u16@20）。此前两字段留空=0，导致 #ff0000 未生效、文字退回
+        // 默认继承色——测试因此隐式依赖"默认色是亮色"，改黑后失效。
+        put32(&mut tnode, 16, 0); // prop_start = 0
+        tnode[20..22].copy_from_slice(&2u16.to_le_bytes()); // prop_count = 2
         put32(&mut tnode, 24, 0); // parent = node 0
         let mut prop0 = vec![0u8; PROP_SZ];
         put32(&mut prop0, 0, k_fs);
@@ -4328,13 +4333,14 @@ mod frame_text_tests {
         let rgba = r.render_offscreen_rgba(&f, &t).expect("offscreen");
         let (w, h) = (160usize, 60usize);
         assert_eq!(rgba.len(), w * h * 4);
-        // 含亮色文本像素的行号集合（文本亮色 vs 深底 #0b1020；回读序无关——
-        // 灰度判定 r≈g≈b 且和值高，避开手编帧 color 属性编码不可靠的问题）。
+        // 含红色文本像素的行号集合（文本显式设 #ff0000 vs 深底 #0b1020；
+        // 用 r 高、g/b 低的红色判定，与 encode_text_frame 的 color 属性一致，
+        // 不再依赖默认继承色是亮色这一隐含假设）。
         let mut rows = Vec::new();
         for y in 0..h {
             for x in 0..w {
                 let i = (y * w + x) * 4;
-                if rgba[i] > 140 && rgba[i + 1] > 140 && rgba[i + 2] > 140 {
+                if rgba[i] > 140 && rgba[i + 1] < 80 && rgba[i + 2] < 80 {
                     rows.push(y);
                     break;
                 }
