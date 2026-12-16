@@ -800,6 +800,10 @@ type InputEvent struct {
 	// 桥接层写入 SyntheticEvent["pathId"]，业务 handler 据此区分点中的 SVG 图元。
 	PathID string `json:"path_id,omitempty"`
 
+	// CharIndex 是字级命中：Rust 用渲染层 cluster 表二分出点击落在文本第几个 rune（行内列）。
+	// 仅 pointer_down / pointer_move 携带（>=0 有效），-1 表示未提供，core 回退旧路径。
+	CharIndex int `json:"char_index,omitempty"`
+
 	// TouchesJSON / ChangedTouchesJSON 为触点 JSON 数组，EventContext 解析成 []scene.TouchPoint。
 	TouchesJSON        string
 	ChangedTouchesJSON string

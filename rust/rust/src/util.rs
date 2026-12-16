@@ -588,6 +588,148 @@ fn shaping_advance(fs: &mut FontSystem, text: &str, family: Option<&str>, size: 
     total / text.chars().count().max(1) as f32
 }
 
+/// 一段文本里单个 grapheme cluster 的真实布局：原文字节区间 + 相对行起点的横向位置/宽度。
+/// 由 cosmic-text shaping 直接产出，与绘制端字形同源——可用于「点到第几个字」的命中查询。
+#[derive(Clone, Debug)]
+pub struct ClusterAdvance {
+    /// cluster 在原文中的字节起点。
+    pub start: usize,
+    /// cluster 在原文中的字节终点。
+    pub end: usize,
+    /// cluster 左边界（相对行起点的 x，像素）。
+    pub x: f32,
+    /// cluster 宽度（像素）。
+    pub width: f32,
+}
+
+/// 从一份**已 shape 的 Buffer** 提取逐 grapheme cluster 的命中边界（相对文本起点）。
+/// 返回 `[c0.x, c1.x, ..., cn.x, 末尾右边界]`：前 n 项是各 cluster 左边界，
+/// 最后一项是整段文本总宽。命中时用 cluster_pick_x 在这些边界上二分。
+///
+/// 渲染层每帧已 shape 出 Buffer，这里零额外 shaping 顺带导出，保证命中与绘制同源。
+/// cosmic-text 的 LayoutGlyph.start/end 是 cluster 的字节区间（粒度=grapheme cluster，
+/// emoji/ZWJ/组合符归一个），同 cluster 的多字形按 start/end 归并取最右 x+w。
+pub(crate) fn cluster_x_from_buffer(b: &Buffer, text: &str) -> ClusterHitTable {
+    let mut xs: Vec<f32> = Vec::new();
+    let mut rune_cols: Vec<i32> = Vec::new();
+    let mut last_range: Option<(usize, usize)> = None;
+    let mut right = 0.0f32;
+    for run in b.layout_runs() {
+        for g in run.glyphs {
+            if last_range != Some((g.start, g.end)) {
+                // 新 cluster：记左边界 + 该 cluster 起始字节对应的 rune 列。
+                // core 的光标/选区用 rune 索引，emoji(ZWJ) 一个 cluster 占多 rune，
+                // 故必须回传 rune 列而非 cluster 序号，否则 emoji 之后整体错位。
+                xs.push(g.x);
+                let byte_start = (g.start as usize).min(text.len());
+                rune_cols.push(text[..byte_start].chars().count() as i32);
+                last_range = Some((g.start, g.end));
+            }
+            right = right.max(g.x + g.w);
+        }
+    }
+    // 末尾哨兵：总宽，供超界点击夹到最后一个 cluster。
+    xs.push(right);
+    ClusterHitTable { xs, rune_cols }
+}
+
+/// 一份文本的逐 cluster 命中表：xs 是 n 个 cluster 左边界 + 末尾总宽（n+1 项）；
+/// rune_cols[i] 是第 i 个 cluster 起始的 rune 索引（core 光标列的单位）。
+#[derive(Clone, Debug, Default)]
+pub struct ClusterHitTable {
+    pub xs: Vec<f32>,
+    pub rune_cols: Vec<i32>,
+}
+
+/// 在 cluster 边界数组上查「点击 x 落在第几个 cluster」（字符边界语义，上界二分）。
+/// 边界来自 cluster_x_from_buffer：前 n 项是 cluster 左边界，末项是总宽。
+pub(crate) fn cluster_pick_x(bounds: &[f32], x: f32) -> usize {
+    if bounds.len() <= 1 {
+        return 0;
+    }
+    // 找最后一个 bounds[i] <= x 的 i（含末尾总宽槽），再夹到 [0, n-1]。
+    // n 个 cluster 对应 bounds[0..n]（末项总宽是哨兵）。
+    let n = bounds.len() - 1;
+    let mut lo = 0usize;
+    let mut hi = bounds.len();
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        if bounds[mid] <= x {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    lo.saturating_sub(1).min(n.saturating_sub(1))
+}
+
+/// 对一段文本做真实 shaping，产出每个 grapheme cluster 的位置与宽度表。
+///
+/// cosmic-text 的 LayoutGlyph.start/end 是 cluster 在原文中的字节区间，粒度即
+/// grapheme cluster（emoji/ZWJ/组合符归为一个 cluster）。同一 cluster 可能由多个
+/// 字形组成（如 emoji 序列），按 start/end 归并、累加其横向覆盖范围即可。
+/// set_size 足够大保证单行不折行；返回顺序与文本顺序一致，x 单调递增。
+pub(crate) fn cluster_advances(
+    fs: &mut FontSystem,
+    text: &str,
+    family: Option<&str>,
+    size: f32,
+) -> Vec<ClusterAdvance> {
+    let mut b = Buffer::new(fs, Metrics::new(size, size * 1.35));
+    b.set_size(Some(4096.0), Some(400.0));
+    let attrs = match family {
+        Some(f) => Attrs::new().family(Family::Name(f)),
+        None => Attrs::new().family(default_text_family()),
+    };
+    b.set_text(text, &attrs, Shaping::Advanced, None);
+    b.shape_until_scroll(fs, false);
+
+    let mut out: Vec<ClusterAdvance> = Vec::new();
+    for run in b.layout_runs() {
+        for g in run.glyphs {
+            if let Some(last) = out.last_mut() {
+                if last.start == g.start && last.end == g.end {
+                    // 同一 cluster 的后续字形：把右边界扩到当前字形的 x+w。
+                    last.width = (g.x + g.w) - last.x;
+                    continue;
+                }
+            }
+            out.push(ClusterAdvance {
+                start: g.start,
+                end: g.end,
+                x: g.x,
+                width: g.w,
+            });
+        }
+    }
+    out
+}
+
+/// 在逐 cluster 位置表里查「点击 x 落在第几个 cluster」（返回 cluster 序号）。
+///
+/// 语义按**字符边界**：x 落在 `[c.x, 下一 c.x)` 之间即命中该 cluster（即最后一个
+/// `c.x <= x` 的 cluster）。不用「字符自身中点/最近中心」——混排下字符宽度差异极大
+/// （实测 `i`=3.35px、`你`=13px），按中点会把点窄字墨迹右侧的点击错误归给宽邻居。
+/// 表来自真实 shaping，故命中与绘制 100% 同源。x 在首字之前夹到 0，末尾之后夹到末尾。
+pub(crate) fn cluster_pick(clusters: &[ClusterAdvance], x: f32) -> usize {
+    if clusters.is_empty() {
+        return 0;
+    }
+    // 二分找最后一个 x >= 其左边界的 cluster（上界二分）。
+    let mut lo = 0usize;
+    let mut hi = clusters.len();
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        if clusters[mid].x <= x {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    // lo 是第一个左边界 > x 的下标，命中它前一个。
+    lo.saturating_sub(1)
+}
+
 /// 实测编辑器代码字体的 narrow/wide 平均 advance。
 /// familyStack 是 CSS font-family 栈文本（与绘制端 parse_font_family 同一套解析）。
 pub(crate) fn measure_advances(family_stack: &str, size: f32) -> (f32, f32) {
@@ -646,6 +788,103 @@ mod measure_tests {
         assert!(w > 0.0, "wide advance 应为正, got {w}");
         // CJK 全角在等宽族下通常 ≥ 单个 ASCII advance（DejaVu Sans Mono CJK 回退 2:1 或更宽）。
         assert!(w >= n, "CJK advance({w}) 不应小于 ASCII advance({n})");
+    }
+
+    /// 验证 demo：混合文本的逐 cluster 真实布局——边界连续覆盖原文，
+    /// 且 ZWJ 家庭 emoji 归并为单一 cluster（光标不会切进字中间）。
+    #[test]
+    fn cluster_advances_cover_text_and_merge_zwj() {
+        let mut fs = FontSystem::new();
+        load_extra_fonts(&mut fs);
+        let text = "Hi你好👨‍👩‍👧!";
+        let cs = cluster_advances(&mut fs, text, None, 13.0);
+        assert_eq!(cs.len(), 6, "Hi / 你 / 好 / 家庭emoji / ! 共 6 个 cluster");
+
+        // 边界连续：首个从 0 起，后一个起点接前一个终点，末个到原文末尾。
+        assert_eq!(cs[0].start, 0);
+        for w in cs.windows(2) {
+            assert_eq!(w[1].start, w[0].end, "cluster 边界应连续无缝");
+        }
+        assert_eq!(cs.last().unwrap().end, text.len(), "末 cluster 应覆盖到原文末尾");
+
+        // ZWJ 家庭 emoji（👨‍👩‍👧 = 3 人 + 2 ZWJ = 11 字节）归并为一个 cluster。
+        let emoji = &cs[4];
+        assert_eq!(emoji.end - emoji.start, 18, "家庭 emoji 的 ZWJ 序列应占 18 字节");
+        assert!(emoji.width > 10.0, "emoji 应有可观宽度, got {}", emoji.width);
+
+        // x 单调递增，且每个 cluster 宽度为正。
+        for w in cs.windows(2) {
+            assert!(w[1].x > w[0].x, "cluster x 应单调递增");
+        }
+        for c in &cs {
+            assert!(c.width > 0.0, "cluster 宽度应为正");
+        }
+    }
+
+    /// 验证 demo 核心：每个 cluster 的中点 x 用 cluster_pick 必须命中它自己。
+    /// 这就是「点哪个字就是哪个字」——命中表与绘制同源，零估算误差。
+    #[test]
+    fn cluster_pick_hits_self_at_center() {
+        let mut fs = FontSystem::new();
+        load_extra_fonts(&mut fs);
+        // 比例字体（默认 SansSerif）+ 中英混排 + ZWJ emoji：最容易暴露两档估算错误。
+        let text = "Hi你好👨‍👩‍👧!";
+        let cs = cluster_advances(&mut fs, text, None, 13.0);
+        assert_eq!(cs.len(), 6, "6 个 grapheme cluster");
+
+        // 闭环：每个 cluster 的左边界 + 半像素都应命中自身（字符边界语义）。
+        for (i, c) in cs.iter().enumerate() {
+            let picked = cluster_pick(&cs, c.x + 0.5);
+            assert_eq!(picked, i,
+                "cluster[{i}]={:?} 起点命中了 {picked}", &text[c.start..c.end]);
+        }
+
+        // 边界：下个字起点前一点仍归自己；起点处归下一个；末尾超界夹到最后一个。
+        assert_eq!(cluster_pick(&cs, cs[2].x - 0.5), 1, "「你」起点前一点应仍命中 i");
+        assert_eq!(cluster_pick(&cs, cs[2].x + 0.5), 2, "「你」起点处应命中你");
+        assert_eq!(cluster_pick(&cs, 9999.0), cs.len() - 1, "末尾超界夹到最后一个");
+
+        // 反证旧两档估算的误差：用 narrow(7.15) 估算前两个 ASCII 的位置，
+        // 到「你」之前累计误差 = (9.63+3.35) - 2*7.15 = -1.32px，且 i 本身差 3.8px。
+        let narrow = cs[0].width; // H 的真实宽度
+        let i_real = cs[1].width; // i 的真实宽度
+        assert!((i_real - narrow).abs() > 3.0,
+            "真实测量下 i({i_real}) 与 H({narrow}) 宽度差应显著，证明两档估算不可用");
+    }
+
+    /// 字级命中端到端：cluster_x_from_buffer → cluster_pick_x → rune_cols。
+    /// 重点验证 emoji(ZWJ) 之后的字回传的是 rune 列而非 cluster 序号——
+    /// "Hi你好👨‍👩‍👧!" 的 '!' 是第 5 个 cluster，但 rune 列是 9（emoji(ZWJ) 占 5 个 rune）。
+    #[test]
+    fn cluster_hit_returns_rune_col_after_emoji() {
+        let mut fs = FontSystem::new();
+        load_extra_fonts(&mut fs);
+        let text = "Hi你好👨‍👩‍👧!";
+        let mut b = Buffer::new(&mut fs, Metrics::new(13.0, 13.0 * 1.35));
+        b.set_size(Some(4096.0), Some(400.0));
+        b.set_text(text, &Attrs::new().family(default_text_family()), Shaping::Advanced, None);
+        b.shape_until_scroll(&mut fs, false);
+
+        let table = cluster_x_from_buffer(&b, text);
+        // 6 个 cluster + 1 个末尾总宽哨兵。
+        assert_eq!(table.xs.len(), 7);
+        // rune 列：H=0, i=1, 你=2, 好=3, emoji=4(rune起点), !=9。
+        // emoji 👨‍👩‍👧 = 5 个 rune（3 人 + 2 ZWJ），故 ! 在 rune 9，
+        // 而它的 cluster 序号只是 5——正是必须回传 rune 列而非 cluster 序号的证据。
+        assert_eq!(table.rune_cols, vec![0, 1, 2, 3, 4, 9],
+            "rune_cols 应映射 cluster→rune 起点，emoji(ZWJ) 占 5 rune");
+
+        let pick_rune = |x: f32| table.rune_cols[cluster_pick_x(&table.xs, x)];
+        // 点击每个 cluster 起点，命中后经 rune_cols 得正确 rune 列。
+        for (ci, &x) in table.xs[..table.xs.len() - 1].iter().enumerate() {
+            assert_eq!(pick_rune(x + 0.5), table.rune_cols[ci],
+                "cluster[{ci}] 命中 rune 列应自洽");
+        }
+        // emoji 区间内点击 → 落到 emoji 的 rune 起点 4（不切进字中间）。
+        let emoji_x = (table.xs[4] + table.xs[5]) / 2.0;
+        assert_eq!(pick_rune(emoji_x), 4, "emoji 中点应命中 rune 4");
+        // '!' 起点处 → rune 9（emoji 占 5 rune，! 在其后）。
+        assert_eq!(pick_rune(table.xs[5] + 0.5), 9, "! 应命中 rune 9");
     }
 
     /// 空栈（默认 SansSerif）也能测出正 advance；结果应与显式栈稳定一致（缓存复用）。

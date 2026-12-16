@@ -104,18 +104,20 @@ func ToEditorCommand(ev InputEvent) (widgets.EditorCommand, bool) {
 			detail = 1
 		}
 		return widgets.EditorCommand{
-			Kind:   widgets.EditorCmdPointer,
-			X:      float64(ev.X),
-			Y:      float64(ev.Y),
-			Detail: detail,
-			Shift:  shift,
+			Kind:      widgets.EditorCmdPointer,
+			X:         float64(ev.X),
+			Y:         float64(ev.Y),
+			Detail:    detail,
+			Shift:     shift,
+			CharIndex: ev.CharIndex,
 		}, true
 	case "pointer_move":
 		return widgets.EditorCommand{
-			Kind:  widgets.EditorCmdPointerSel,
-			X:     float64(ev.X),
-			Y:     float64(ev.Y),
-			Shift: shift,
+			Kind:      widgets.EditorCmdPointerSel,
+			X:         float64(ev.X),
+			Y:         float64(ev.Y),
+			Shift:     shift,
+			CharIndex: ev.CharIndex,
 		}, true
 	case "pointer_up":
 		return widgets.EditorCommand{Kind: widgets.EditorCmdPointerUp}, true

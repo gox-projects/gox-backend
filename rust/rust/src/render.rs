@@ -1636,11 +1636,14 @@ impl Renderer {
                         b.shape_until_scroll(&mut self.font_system, false);
                     }
                 }
+                // 顺带导出逐 cluster 命中表（零额外 shaping，与绘制 buffer 同源）。
+                let cluster_hit = crate::util::cluster_x_from_buffer(&b, &t.text);
                 self.glyph_cache.insert(
                     t.id,
                     GlyphEntry {
                         sig: text_sig(t),
                         buffer: std::sync::Arc::new(b),
+                        cluster_hit,
                     },
                 );
             }
@@ -2157,6 +2160,53 @@ impl Renderer {
     }
 
     /// 点击命中 → 生成 click 事件 JSON
+    /// 字级命中：给定点击坐标，找包含该点的最小文本节点，用其逐 cluster 实测
+    /// 边界二分出「点到第几个字」的 rune 列。返回 (文本节点 nid, rune 列)。
+    ///
+    /// 文本节点即 display.texts 里的 TextDraw（编辑器每行一个 gx-code-line span，
+    /// 单行输入框一个文本段），命中表在 shape 时顺带导出、与绘制同源。
+    /// 回传 rune 列而非 cluster 序号：emoji(ZWJ) 一个 cluster 占多 rune，
+    /// 只有 rune 列能直接作为 core 光标/选区位置，避免 emoji 之后整体错位。
+    /// 命中失败返回 None，core 回退旧的两档估算路径。
+    pub fn hit_char_index(&self, x: f32, y: f32) -> Option<(u64, i32)> {
+        let mut best: Option<(f32, f32, u64, &crate::util::ClusterHitTable)> = None;
+        for t in &self.display.texts {
+            let entry = match self.glyph_cache.get(&t.id) {
+                Some(e) => e,
+                None => continue,
+            };
+            let hit = &entry.cluster_hit;
+            if hit.xs.len() < 2 || hit.rune_cols.is_empty() {
+                continue; // 未测量或空文本
+            }
+            let tw = *hit.xs.last().unwrap_or(&0.0);
+            if tw <= 0.0 {
+                continue;
+            }
+            // 文本行盒高度：多行按 \n 行数 × line_h，单行用 line_h。
+            let line_h = if t.line_height > 0.0 {
+                t.line_height
+            } else {
+                t.size * 1.35
+            };
+            let lines = t.text.as_bytes().iter().filter(|&&b| b == b'\n').count() + 1;
+            let th = line_h * lines as f32;
+            // 矩形命中：文本节点的左/上由 TextDraw 给出（逻辑坐标）。
+            if x < t.x || x > t.x + tw || y < t.y || y > t.y + th {
+                continue;
+            }
+            let area = tw * th;
+            if best.as_ref().map_or(true, |(ba, _, _, _)| area < *ba) {
+                best = Some((area, t.x, t.id, hit));
+            }
+        }
+        let (_, left, nid, hit) = best?;
+        let local_x = (x - left).max(0.0);
+        let cluster = crate::util::cluster_pick_x(&hit.xs, local_x);
+        let rune_col = hit.rune_cols.get(cluster).copied().unwrap_or(0);
+        Some((nid, rune_col))
+    }
+
     pub fn hit_click(&self, x: f32, y: f32) -> Option<InputEvent> {
         // SVG 精确拾取优先：若点落在带 ID 图的 SVG img 图元内，用像素颜色反查
         // data-path-id，并把 node_id 指向 SVG 节点（事件挂在该节点），让桥接层

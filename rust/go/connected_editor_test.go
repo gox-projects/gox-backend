@@ -51,13 +51,18 @@ func TestToEditorCommand_Pointer(t *testing.T) {
 	if !ok || !cmd.Shift {
 		t.Fatalf("pointer_down 的 shift 应透传，实际 %+v", cmd)
 	}
+	// 字级命中 CharIndex 应透传（渲染层 cluster 表算出的 rune 列）
+	cmd, ok = ToEditorCommand(InputEvent{Kind: "pointer_down", CharIndex: 5})
+	if !ok || cmd.CharIndex != 5 {
+		t.Fatalf("pointer_down 的 CharIndex 应透传，实际 %+v", cmd)
+	}
 }
 
 func TestToEditorCommand_PointerDrag(t *testing.T) {
 	// pointer_move → EditorCmdPointerSel（拖拽扩展，坐标透传）
-	cmd, ok := ToEditorCommand(InputEvent{Kind: "pointer_move", X: 130, Y: 46})
-	if !ok || cmd.Kind != widgets.EditorCmdPointerSel || cmd.X != 130 || cmd.Y != 46 {
-		t.Fatalf("pointer_move 应转成 EditorCmdPointerSel，实际 %+v ok=%v", cmd, ok)
+	cmd, ok := ToEditorCommand(InputEvent{Kind: "pointer_move", X: 130, Y: 46, CharIndex: 7})
+	if !ok || cmd.Kind != widgets.EditorCmdPointerSel || cmd.X != 130 || cmd.Y != 46 || cmd.CharIndex != 7 {
+		t.Fatalf("pointer_move 应转成 EditorCmdPointerSel 并透传 CharIndex，实际 %+v ok=%v", cmd, ok)
 	}
 	// pointer_up → EditorCmdPointerUp（复位 core 拖拽状态机）
 	cmd, ok = ToEditorCommand(InputEvent{Kind: "pointer_up"})

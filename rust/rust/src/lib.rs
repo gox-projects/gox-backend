@@ -1436,10 +1436,11 @@ impl winit::application::ApplicationHandler<GxEvent> for WinitApp {
                 // 原始指针移动事件（翻译层消费：分隔条拖拽 / 左键按住扩展选区）。
                 // 坐标统一为逻辑空间，与 DebugAllBoxes 命中框同口径。
                 let mods = mods_str(self.modifiers);
+                let char_index = renderer.hit_char_index(x, y).map_or(-1, |(_, c)| c);
                 fire(
                     &self.cb,
                     &self.cb_ctx,
-                    &input_json("pointer_move", "", "", "", x, y, &mods),
+                    &input_json_pointer("pointer_move", x, y, &mods, char_index),
                 );
                 // 伪状态 hover：命中节点变化时才 request_redraw（边沿检测，避免每帧重绘）。
                 let hit = renderer.hit_node_id(x, y);
@@ -1514,11 +1515,13 @@ impl winit::application::ApplicationHandler<GxEvent> for WinitApp {
             } => {
                 let (x, y) = renderer.cursor();
                 let mods = mods_str(self.modifiers);
+                // 字级命中：用渲染层 cluster 表算出点击落在文本第几个 rune（行内列）。
+                let char_index = renderer.hit_char_index(x, y).map_or(-1, |(_, c)| c);
                 // 原始按下事件（翻译层消费：选区起点 / 分隔条拖拽起点 / 多击计数）。
                 fire(
                     &self.cb,
                     &self.cb_ctx,
-                    &input_json("pointer_down", "", "left", "", x, y, &mods),
+                    &input_json_pointer("pointer_down", x, y, &mods, char_index),
                 );
                 // active 伪状态：按下命中的节点进入 active（active 优先于 hover）。
                 let hit = renderer.hit_node_id(x, y);
@@ -1733,6 +1736,22 @@ fn input_json(
         x,
         y,
         mods: mods.into(),
+        ..Default::default()
+    };
+    ev.to_json()
+}
+
+/// 带字级命中序号的 pointer 事件：char_index 由渲染层 cluster 表二分得到，
+/// 供 core 精准定位光标；未命中文本时为 -1。
+#[inline]
+fn input_json_pointer(kind: &str, x: f32, y: f32, mods: &str, char_index: i32) -> String {
+    let ev = protocol::InputEvent {
+        kind: kind.into(),
+        event: "left".into(),
+        x,
+        y,
+        mods: mods.into(),
+        char_index,
         ..Default::default()
     };
     ev.to_json()

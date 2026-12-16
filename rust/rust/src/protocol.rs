@@ -54,6 +54,9 @@ pub struct SceneFrame {
     pub root: SceneNode,
 }
 
+/// char_index 的 serde 默认值：未提供的命中事件为 -1（core 回退旧路径）。
+fn default_char_index() -> i32 { -1 }
+
 /// Rust → Go 的事件消息（JSON），经事件回调传回 Go 侧 DispatchBubble。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct InputEvent {
@@ -176,6 +179,12 @@ pub struct InputEvent {
     /// 仅 SVG img 节点的 click 事件携带；桥接层写入 SyntheticEvent["pathId"]。
     #[serde(default)]
     pub path_id: String,
+
+    // ---- 字级命中（渲染层 cluster 表二分结果）----
+    /// 点击落在文本节点内的第几个 grapheme cluster（行内列，逐 cluster 实测）。
+    /// -1 表示未提供/非文本命中，core 回退旧路径。用于 Input/Editor 光标精准定位。
+    #[serde(default = "default_char_index")]
+    pub char_index: i32,
 
     // ---- 统一文本输入协议（UTF-8 byte offset；全 serde default 向后兼容）----
     // 三者职责分离：session_id=聚焦会话、seq=会话内事件序、revision=文本状态版本。
@@ -460,6 +469,28 @@ mod tests {
         // 新字段序列化后带正确键名（Go wire 结构按此反序列化）。
         let json = s.to_json();
         assert!(json.contains("\"scroll_top\"") && json.contains("\"scroll_left\""), "{}", json);
+    }
+
+    #[test]
+    fn input_event_char_index_wire() {
+        // 字级命中：Rust 序列化 char_index，Go wire 按此键名反序列化。
+        let ev = InputEvent {
+            kind: "pointer_down".into(),
+            char_index: 7,
+            ..Default::default()
+        };
+        let json = ev.to_json();
+        assert!(json.contains("\"char_index\":7"), "{}", json);
+        // 回读一致。
+        let back: InputEvent = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.char_index, 7);
+        // 未命中为 -1，序列化保留（Go 据此判定回退几何命中）。
+        let miss = InputEvent { kind: "pointer_down".into(), char_index: -1, ..Default::default() };
+        let back: InputEvent = serde_json::from_str(&miss.to_json()).unwrap();
+        assert_eq!(back.char_index, -1);
+        // JSON 里缺失 char_index 时，serde 默认 -1（老 wire 兼容）。
+        let old: InputEvent = serde_json::from_str(r#"{"kind":"click"}"#).unwrap();
+        assert_eq!(old.char_index, -1, "缺失字段应默认 -1（回退路径）");
     }
 
     #[test]
