@@ -288,6 +288,8 @@ func (ev inputEvent) toPublic() InputEvent {
 		HitNodeID: ev.HitNodeID,
 		HitOwnerID: ev.HitOwnerID,
 		HitProbe:  hitProbeFromWire(ev.HitProbe),
+		HitInputID: ev.HitInputID,
+		HitInputX:  ev.HitInputX,
 	}
 }
 
@@ -838,6 +840,14 @@ type InputEvent struct {
 	// HitProbe 表示本次 pointer 事件由渲染层做过字级命中探测（新后端恒 true）。
 	// core 据此决定反查不到 Input 时是否回退焦点：仅老 wire（false）回退。
 	HitProbe bool `json:"hit_probe,omitempty"`
+
+	// HitInputID 是命中的 Input 容器节点 id（矩形含尾部空白），与 HitNodeID（字级文本节点）区分。
+	// 点击文字尾部空白字级命中失败但仍在容器内时，core 据此定位该 Input 并用 HitInputX 走几何列。
+	// 空串表示不在任何 Input 容器内（普通 Text / 空白 / 老 wire）。
+	HitInputID string `json:"hit_input_id,omitempty"`
+
+	// HitInputX 是点击相对命中 Input 容器左缘的 x 像素，供 core 几何列计算；-1=未提供。
+	HitInputX float64 `json:"hit_input_x,omitempty"`
 
 	// TouchesJSON / ChangedTouchesJSON 为触点 JSON 数组，EventContext 解析成 []scene.TouchPoint。
 	TouchesJSON        string

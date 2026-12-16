@@ -2588,8 +2588,10 @@ impl Renderer {
         true
     }
 
-    /// 点击是否落在输入框 → 生成 focus 事件
-    pub fn hit_input(&self, x: f32, y: f32) -> Option<InputEvent> {
+    /// 命中输入容器：返回 (容器 nid, 容器左缘 bx, 点击相对容器左缘的 x)。
+    /// inputs 项是 (x,y,w,h,nid)，矩形含尾部空白——点击文字右侧空白处字级命中失败，
+    /// 但容器命中成功，core 据此仍把光标定位到该 Input（几何列 clamp 到末尾）。
+    pub fn hit_input_rect(&self, x: f32, y: f32) -> Option<(u64, f32, f32)> {
         self.display
             .inputs
             .iter()
@@ -2599,16 +2601,21 @@ impl Renderer {
                     .partial_cmp(&(b.2 * b.3))
                     .unwrap_or(std::cmp::Ordering::Equal)
             })
-            .map(|(_, _, _, _, id)| InputEvent {
-                kind: "focus".into(),
-                node_id: id.to_string(),
-                event: String::new(),
-                text: String::new(),
-                x,
-                y,
-                mods: String::new(),
-                ..Default::default()
-            })
+            .map(|(bx, _, _, _, id)| (*id, *bx, x - *bx))
+    }
+
+    /// 点击是否落在输入框 → 生成 focus 事件
+    pub fn hit_input(&self, x: f32, y: f32) -> Option<InputEvent> {
+        self.hit_input_rect(x, y).map(|(id, _, _)| InputEvent {
+            kind: "focus".into(),
+            node_id: id.to_string(),
+            event: String::new(),
+            text: String::new(),
+            x,
+            y,
+            mods: String::new(),
+            ..Default::default()
+        })
     }
 
     pub fn resize(&mut self, w: u32, h: u32) {

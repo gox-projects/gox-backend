@@ -57,6 +57,9 @@ pub struct SceneFrame {
 /// char_index 的 serde 默认值：未提供的命中事件为 -1（core 回退旧路径）。
 fn default_char_index() -> i32 { -1 }
 
+/// hit_input_x 的 serde 默认值：未命中 Input 容器时为 -1（core 不启用容器几何列）。
+fn default_hit_input_x() -> f32 { -1.0 }
+
 /// Rust → Go 的事件消息（JSON），经事件回调传回 Go 侧 DispatchBubble。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct InputEvent {
@@ -202,6 +205,16 @@ pub struct InputEvent {
     /// 新后端命中非 Input 时必须返回 false，避免误改焦点框光标。
     #[serde(default)]
     pub hit_probe: bool,
+    /// 命中「Input 容器」的节点 id（十进制串，带 gx-input-id 的容器，矩形含尾部空白）。
+    /// 与 hit_node_id（字级命中的文本节点）区分：点击文字尾部空白时字级命中失败
+    /// （hit_node_id 空），但容器命中成功——core 据此仍定位该 Input，用 hit_input_x
+    /// 走几何列。空串表示本次点击不在任何 Input 容器内（普通 Text / 空白）。
+    #[serde(default)]
+    pub hit_input_id: String,
+    /// 点击相对命中 Input 容器左边缘的 x 像素（命中容器时填 x-bx），供 core 几何列计算。
+    /// -1 表示未提供（未命中容器 / 老 wire）。core 用它算列并 clamp 到 [0,runeLen]。
+    #[serde(default = "default_hit_input_x")]
+    pub hit_input_x: f32,
 
     // ---- 统一文本输入协议（UTF-8 byte offset；全 serde default 向后兼容）----
     // 三者职责分离：session_id=聚焦会话、seq=会话内事件序、revision=文本状态版本。
@@ -497,6 +510,8 @@ mod tests {
             hit_node_id: "42".into(),
             hit_owner_id: "17".into(),
             hit_probe: true,
+            hit_input_id: "9".into(),
+            hit_input_x: 123.5,
             ..Default::default()
         };
         let json = ev.to_json();
@@ -504,23 +519,33 @@ mod tests {
         assert!(json.contains("\"hit_node_id\":\"42\""), "{}", json);
         assert!(json.contains("\"hit_owner_id\":\"17\""), "{}", json);
         assert!(json.contains("\"hit_probe\":true"), "{}", json);
+        assert!(json.contains("\"hit_input_id\":\"9\""), "{}", json);
+        assert!(json.contains("\"hit_input_x\":123.5"), "{}", json);
         // 回读一致。
         let back: InputEvent = serde_json::from_str(&json).unwrap();
         assert_eq!(back.char_index, 7);
         assert_eq!(back.hit_node_id, "42");
         assert_eq!(back.hit_owner_id, "17", "命中所属编辑器行节点 id 应回读一致");
         assert!(back.hit_probe, "命中探测标志应回读为 true");
+        assert_eq!(back.hit_input_id, "9", "命中 Input 容器 id 应回读一致");
+        assert_eq!(back.hit_input_x, 123.5, "相对容器左缘 x 应回读一致");
         // 未命中为 -1，序列化保留（Go 据此判定回退几何命中）。
-        let miss = InputEvent { kind: "pointer_down".into(), char_index: -1, ..Default::default() };
+        let miss = InputEvent {
+            kind: "pointer_down".into(), char_index: -1, hit_input_x: -1.0, ..Default::default()
+        };
         let back: InputEvent = serde_json::from_str(&miss.to_json()).unwrap();
         assert_eq!(back.char_index, -1);
         assert_eq!(back.hit_node_id, "", "未命中时 nid 应为空串");
+        assert_eq!(back.hit_input_id, "", "未命中 Input 容器时 id 应为空串");
+        assert_eq!(back.hit_input_x, -1.0, "未命中 Input 容器时 x 应为 -1");
         // JSON 里缺失字段时，serde 默认值（老 wire 兼容）。
         let old: InputEvent = serde_json::from_str(r#"{"kind":"click"}"#).unwrap();
         assert_eq!(old.char_index, -1, "缺失字段应默认 -1（回退路径）");
         assert_eq!(old.hit_node_id, "", "缺失字段应默认空串");
         assert_eq!(old.hit_owner_id, "", "老 wire 缺 hit_owner_id 应默认空串");
         assert!(!old.hit_probe, "老 wire 缺 hit_probe 应默认 false（允许回退焦点）");
+        assert_eq!(old.hit_input_id, "", "老 wire 缺 hit_input_id 应默认空串");
+        assert_eq!(old.hit_input_x, -1.0, "老 wire 缺 hit_input_x 应默认 -1");
     }
 
     #[test]

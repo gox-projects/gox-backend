@@ -67,4 +67,14 @@ type inputEvent struct {
 	// HitProbe 表示本次 pointer 事件做过字级命中探测（新后端恒 true）。
 	// 用指针区分"字段缺失"（nil=老 wire）与显式 false；老 wire 才允许回退焦点。
 	HitProbe *bool `json:"hit_probe"`
+
+	// HitInputID 是命中的「Input 容器」节点 id（带 gx-input-id 的容器，矩形含尾部空白）。
+	// 与 HitNodeID（字级命中的文本节点）区分：点击文字尾部空白字级命中失败时，
+	// 容器命中仍成功——core 据此定位该 Input 并用 HitInputX 走几何列。
+	// 空串表示本次点击不在任何 Input 容器内（普通 Text / 空白 / 老 wire）。
+	HitInputID string `json:"hit_input_id"`
+
+	// HitInputX 是点击相对命中 Input 容器左边缘的 x 像素，供 core 几何列计算。
+	// -1 表示未提供（未命中容器 / 老 wire）；core 仅当 HitInputID 非空时使用它。
+	HitInputX float64 `json:"hit_input_x"`
 }

@@ -30,23 +30,27 @@ func ToInputHit(ev InputEvent) (widgets.InputHitCommand, bool) {
 	switch ev.Kind {
 	case "pointer_down":
 		return widgets.InputHitCommand{
-			Kind:      widgets.InputHitDown,
-			HitNodeID: ev.HitNodeID,
-			CharIndex: ev.CharIndex,
-			X:         float64(ev.X),
-			Shift:     shift,
-			Detail:    detail,
-			HitProbed: ev.HitProbe,
+			Kind:       widgets.InputHitDown,
+			HitNodeID:  ev.HitNodeID,
+			CharIndex:  ev.CharIndex,
+			X:          float64(ev.X),
+			Shift:      shift,
+			Detail:     detail,
+			HitProbed:  ev.HitProbe,
+			HitInputID: ev.HitInputID,
+			HitInputX:  ev.HitInputX,
 		}, true
 	case "pointer_move":
 		return widgets.InputHitCommand{
-			Kind:      widgets.InputHitMove,
-			HitNodeID: ev.HitNodeID,
-			CharIndex: ev.CharIndex,
-			X:         float64(ev.X),
-			Shift:     shift,
-			Detail:    detail,
-			HitProbed: ev.HitProbe,
+			Kind:       widgets.InputHitMove,
+			HitNodeID:  ev.HitNodeID,
+			CharIndex:  ev.CharIndex,
+			X:          float64(ev.X),
+			Shift:      shift,
+			Detail:     detail,
+			HitProbed:  ev.HitProbe,
+			HitInputID: ev.HitInputID,
+			HitInputX:  ev.HitInputX,
 		}, true
 	case "pointer_up":
 		// pointer_up 由普通 input_json 发出，不带命中探测；只做聚焦/no-op。

@@ -1440,10 +1440,19 @@ impl winit::application::ApplicationHandler<GxEvent> for WinitApp {
                     .hit_char_index(x, y)
                     .map(|(nid, c, owner)| (nid.to_string(), c, owner.to_string()))
                     .unwrap_or((String::new(), -1, String::new()));
+                // 容器命中：文字尾部空白处字级命中会失败，但点仍在 Input 容器矩形内。
+                // 带上容器 id + 相对左缘 x，供 core 走几何列定位（拖拽扩展到边界）。
+                let (hit_input_id, hit_input_x) = renderer
+                    .hit_input_rect(x, y)
+                    .map(|(id, _, lx)| (id.to_string(), lx))
+                    .unwrap_or((String::new(), -1.0));
                 fire(
                     &self.cb,
                     &self.cb_ctx,
-                    &input_json_pointer("pointer_move", x, y, &mods, char_index, &hit_nid, &hit_owner),
+                    &input_json_pointer(
+                        "pointer_move", x, y, &mods, char_index, &hit_nid, &hit_owner,
+                        &hit_input_id, hit_input_x,
+                    ),
                 );
                 // 伪状态 hover：命中节点变化时才 request_redraw（边沿检测，避免每帧重绘）。
                 let hit = renderer.hit_node_id(x, y);
@@ -1524,11 +1533,20 @@ impl winit::application::ApplicationHandler<GxEvent> for WinitApp {
                     .hit_char_index(x, y)
                     .map(|(nid, c, owner)| (nid.to_string(), c, owner.to_string()))
                     .unwrap_or((String::new(), -1, String::new()));
+                // 容器命中：文字尾部空白处字级命中失败，但点仍在 Input 容器矩形内。
+                // 带上容器 id + 相对左缘 x，供 core 走几何列把光标定位到边界。
+                let (hit_input_id, hit_input_x) = renderer
+                    .hit_input_rect(x, y)
+                    .map(|(id, _, lx)| (id.to_string(), lx))
+                    .unwrap_or((String::new(), -1.0));
                 // 原始按下事件（翻译层消费：选区起点 / 分隔条拖拽起点 / 多击计数）。
                 fire(
                     &self.cb,
                     &self.cb_ctx,
-                    &input_json_pointer("pointer_down", x, y, &mods, char_index, &hit_nid, &hit_owner),
+                    &input_json_pointer(
+                        "pointer_down", x, y, &mods, char_index, &hit_nid, &hit_owner,
+                        &hit_input_id, hit_input_x,
+                    ),
                 );
                 // active 伪状态：按下命中的节点进入 active（active 优先于 hover）。
                 let hit = renderer.hit_node_id(x, y);
@@ -1760,6 +1778,8 @@ fn input_json_pointer(
     char_index: i32,
     hit_node_id: &str,
     hit_owner_id: &str,
+    hit_input_id: &str,
+    hit_input_x: f32,
 ) -> String {
     let ev = protocol::InputEvent {
         kind: kind.into(),
@@ -1771,6 +1791,8 @@ fn input_json_pointer(
         hit_node_id: hit_node_id.into(),
         hit_owner_id: hit_owner_id.into(),
         hit_probe: true, // pointer_down/move 均做过字级命中探测（命中非 Input 时 core 不得回退焦点）
+        hit_input_id: hit_input_id.into(),
+        hit_input_x,
         ..Default::default()
     };
     ev.to_json()

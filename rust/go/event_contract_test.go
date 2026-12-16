@@ -301,3 +301,44 @@ func TestAnimationEventsAreReliable(t *testing.T) {
 		t.Error("pointer_move 仍应走合并槽")
 	}
 }
+
+// TestWireHitInputContainerToInputHit 验证「Input 容器命中」字段从 wire 到 core 命令的
+// 端到端透传：点击文字尾部空白时字级命中失败（hit_node_id 空、char_index -1），
+// 但 hit_input_id/hit_input_x 必须无损到达 InputHitCommand，core 才能走几何列定位。
+func TestWireHitInputContainerToInputHit(t *testing.T) {
+	cases := []struct {
+		name       string
+		wire       string
+		wantID     string
+		wantX      float64
+	}{
+		{"尾部空白容器命中", `{"kind":"pointer_down","char_index":-1,"hit_probe":true,"hit_input_id":"9","hit_input_x":123.5}`, "9", 123.5},
+		{"拖拽容器命中", `{"kind":"pointer_move","char_index":-1,"hit_probe":true,"hit_input_id":"12","hit_input_x":88}`, "12", 88},
+		{"命中字形时容器也在（字级优先）", `{"kind":"pointer_down","char_index":3,"hit_node_id":"42","hit_probe":true,"hit_input_id":"9","hit_input_x":30.5}`, "9", 30.5},
+		{"未命中容器（Rust 显式 -1）", `{"kind":"pointer_down","char_index":-1,"hit_probe":true,"hit_input_x":-1}`, "", -1},
+		{"老 wire 缺字段（Go 零值 0）", `{"kind":"pointer_down","char_index":-1}`, "", 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var w inputEvent
+			if err := json.Unmarshal([]byte(tc.wire), &w); err != nil {
+				t.Fatalf("wire 反序列化失败: %v", err)
+			}
+			pub := w.toPublic()
+			if pub.HitInputID != tc.wantID {
+				t.Fatalf("toPublic HitInputID=%q，期望 %q", pub.HitInputID, tc.wantID)
+			}
+			if pub.HitInputX != tc.wantX {
+				t.Fatalf("toPublic HitInputX=%v，期望 %v", pub.HitInputX, tc.wantX)
+			}
+			ih, ok := ToInputHit(pub)
+			if !ok {
+				t.Fatal("pointer 事件应转成 InputHitCommand")
+			}
+			if ih.HitInputID != tc.wantID || ih.HitInputX != tc.wantX {
+				t.Fatalf("ToInputHit 容器命中字段丢失: id=%q x=%v，期望 %q/%v",
+					ih.HitInputID, ih.HitInputX, tc.wantID, tc.wantX)
+			}
+		})
+	}
+}
