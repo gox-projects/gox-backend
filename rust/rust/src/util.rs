@@ -602,43 +602,110 @@ pub struct ClusterAdvance {
     pub width: f32,
 }
 
-/// 从一份**已 shape 的 Buffer** 提取逐 grapheme cluster 的命中边界（相对文本起点）。
-/// 返回 `[c0.x, c1.x, ..., cn.x, 末尾右边界]`：前 n 项是各 cluster 左边界，
-/// 最后一项是整段文本总宽。命中时用 cluster_pick_x 在这些边界上二分。
+/// 从一份**已 shape 的 Buffer** 提取逐 grapheme cluster 的命中边界，按视觉行分组。
+///
+/// 关键：每个 layout_run（视觉行，软换行会把同一逻辑行拆成多条）的 glyph.x 都从
+/// 行首 0 起算。若把所有行的 x 拼进一个数组，多行时 x 会在每行重置、不再单调，
+/// cluster_pick_x 的上界二分随之失效。故按行拆分：每行单独一条 xs（行内单调），
+/// 命中时先用点击 y 选中行、再在该行 xs 上二分。
 ///
 /// 渲染层每帧已 shape 出 Buffer，这里零额外 shaping 顺带导出，保证命中与绘制同源。
-/// cosmic-text 的 LayoutGlyph.start/end 是 cluster 的字节区间（粒度=grapheme cluster，
-/// emoji/ZWJ/组合符归一个），同 cluster 的多字形按 start/end 归并取最右 x+w。
+/// cosmic-text 的 LayoutGlyph.start/end 是 cluster 在**整段文本**中的字节区间（粒度
+/// =grapheme cluster，emoji/ZWJ/组合符归一个）；rune_cols 用它换算全局 rune 列，
+/// 跨行天然连续，emoji 之后不会错位。
 pub(crate) fn cluster_x_from_buffer(b: &Buffer, text: &str) -> ClusterHitTable {
-    let mut xs: Vec<f32> = Vec::new();
-    let mut rune_cols: Vec<i32> = Vec::new();
-    let mut last_range: Option<(usize, usize)> = None;
-    let mut right = 0.0f32;
+    let mut lines: Vec<ClusterLine> = Vec::new();
+    // 每个**逻辑行**（按 \n 切）在全文中的字节起点。cosmic-text 的 LayoutGlyph.start/end
+    // 是相对本逻辑行的字节偏移（多行实测：第二行首 cluster 的 start 又从 0 起），加上
+    // 该行基准即全局偏移。软换行把同一逻辑行拆成多个视觉 run 时它们共享同一 line_i，
+    // 基准仍正确。单行时基准为 0，行为与旧实现一致。
+    let mut line_bases: Vec<usize> = Vec::new();
+    let mut acc = 0usize;
+    for (i, seg) in text.split('\n').enumerate() {
+        if i > 0 {
+            acc += 1; // 跨过上一行的 \n
+        }
+        line_bases.push(acc);
+        acc += seg.len();
+    }
     for run in b.layout_runs() {
+        let mut xs: Vec<f32> = Vec::new();
+        let mut rune_cols: Vec<i32> = Vec::new();
+        let mut last_range: Option<(usize, usize)> = None;
+        let mut right = 0.0f32;
+        let line_base = line_bases.get(run.line_i).copied().unwrap_or(0);
         for g in run.glyphs {
             if last_range != Some((g.start, g.end)) {
-                // 新 cluster：记左边界 + 该 cluster 起始字节对应的 rune 列。
+                // 新 cluster：记该行内左边界 + cluster 起始字节对应的**全局** rune 列。
                 // core 的光标/选区用 rune 索引，emoji(ZWJ) 一个 cluster 占多 rune，
                 // 故必须回传 rune 列而非 cluster 序号，否则 emoji 之后整体错位。
                 xs.push(g.x);
-                let byte_start = (g.start as usize).min(text.len());
+                let byte_start = line_base.saturating_add(g.start as usize).min(text.len());
                 rune_cols.push(text[..byte_start].chars().count() as i32);
                 last_range = Some((g.start, g.end));
             }
             right = right.max(g.x + g.w);
         }
+        if rune_cols.is_empty() {
+            continue; // 空行（连续换行之间的空行）无字形，不产生命中表
+        }
+        // 末尾哨兵：该行总宽，供超界点击夹到行尾 cluster。
+        xs.push(right);
+        lines.push(ClusterLine {
+            top: run.line_top,
+            height: run.line_height,
+            xs,
+            rune_cols,
+        });
     }
-    // 末尾哨兵：总宽，供超界点击夹到最后一个 cluster。
-    xs.push(right);
-    ClusterHitTable { xs, rune_cols }
+    ClusterHitTable { lines }
 }
 
-/// 一份文本的逐 cluster 命中表：xs 是 n 个 cluster 左边界 + 末尾总宽（n+1 项）；
-/// rune_cols[i] 是第 i 个 cluster 起始的 rune 索引（core 光标列的单位）。
+/// 一条视觉行的逐 cluster 命中表。
+#[derive(Clone, Debug, Default)]
+pub struct ClusterLine {
+    /// 该行顶部相对 Buffer 顶部的 y 偏移（cosmic-text LayoutRun.line_top）。
+    pub top: f32,
+    /// 该行高度（cosmic-text LayoutRun.line_height）。
+    pub height: f32,
+    /// 行内 n 个 cluster 左边界 + 末尾行宽哨兵（n+1 项，行内单调递增，可二分）。
+    pub xs: Vec<f32>,
+    /// 每个 cluster 起始的**全局** rune 列（core 光标列单位，跨行连续）。
+    pub rune_cols: Vec<i32>,
+}
+
+/// 一份文本的逐视觉行命中表：lines 按 layout_run 顺序自上而下。
 #[derive(Clone, Debug, Default)]
 pub struct ClusterHitTable {
-    pub xs: Vec<f32>,
-    pub rune_cols: Vec<i32>,
+    pub lines: Vec<ClusterLine>,
+}
+
+impl ClusterHitTable {
+    /// 最大行宽（所有行 xs 末项的最大值），供命中阶段的整节点矩形宽度判断。
+    pub fn max_width(&self) -> f32 {
+        self.lines
+            .iter()
+            .fold(0.0f32, |m, l| m.max(l.xs.last().copied().unwrap_or(0.0)))
+    }
+
+    /// 表内总高（最后一行 top+height），供命中阶段判断；空表返回 0。
+    pub fn total_height(&self) -> f32 {
+        self.lines.last().map_or(0.0, |l| l.top + l.height)
+    }
+
+    /// 按 Buffer 内相对 y 选中视觉行：落在 [top, top+height) 的行；
+    /// 恰好压在行间或超出时夹到最近行（上界查找，空表返回 None）。
+    pub fn line_at_y(&self, y: f32) -> Option<&ClusterLine> {
+        if self.lines.is_empty() {
+            return None;
+        }
+        for line in &self.lines {
+            if y < line.top + line.height {
+                return Some(line);
+            }
+        }
+        self.lines.last()
+    }
 }
 
 /// 在 cluster 边界数组上查「点击 x 落在第几个 cluster」（字符边界语义，上界二分）。
@@ -866,25 +933,68 @@ mod measure_tests {
         b.shape_until_scroll(&mut fs, false);
 
         let table = cluster_x_from_buffer(&b, text);
+        // 单行文本 → 恰好一个视觉行。
+        assert_eq!(table.lines.len(), 1, "单行文本应只产生一条命中行");
+        let line = &table.lines[0];
         // 6 个 cluster + 1 个末尾总宽哨兵。
-        assert_eq!(table.xs.len(), 7);
+        assert_eq!(line.xs.len(), 7);
         // rune 列：H=0, i=1, 你=2, 好=3, emoji=4(rune起点), !=9。
         // emoji 👨‍👩‍👧 = 5 个 rune（3 人 + 2 ZWJ），故 ! 在 rune 9，
         // 而它的 cluster 序号只是 5——正是必须回传 rune 列而非 cluster 序号的证据。
-        assert_eq!(table.rune_cols, vec![0, 1, 2, 3, 4, 9],
+        assert_eq!(line.rune_cols, vec![0, 1, 2, 3, 4, 9],
             "rune_cols 应映射 cluster→rune 起点，emoji(ZWJ) 占 5 rune");
 
-        let pick_rune = |x: f32| table.rune_cols[cluster_pick_x(&table.xs, x)];
+        let pick_rune = |x: f32| line.rune_cols[cluster_pick_x(&line.xs, x)];
         // 点击每个 cluster 起点，命中后经 rune_cols 得正确 rune 列。
-        for (ci, &x) in table.xs[..table.xs.len() - 1].iter().enumerate() {
-            assert_eq!(pick_rune(x + 0.5), table.rune_cols[ci],
+        for (ci, &x) in line.xs[..line.xs.len() - 1].iter().enumerate() {
+            assert_eq!(pick_rune(x + 0.5), line.rune_cols[ci],
                 "cluster[{ci}] 命中 rune 列应自洽");
         }
         // emoji 区间内点击 → 落到 emoji 的 rune 起点 4（不切进字中间）。
-        let emoji_x = (table.xs[4] + table.xs[5]) / 2.0;
+        let emoji_x = (line.xs[4] + line.xs[5]) / 2.0;
         assert_eq!(pick_rune(emoji_x), 4, "emoji 中点应命中 rune 4");
         // '!' 起点处 → rune 9（emoji 占 5 rune，! 在其后）。
-        assert_eq!(pick_rune(table.xs[5] + 0.5), 9, "! 应命中 rune 9");
+        assert_eq!(pick_rune(line.xs[5] + 0.5), 9, "! 应命中 rune 9");
+    }
+
+    /// 多行文本：命中表按视觉行拆分，每行 xs 单调、rune_cols 全局连续。
+    /// 这是本轮修复的核心回归：旧实现把各行 x 拼成一个数组，多行时非单调、二分失效。
+    #[test]
+    fn cluster_hit_multiline_rows_are_monotonic_and_global_rune_cols() {
+        let mut fs = FontSystem::new();
+        load_extra_fonts(&mut fs);
+        let text = "abc\ndef";
+        let mut b = Buffer::new(&mut fs, Metrics::new(13.0, 20.0));
+        b.set_size(Some(4096.0), Some(200.0)); // 宽到不触发软换行，只按 \n 分两行
+        b.set_text(text, &Attrs::new().family(default_text_family()), Shaping::Advanced, None);
+        b.shape_until_scroll(&mut fs, false);
+
+        let table = cluster_x_from_buffer(&b, text);
+        assert_eq!(table.lines.len(), 2, "两行文本应产生两条命中行");
+        // 第 0 行 rune_cols 从 0 起（a=0,b=1,c=2）；第 1 行从 4 起（含 \n 的 1 rune：d=4）。
+        assert_eq!(table.lines[0].rune_cols[0], 0);
+        assert_eq!(table.lines[1].rune_cols[0], 4, "第二行 rune 列应跨 \\n 连续");
+        // 每行 xs 必须单调递增（二分前提），旧实现拼接后此处会失败。
+        for (i, line) in table.lines.iter().enumerate() {
+            assert!(line.xs.windows(2).all(|w| w[0] <= w[1]),
+                "第 {i} 行 xs 应单调递增: {:?}", line.xs);
+        }
+        // line_at_y 按 y 选行：行 0 落在 [0,20)、行 1 落在 [20,40)。
+        assert_eq!(table.line_at_y(5.0).unwrap().rune_cols[0], 0);
+        assert_eq!(table.line_at_y(25.0).unwrap().rune_cols[0], 4);
+
+        // 端到端组合（与 hit_char_index 内部同构）：给定 (行内 x, y)，先按 y 选行、
+        // 再在该行 xs 上二分，得全局 rune 列。点击第二行第 2 个字 'e' 应命中 rune 5，
+        // 而非旧实现（混排二分）可能给到第一行的列。
+        let hit = |x: f32, y: f32| -> i32 {
+            let line = table.line_at_y(y).unwrap();
+            let c = cluster_pick_x(&line.xs, x);
+            line.rune_cols[c]
+        };
+        assert_eq!(hit(table.lines[1].xs[1] + 0.5, 25.0), 5,
+            "第二行第 2 字 'e' 应命中全局 rune 5");
+        assert_eq!(hit(table.lines[0].xs[2] + 0.5, 5.0), 2,
+            "第一行第 3 字 'c' 应命中 rune 2");
     }
 
     /// 空栈（默认 SansSerif）也能测出正 advance；结果应与显式栈稳定一致（缓存复用）。

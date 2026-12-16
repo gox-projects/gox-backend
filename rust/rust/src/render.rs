@@ -2194,41 +2194,46 @@ impl Renderer {
     /// 只有 rune 列能直接作为 core 光标/选区位置，避免 emoji 之后整体错位。
     /// 命中失败返回 None，core 回退旧的两档估算路径。
     pub fn hit_char_index(&self, x: f32, y: f32) -> Option<(u64, i32, u64)> {
-        let mut best: Option<(f32, f32, u64, &crate::util::ClusterHitTable)> = None;
+        // best 额外保存命中文本节点的 top（t.y），供选行时把屏幕 y 换成 Buffer 内局部 y。
+        let mut best: Option<(f32, f32, f32, u64, &crate::util::ClusterHitTable)> = None;
         for t in &self.display.texts {
             let entry = match self.glyph_cache.get(&t.id) {
                 Some(e) => e,
                 None => continue,
             };
             let hit = &entry.cluster_hit;
-            if hit.xs.len() < 2 || hit.rune_cols.is_empty() {
+            if hit.lines.is_empty() {
                 continue; // 未测量或空文本
             }
-            let tw = *hit.xs.last().unwrap_or(&0.0);
+            let tw = hit.max_width();
             if tw <= 0.0 {
                 continue;
             }
-            // 文本行盒高度：多行按 \n 行数 × line_h，单行用 line_h。
-            let line_h = if t.line_height > 0.0 {
-                t.line_height
-            } else {
-                t.size * 1.35
-            };
-            let lines = t.text.as_bytes().iter().filter(|&&b| b == b'\n').count() + 1;
-            let th = line_h * lines as f32;
+            // 矩形命中高度用命中表的实测总高（最后一行 top+height），比按 \n 数估算准；
+            // 极端占位表（无行高）回退到行高×\n 行数。
+            let mut th = hit.total_height();
+            if th <= 0.0 {
+                let line_h = if t.line_height > 0.0 { t.line_height } else { t.size * 1.35 };
+                let lines = t.text.as_bytes().iter().filter(|&&b| b == b'\n').count() + 1;
+                th = line_h * lines as f32;
+            }
             // 矩形命中：文本节点的左/上由 TextDraw 给出（逻辑坐标）。
             if x < t.x || x > t.x + tw || y < t.y || y > t.y + th {
                 continue;
             }
             let area = tw * th;
-            if best.as_ref().map_or(true, |(ba, _, _, _)| area < *ba) {
-                best = Some((area, t.x, t.id, hit));
+            if best.as_ref().map_or(true, |(ba, _, _, _, _)| area < *ba) {
+                best = Some((area, t.x, t.y, t.id, hit));
             }
         }
-        let (_, left, nid, hit) = best?;
+        let (_, left, top, nid, hit) = best?;
         let local_x = (x - left).max(0.0);
-        let cluster = crate::util::cluster_pick_x(&hit.xs, local_x);
-        let rune_col = hit.rune_cols.get(cluster).copied().unwrap_or(0);
+        // 先用点击 y 命中视觉行，再只在该行的 xs 上二分——多行时各行 x 都从行首
+        // 起算，绝不能把多行的 x 混在一个数组里二分（旧实现的非单调 bug）。
+        let local_y = y - top;
+        let line = hit.line_at_y(local_y)?;
+        let cluster = crate::util::cluster_pick_x(&line.xs, local_x);
+        let rune_col = line.rune_cols.get(cluster).copied().unwrap_or(0);
         let owner_nid = self.editor_row_owner_nid(nid);
         Some((nid, rune_col, owner_nid))
     }
