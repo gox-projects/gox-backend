@@ -143,16 +143,42 @@ pub(crate) struct TextAreaSpec {
 /// 整段消失。两者都表现为「文本时有时无、取决于时序」。文本数据随帧入队后，
 /// present 线程在 renderer 锁内背靠背 prepare → render → trim，严格原子配对，
 /// 与通道深度彻底无关。
+/// 一条绘制执行段——Paint Order 的可执行表达。由 prepare 阶段从 DisplayList
+/// 的统一命令流编译而来，随帧入队；present 线程只机械按序执行。
+///
+/// 每段持有独立实例槽位 `slot`：wgpu 的 QuadGpu 与 glyphon 的 TextRenderer 都
+/// 只有一个顶点缓冲，同一 render pass 内多次 prepare/write 会互相覆盖，故
+/// 每段必须配独立实例（旧实现按固定 3 层分配，阶段 1b 改为按实际段数）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ExecSeg {
+    /// 绘制 `frame.prims[start..end]`（用第 `slot` 个 QuadGpu 实例）。
+    Prim { start: usize, end: usize, slot: usize },
+    /// 用第 `slot` 个 TextRenderer 画 `specs[start..end]`。选区背景已由
+    /// compile_exec 拆成紧邻其前的独立 Prim 段（保证「先背景后文字」归属正确）。
+    Text { start: usize, end: usize, slot: usize },
+}
+
+/// `build_gpu_frame` 的产物：图元帧 + 每个 shape/text 对应的 prim 区间。
+/// shape 区间与 dl.shapes 等长、selection 区间与 dl.texts 等长——供执行段
+/// 编译器把 Quad(shape_i)/Text(text_i) 命令翻译成精确的 prim 切片。
+struct GpuFrameBuild {
+    frame: gx_gpu::GpuFrame,
+    /// shape_i 展开的 prim 区间 [start,end)。空 shape（被裁剪/零尺寸）起止相等。
+    shape_prim_ranges: Vec<(usize, usize)>,
+    /// text_i 的选区背景 prim 区间 [start,end)；无选区为 None。
+    sel_prim_ranges: Vec<Option<(usize, usize)>>,
+    /// 滚动条 thumb prim 区间 [start,end)；无滚动条为 None。
+    scrollbar_prim_range: Option<(usize, usize)>,
+}
+
 #[derive(Default)]
 pub(crate) struct FrameText {
+    /// 所有权化文本规格池（按 texts 顺序 + inspector 尾部追加）。供执行段切片、
+    /// CPUI 桥接按类型检索。
     pub(crate) specs: Vec<TextAreaSpec>,
-    /// 分层绘制边界：每层结束处对应的 prim 累计数（frame.prims 切片终点）与
-    /// spec 累计数（specs 切片终点）。present 端据此按层交替绘制 quad/text：
-    /// 第 i 层先画 frame.prims[prev_prim..prim_ends[i]]，再画
-    /// specs[prev_spec..spec_ends[i]]。这样上层面板 quad 画在下层文字之后，
-    /// 天然遮挡，替代旧的事后透明掩码补丁。长度 = 层数（通常 3：主树/scrim/浮层）。
-    pub(crate) prim_ends: Vec<usize>,
-    pub(crate) spec_ends: Vec<usize>,
+    /// 绘制执行段序列——Paint Order 的权威。present 端按此顺序、按 slot 分配
+    /// 独立实例执行，取代旧的 prim_ends/spec_ends 固定 3 层交替。
+    pub(crate) segs: Vec<ExecSeg>,
 }
 
 pub struct Renderer {
@@ -961,7 +987,7 @@ impl Renderer {
     /// 把 DisplayList 编译成 GpuFrame。绘制序与旧 tiny-skia 管线逐 shape 一致：
     /// shadow → bg → gradient → img/video → canvas → border；随后 selection
     /// 背景、滚动条 thumb（overlay）；glyphon 文本由 render 在同一 pass 最后叠加。
-    fn build_gpu_frame(&mut self, dl: &DisplayList) -> (gx_gpu::GpuFrame, Vec<usize>) {
+    fn build_gpu_frame(&mut self, dl: &DisplayList) -> GpuFrameBuild {
         let mut f = gx_gpu::GpuFrame::new(
             self.width,
             self.height,
@@ -970,19 +996,12 @@ impl Renderer {
         let mut used_keys: Vec<u64> = Vec::new();
         // P2-6：本帧活跃 canvas 节点集合，末尾据此淘汰已销毁节点的持久位图。
         let mut active_canvases: std::collections::HashSet<String> = std::collections::HashSet::new();
-        // 分层 prim 边界：shape_layer_ends 记录每层结束后的 shape 累计数；
-        // 一个 shape 可产出多个 prim，故在遍历到第 k 个 shape 边界时记录当时
-        // 的 prims.len()，得到每层结束的 prim 累计位置。
-        let mut prim_ends: Vec<usize> = Vec::with_capacity(dl.shape_layer_ends.len());
-        let mut layer_idx = 0usize;
-        for (shape_i, s) in dl.shapes.iter().enumerate() {
-            // 到达某层 shape 边界：先记录（此刻本层所有 shape 的 prim 已追加完）。
-            while layer_idx < dl.shape_layer_ends.len()
-                && shape_i == dl.shape_layer_ends[layer_idx]
-            {
-                prim_ends.push(f.prims.len());
-                layer_idx += 1;
-            }
+        // per-shape prim 区间：循环内记录每个 shape 开始追加前的 prims.len()，
+        // 循环后用「下一个 shape 的 start / 总长」补 end。空 shape（continue）自然
+        // 得到 start==end 的空区间，无需在每个 continue 分支重复记账。
+        let mut shape_starts: Vec<usize> = Vec::with_capacity(dl.shapes.len());
+        for (_shape_i, s) in dl.shapes.iter().enumerate() {
+            shape_starts.push(f.prims.len());
             if s.w <= 0.0 || s.h <= 0.0 {
                 continue;
             }
@@ -1268,9 +1287,13 @@ impl Renderer {
                 }
             }
         }
-        // 三端统一 selection：在文字层之前画选区背景矩形（glyphon 文字随后绘制）。
+        // shape 部分 prim 的总长：最后一个 shape 的区间终点。selection/scrollbar
+        // prim 在此之后追加，不并入任何 shape 区间。
+        let shape_prim_total = f.prims.len();
+        // 三端统一 selection：选区背景矩形归属到对应文字段（Text 命令先画它再画字形）。
         // 区间是 rune 索引，用与 measure_text 一致的估算口径换算像素宽度。
-        for t in &dl.texts {
+        let mut sel_prim_ranges: Vec<Option<(usize, usize)>> = vec![None; dl.texts.len()];
+        for (text_i, t) in dl.texts.iter().enumerate() {
             let Some(sel) = &t.selection else { continue };
             let (sx0, sx1) = selection_px_range(&t.text, sel.start, sel.end, t.size);
             if sx1 <= sx0 {
@@ -1284,6 +1307,7 @@ impl Renderer {
             if rw <= 0.0 || rh <= 0.0 {
                 continue;
             }
+            let start = f.prims.len();
             f.quad(
                 [rx, ry, rw, rh],
                 gx_gpu::clip_of(t.clip),
@@ -1296,10 +1320,13 @@ impl Renderer {
                 0.0,
                 0.0,
             );
+            sel_prim_ranges[text_i] = Some((start, f.prims.len()));
         }
-        // 苹果风格滚动条画在内容之上（overlay），参与整体淡入淡出。
+        // 苹果风格滚动条画在内容之上（overlay），作为独立尾段参与执行。
+        let mut scrollbar_prim_range: Option<(usize, usize)> = None;
         if self.scrollbar_alpha > 0.01 {
             let a = (self.scrollbar_alpha * 0.55 * 255.0) as f32;
+            let start = f.prims.len();
             for b in &dl.scrollbars {
                 f.quad(
                     [b.x, b.thumb_y, SB_TRACK_W, b.thumb_h],
@@ -1309,6 +1336,9 @@ impl Renderer {
                     0.0,
                 );
             }
+            if f.prims.len() > start {
+                scrollbar_prim_range = Some((start, f.prims.len()));
+            }
         }
         // 淘汰本帧未引用的非持久纹理（视频旧帧 / canvas 旧代）。
         let used: std::collections::HashSet<u64> = used_keys.into_iter().collect();
@@ -1317,14 +1347,24 @@ impl Renderer {
         // P2-6：淘汰已从场景树移除的 canvas 节点的持久 Pixmap，避免内存常驻。
         // 静止帧 src=上一帧 display，仍含全部 canvas 节点，不会误淘汰活跃项。
         crate::canvas_bitmap::retain_active(self.bitmap_store_id, &active_canvases);
-        // 收尾：若层边界落在 shapes.len()（遍历内无法命中），在此补齐 prim 边界。
-        while layer_idx < dl.shape_layer_ends.len() {
-            prim_ends.push(f.prims.len());
-            layer_idx += 1;
-        }
+        // 用「下一个 shape 的 start / shape_prim_total」补每个 shape 的 end。
+        // 末尾截在 selection 追加之前，selection/scrollbar 由各自区间单独寻址。
+        let shape_prim_ranges: Vec<(usize, usize)> = shape_starts
+            .iter()
+            .enumerate()
+            .map(|(i, &s)| {
+                let e = shape_starts.get(i + 1).copied().unwrap_or(shape_prim_total);
+                (s, e.max(s))
+            })
+            .collect();
         // 逻辑坐标 → 物理像素（hiDPI）。GpuFrame.w/h 保持物理尺寸供 cull/scissor。
         f.scale(self.scale);
-        (f, prim_ends)
+        GpuFrameBuild {
+            frame: f,
+            shape_prim_ranges,
+            sel_prim_ranges,
+            scrollbar_prim_range,
+        }
     }
 
     /// 事件驱动重绘：渲染完成后判断场景是否仍有"会随时间自行变化"的内容。
@@ -1610,7 +1650,11 @@ impl Renderer {
 
         // GpuFrame：GPU 形状纯数据（shadow/bg/渐变/纹理/描边/selection/滚动条），
         // 由 gx_gpu 的 GPU 管线执行；CPU 后端可接管同一份数据（打包期选型）。
-        let (mut frame, prim_ends) = self.build_gpu_frame(&src);
+        let build = self.build_gpu_frame(&src);
+        let mut frame = build.frame;
+        let shape_prim_ranges = build.shape_prim_ranges;
+        let sel_prim_ranges = build.sel_prim_ranges;
+        let scrollbar_prim_range = build.scrollbar_prim_range;
 
         // 从当前 DisplayList + 按 ID 缓存的 buffers 组装文本规格（有无变化都要
         // 做，因为每帧消费）。所有权化（Arc<Buffer>），随帧入队给 present 线程。
@@ -1622,25 +1666,42 @@ impl Renderer {
         // 现在载荷随帧走，present 线程 render_frame_text 内严格原子配对。
         let phys_w = (self.logical.0 * self.scale).round().max(1.0) as i32;
         let phys_h = (self.logical.1 * self.scale).round().max(1.0) as i32;
-        let (specs, spec_ends) = Self::build_text_specs(
+        let (specs, text_spec_map) = Self::build_text_specs(
             &self.glyph_cache,
             &self.display.texts,
-            &self.display.text_layer_ends,
             phys_w,
             phys_h,
             self.scale,
         );
         let mut text = FrameText {
             specs,
-            prim_ends,
-            spec_ends,
+            segs: vec![], // 下方 apply overlay 后由 compile_exec 填充
         };
         // Inspector 蒙层：在场景图元之后追加暗化环/描边/角标/标签，保证盖在最上层。
         // 需 &mut self 以 shape 标签 buffer；此时 src 已 clone、frame/text 为局部变量，
         // 不存在与 scene/display 借用冲突。
+        // 记录追加前的起点，用于把 overlay 的 prim/spec 编成最上层尾段。
+        let tail_prim_start = frame.prims.len();
+        let inspector_spec_start = text.specs.len();
         self.apply_inspector_overlay(&mut frame, &mut text);
         // Inspector 重绘闪烁：在场景 + 蒙层之后叠加绿色闪烁块（仅开关打开且有活跃块）。
         self.apply_repaint_overlay(&mut frame);
+        let tail_prim_range = if frame.prims.len() > tail_prim_start {
+            Some((tail_prim_start, frame.prims.len()))
+        } else {
+            None
+        };
+        // 把统一命令流编译成执行段序列（Paint Order 权威）。
+        text.segs = Self::compile_exec(
+            &self.display.commands,
+            &shape_prim_ranges,
+            &sel_prim_ranges,
+            &text_spec_map,
+            scrollbar_prim_range,
+            tail_prim_range,
+            inspector_spec_start,
+            text.specs.len(),
+        );
         // Inspector 性能采样（旁路）：记录本帧 CPU 耗时 / 图元数 / 文本数 / 是否重建。
         // 全部为只读数据，record 内部仅写环形缓冲，不触碰 scene、不请求重绘。
         if let Some(perf) = self.perf.as_mut() {
@@ -1654,19 +1715,6 @@ impl Renderer {
         // Inspector 内存采样（旁路、节流）：仅到期帧遍历场景树统计节点数并读 RSS。
         // 其余帧只做一次 due() 时间戳比较（~几 ns），不触碰 scene、不制造帧。
         self.sample_mem();
-        // 收尾：inspector overlay 在层边界计算之后追加图元/文字，把它们并入最上层
-        // （保证绘制端切片时最后一层覆盖到全部，overlay 自然在最上）。空场景（无
-        // 层边界）补一层，以免绘制端无区间可画。
-        if let Some(last) = text.prim_ends.last_mut() {
-            *last = frame.prims.len();
-        } else {
-            text.prim_ends.push(frame.prims.len());
-        }
-        if let Some(last) = text.spec_ends.last_mut() {
-            *last = text.specs.len();
-        } else {
-            text.spec_ends.push(text.specs.len());
-        }
         Some((frame, text))
     }
 
@@ -1829,8 +1877,100 @@ impl Renderer {
         Ok(())
     }
 
-    /// 惰性扩展上层实例到 n 层（含 layer 0 的 gpu）。通常一次性到 3 层。
-    fn ensure_layers(&mut self, n: usize) {
+    /// 把统一命令流编译成可执行段序列（纯数据，无 GPU 依赖，可单测）。
+    ///
+    /// 规则：
+    /// - 连续 Quad 命令合并为一个 Prim 段（它们的 prim 区间天然连续）；
+    /// - 每个 Text 命令独占一个 Text 段：若该 text 有选区背景，先插一个 Prim 段
+    ///   画选区，再画字形，保证「先背景后文字」且归属正确；
+    /// - LayerEnd 只 flush 当前累积的 Prim 段（不再按固定 3 层分段，但边界仍
+    ///   切断合并，避免跨层合批破坏遮挡）；
+    /// - 每段分配独立 slot（实例槽位），从 0 递增，供执行端分配独立顶点缓冲。
+    /// - scrollbar / inspector / repaint 的尾部 prim、以及 inspector 尾部 spec
+    ///   作为末尾段追加，保证盖在最上层。
+    #[allow(clippy::too_many_arguments)]
+    fn compile_exec(
+        commands: &[PaintCommand],
+        shape_prim_ranges: &[(usize, usize)],
+        sel_prim_ranges: &[Option<(usize, usize)>],
+        text_spec_map: &[Option<usize>],
+        scrollbar_prim_range: Option<(usize, usize)>,
+        tail_prim_range: Option<(usize, usize)>,
+        inspector_spec_start: usize,
+        total_specs: usize,
+    ) -> Vec<ExecSeg> {
+        let mut segs = Vec::new();
+        let mut slot = 0usize;
+        // 累积连续 Quad 的 prim 区间（start=首段起点，end=末段终点）。
+        let mut pending_prim: Option<(usize, usize)> = None;
+        let flush_prim = |segs: &mut Vec<ExecSeg>, slot: &mut usize, p: Option<(usize, usize)>| {
+            if let Some((s, e)) = p {
+                if e > s {
+                    segs.push(ExecSeg::Prim { start: s, end: e, slot: *slot });
+                    *slot += 1;
+                }
+            }
+        };
+        for cmd in commands {
+            match *cmd {
+                PaintCommand::Quad(i) => {
+                    if let Some((s, e)) = shape_prim_ranges.get(i).copied() {
+                        if e > s {
+                            pending_prim = Some(match pending_prim {
+                                Some((ps, _)) => (ps, e),
+                                None => (s, e),
+                            });
+                        }
+                    }
+                }
+                PaintCommand::Text(i) => {
+                    // 文字前先 flush 累积的 Prim 段，保证 quad 在文字之前。
+                    flush_prim(&mut segs, &mut slot, pending_prim.take());
+                    // 选区背景作为独立 Prim 段，紧邻本段文字之前。
+                    let sel = sel_prim_ranges.get(i).copied().flatten();
+                    if let Some((s, e)) = sel {
+                        if e > s {
+                            segs.push(ExecSeg::Prim { start: s, end: e, slot });
+                            slot += 1;
+                        }
+                    }
+                    // 字形段：每个 text 独占，slot 独立。
+                    if let Some(spec_i) = text_spec_map.get(i).copied().flatten() {
+                        // 选区背景已作为独立 Prim 段插入其前，这里只画字形。
+                        segs.push(ExecSeg::Text { start: spec_i, end: spec_i + 1, slot });
+                        slot += 1;
+                    }
+                }
+                PaintCommand::LayerEnd => {
+                    // 层边界切断 Prim 合并（保持层内 quad 与该层文字的相对顺序）。
+                    flush_prim(&mut segs, &mut slot, pending_prim.take());
+                }
+            }
+        }
+        // scan end：冲刷尾部累积的 prim，再追加 scrollbar/inspector 尾段。
+        if let Some((s, e)) = pending_prim {
+            if e > s {
+                segs.push(ExecSeg::Prim { start: s, end: e, slot });
+                slot += 1;
+            }
+        }
+        for tail in [scrollbar_prim_range, tail_prim_range].into_iter().flatten() {
+            let (s, e) = tail;
+            if e > s {
+                segs.push(ExecSeg::Prim { start: s, end: e, slot });
+                slot += 1;
+            }
+        }
+        if inspector_spec_start < total_specs {
+            segs.push(ExecSeg::Text { start: inspector_spec_start, end: total_specs, slot });
+        }
+        segs
+    }
+
+    /// 惰性扩展实例池到 n 个 slot（slot 0 用 self.gpu / self.text_renderer，
+    /// slot k≥1 用 layer_gpus[k-1] / layer_text_renderers[k-1]）。
+    /// 每个 slot 独占顶点缓冲：wgpu/glyphon 同 pass 多次写同一缓冲会互相覆盖。
+    fn ensure_instances(&mut self, n: usize) {
         while self.layer_gpus.len() + 1 < n {
             let g = gx_gpu::QuadGpu::new(self.device.clone(), self.queue.clone(), self.config.format);
             self.layer_gpus.push(g);
@@ -1841,77 +1981,75 @@ impl Renderer {
         }
     }
 
-    /// 在 begin_render_pass **之前**调用：为 layer 0 与所有上层 QuadGpu 预写
+    /// 执行段需要的最大 slot 数（段数上界 = slot 数上界）。
+    fn seg_slot_count(text: &FrameText) -> usize {
+        text.segs.iter().map(|s| match *s {
+            ExecSeg::Prim { slot, .. } | ExecSeg::Text { slot, .. } => slot + 1,
+        }).max().unwrap_or(1)
+    }
+
+    /// 在 begin_render_pass **之前**调用：为所有用到的 QuadGpu slot 预写
     /// screen uniform（像素→NDC 视口尺寸）。
     ///
     /// queue.write_buffer 在 pass 录制期间发出的写无法保证被当前 pass 看到
     /// （DX12/WARP 实测 shader 读到 0 → quad 全被裁掉，只剩背景色）。每个
-    /// QuadGpu 有独立 screen_buf，必须逐层预写，只写 layer 0 会漏掉上层。
+    /// QuadGpu 有独立 screen_buf，必须逐个预写。
     pub(crate) fn prepare_layers(&mut self, frame: &gx_gpu::GpuFrame, text: &FrameText) {
-        let n = text.prim_ends.len().max(text.spec_ends.len()).max(1);
-        self.ensure_layers(n);
+        let n = Self::seg_slot_count(text);
+        self.ensure_instances(n);
         self.gpu.prepare_screen(frame);
         for g in self.layer_gpus.iter() {
             g.prepare_screen(frame);
         }
     }
 
-    /// 分层绘制整帧：按 text.prim_ends/spec_ends 把 shapes 与 texts 分成 N 层，
-    /// 每层先画该层 quad（独立 QuadGpu 实例），再画该层文字（独立 TextRenderer），
-    /// 层按 emit 顺序（主树 → scrim → 浮层）叠加。上层面板 quad 画在下层文字
-    /// 之后，天然遮挡——不再需要给下层文字打覆盖掩码。
+    /// 按统一命令流编译出的执行段序列绘制整帧：每段用独立实例，严格按
+    /// Paint Order 执行。Prim 段（quad/image/svg/selection/scrollbar）由独立
+    /// QuadGpu 绘制；Text 段先复位 scissor（glyphon 不设 scissor），再由独立
+    /// TextRenderer 画字形。段按 emit 顺序交错，上层 quad 天然遮挡下层文字，
+    /// 不再需要事后透明掩码补丁。
     pub(crate) fn draw_frame(
         &mut self,
         pass: &mut wgpu::RenderPass<'_>,
         frame: &gx_gpu::GpuFrame,
         text: &FrameText,
     ) -> Result<(), String> {
-        let n = text.prim_ends.len().max(text.spec_ends.len()).max(1);
-        // 惰性创建上层实例（按帧层数扩展，通常一次性到 3 层）。
-        self.ensure_layers(n);
-        let mut pp = 0usize;
-        let mut ps = 0usize;
-        for i in 0..n {
-            let pe = text.prim_ends.get(i).copied().unwrap_or(frame.prims.len()).min(frame.prims.len()).max(pp);
-            let se = text.spec_ends.get(i).copied().unwrap_or(text.specs.len()).min(text.specs.len()).max(ps);
-            // 本层 quad：layer 0 用 self.gpu，上层用 layer_gpus[i-1]（独立缓冲）。
-            if i == 0 {
-                self.gpu.draw_range(pass, frame, pp, pe);
-            } else {
-                self.layer_gpus[i - 1].draw_range(pass, frame, pp, pe);
+        let n = Self::seg_slot_count(text);
+        // 惰性创建实例（按实际段数扩展，首帧后复用）。
+        self.ensure_instances(n);
+        for seg in &text.segs {
+            match *seg {
+                ExecSeg::Prim { start, end, slot } => {
+                    if slot == 0 {
+                        self.gpu.draw_range(pass, frame, start, end);
+                    } else {
+                        self.layer_gpus[slot - 1].draw_range(pass, frame, start, end);
+                    }
+                }
+                ExecSeg::Text { start, end, slot, .. } => {
+                    if start >= end {
+                        continue;
+                    }
+                    // draw_range 批次重放会把 scissor 停在最后一批的 clip 上，
+                    // glyphon 的 TextRenderer::render 不设 scissor，残留裁剪会把文字
+                    // 裁掉（标题在画布上边界外时整段消失）。quad 后画文字前复位全屏。
+                    pass.set_scissor_rect(0, 0, frame.w.max(1), frame.h.max(1));
+                    let specs = &text.specs[start..end];
+                    if slot == 0 {
+                        Self::render_text_layer(
+                            pass, &mut self.text_renderer, specs,
+                            &self.device, &self.queue, &mut self.font_system, &mut self.atlas,
+                            &self.viewport, &mut self.swash_cache,
+                        )?;
+                    } else {
+                        Self::render_text_layer(
+                            pass, &mut self.layer_text_renderers[slot - 1], specs,
+                            &self.device, &self.queue, &mut self.font_system, &mut self.atlas,
+                            &self.viewport, &mut self.swash_cache,
+                        )?;
+                    }
+                }
             }
-            // scissor 复位：draw_range 批次重放会把 scissor 停在最后一批的 clip 上，
-            // glyphon 的 TextRenderer::render 不设 scissor，残留裁剪会把本层文字裁掉
-            // （标题在画布上边界外时整段消失）。quad 后画文字前统一复位到全屏。
-            pass.set_scissor_rect(0, 0, frame.w.max(1), frame.h.max(1));
-            // 本层文字：用本层独占的 TextRenderer，与 quad 交替绘制实现天然遮挡。
-            let (tr, specs) = if i == 0 {
-                (&mut self.text_renderer, &text.specs[ps..se])
-            } else {
-                (&mut self.layer_text_renderers[i - 1], &text.specs[ps..se])
-            };
-            Self::render_text_layer(
-                pass, tr, specs,
-                &self.device, &self.queue, &mut self.font_system, &mut self.atlas,
-                &self.viewport, &mut self.swash_cache,
-            )?;
-            pp = pe;
-            ps = se;
-        }
-        // 兜底：区间未覆盖到的尾部图元/文字（防御，正常 ends 末项已覆盖全部）。
-        if pp < frame.prims.len() {
-            if n <= 1 { self.gpu.draw_range(pass, frame, pp, frame.prims.len()); }
-            else { self.layer_gpus[n - 2].draw_range(pass, frame, pp, frame.prims.len()); }
-        }
-        if ps < text.specs.len() {
-            // 同上：兜底文字前复位 scissor，避免残留 clip 裁剪。
-            pass.set_scissor_rect(0, 0, frame.w.max(1), frame.h.max(1));
-            let tr = if n <= 1 { &mut self.text_renderer } else { &mut self.layer_text_renderers[n - 2] };
-            Self::render_text_layer(
-                pass, tr, &text.specs[ps..],
-                &self.device, &self.queue, &mut self.font_system, &mut self.atlas,
-                &self.viewport, &mut self.swash_cache,
-            )?;
         }
         self.atlas.trim();
         Ok(())
@@ -1951,23 +2089,18 @@ impl Renderer {
     fn build_text_specs(
         glyphs: &std::collections::HashMap<u64, GlyphEntry>,
         texts: &[crate::paint::TextDraw],
-        text_layer_ends: &[usize],
         win_w: i32,
         win_h: i32,
         scale: f32,
-    ) -> (Vec<TextAreaSpec>, Vec<usize>) {
+    ) -> (Vec<TextAreaSpec>, Vec<Option<usize>>) {
         let mut specs = Vec::with_capacity(texts.len());
-        let mut spec_ends = Vec::with_capacity(text_layer_ends.len());
-        let mut layer_idx = 0usize;
+        // text_i → spec 索引；缺字形被跳过的项为 None。执行段据此精确定位文字。
+        let mut text_spec_map: Vec<Option<usize>> = vec![None; texts.len()];
         for (text_i, t) in texts.iter().enumerate() {
-            // 到达层边界：记录此刻 spec 累计数（本层所有 text 已转成 spec）。
-            while layer_idx < text_layer_ends.len() && text_i == text_layer_ends[layer_idx] {
-                spec_ends.push(specs.len());
-                layer_idx += 1;
-            }
             let Some(b) = glyphs.get(&t.id).map(|e| e.buffer.clone()) else {
                 continue; // 理论上不会发生；防御性跳过缺字形的项
             };
+            text_spec_map[text_i] = Some(specs.len());
                 // 逻辑坐标 → 物理像素：left/top/bounds 均在物理空间。
                 // glyphon 内部按 scale 放大字形栅格化与相对位移，buffer 保持逻辑字号。
                 let left = t.x * scale;
@@ -1992,12 +2125,7 @@ impl Renderer {
                     },
                 });
         }
-        // 收尾：层边界落在 texts.len() 时循环内无法命中，在此补齐。
-        while layer_idx < text_layer_ends.len() {
-            spec_ends.push(specs.len());
-            layer_idx += 1;
-        }
-        (specs, spec_ends)
+        (specs, text_spec_map)
     }
 
     /// 点击命中 → 生成 click 事件 JSON
@@ -3980,6 +4108,74 @@ mod scrollbar_fade_tests {
 #[cfg(test)]
 mod frame_text_tests {
     use super::*;
+
+    /// 阶段 1b：`compile_exec` 把统一命令流按 Paint Order 编译成执行段。
+    /// 锁定三条契约：① 连续 Quad 合并、遇 Text/LayerEnd 冲刷；② 选区背景
+    /// 归属到对应文字且排在其字形之前；③ 每段 slot 独立（单缓冲约束）；
+    /// ④ scrollbar/inspector 尾段追加在最后。
+    #[test]
+    fn compile_exec_orders_segments_and_assigns_distinct_slots() {
+        let commands = vec![
+            PaintCommand::Quad(0),
+            PaintCommand::Text(0), // 带 selection
+            PaintCommand::Quad(1),
+            PaintCommand::Text(1),
+            PaintCommand::LayerEnd,
+            PaintCommand::Quad(2),
+            PaintCommand::Text(2),
+            PaintCommand::LayerEnd,
+        ];
+        let shape_ranges = vec![(0usize, 3usize), (3, 4), (4, 5)];
+        let sel_ranges = vec![Some((5usize, 6usize)), None, None];
+        let spec_map = vec![Some(0usize), Some(1usize), Some(2usize)];
+        let segs = Renderer::compile_exec(
+            &commands, &shape_ranges, &sel_ranges, &spec_map,
+            None, Some((6, 7)), 3, 4,
+        );
+
+        let expected = vec![
+            ExecSeg::Prim { start: 0, end: 3, slot: 0 }, // Quad0
+            ExecSeg::Prim { start: 5, end: 6, slot: 1 }, // text0 选区
+            ExecSeg::Text { start: 0, end: 1, slot: 2 }, // text0 字形
+            ExecSeg::Prim { start: 3, end: 4, slot: 3 }, // Quad1
+            ExecSeg::Text { start: 1, end: 2, slot: 4 }, // text1
+            ExecSeg::Prim { start: 4, end: 5, slot: 5 }, // Quad2
+            ExecSeg::Text { start: 2, end: 3, slot: 6 }, // text2
+            ExecSeg::Prim { start: 6, end: 7, slot: 7 }, // inspector prim 尾段
+            ExecSeg::Text { start: 3, end: 4, slot: 8 }, // inspector 文字尾段
+        ];
+        assert_eq!(segs, expected, "执行段顺序/slot 分配不符预期");
+
+        // 每段 slot 独立（glyphon/wgpu 单顶点缓冲约束）。
+        let mut slots: Vec<usize> = segs.iter().map(|s| match *s {
+            ExecSeg::Prim { slot, .. } | ExecSeg::Text { slot, .. } => slot,
+        }).collect();
+        slots.sort_unstable();
+        slots.dedup();
+        assert_eq!(slots.len(), segs.len(), "所有执行段必须独占 slot");
+    }
+
+    /// 阶段 1b：`compile_exec` 覆盖完整性——每个非空 shape prim 区间恰好被
+    /// 一个 Prim 段覆盖，每个 spec 恰好被一个 Text 段覆盖，无遗漏无重复。
+    #[test]
+    fn compile_exec_covers_all_prims_and_specs() {
+        let commands = vec![
+            PaintCommand::Quad(0), PaintCommand::Quad(1),
+            PaintCommand::Text(0), PaintCommand::Text(1),
+            PaintCommand::LayerEnd,
+        ];
+        // shape0 零尺寸（空区间）——应被跳过；shape1 有效。
+        let shape_ranges = vec![(0usize, 0usize), (0, 2)];
+        let sel_ranges = vec![None, None];
+        let spec_map = vec![Some(0usize), None]; // text1 缺字形被跳过
+        let segs = Renderer::compile_exec(
+            &commands, &shape_ranges, &sel_ranges, &spec_map, None, None, 2, 2,
+        );
+        assert_eq!(segs, vec![
+            ExecSeg::Prim { start: 0, end: 2, slot: 0 },
+            ExecSeg::Text { start: 0, end: 1, slot: 1 },
+        ], "空 shape / 缺字形 spec 不得产生执行段");
+    }
 
     /// 手编 GRX1 帧：root Div + 一个 Text 子节点（内容参数化）。
     /// 编码手法与 binprotocol::tests::valid_frame 同源（对齐 Go serialize_bin.go）。
