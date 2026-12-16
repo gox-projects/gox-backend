@@ -2227,6 +2227,69 @@
           "value": "2"
         }
       ]
+    },
+    {
+      "name": "white-space-default-collapse",
+      "scene": {
+        "kind": "div",
+        "children": [
+          {
+            "kind": "div",
+            "name": "wsd",
+            "props": {
+              "width": "100"
+            },
+            "children": [
+              {
+                "kind": "text",
+                "text": "a   b"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": [
+        {
+          "kind": "text",
+          "text": "a b"
+        }
+      ]
+    },
+    {
+      "name": "overflow-clip",
+      "scene": {
+        "kind": "div",
+        "children": [
+          {
+            "kind": "div",
+            "name": "clip",
+            "props": {
+              "width": "60",
+              "height": "40",
+              "overflow": "clip"
+            },
+            "children": [
+              {
+                "kind": "div",
+                "props": {
+                  "width": "100",
+                  "height": "100",
+                  "bg": "#ff0000"
+                },
+                "children": []
+              }
+            ]
+          }
+        ]
+      },
+      "expect": [
+        {
+          "kind": "style",
+          "name": "clip",
+          "prop": "overflow",
+          "value": "clip"
+        }
+      ]
     }
   ]
 }

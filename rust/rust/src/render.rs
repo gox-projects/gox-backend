@@ -3070,10 +3070,12 @@ mod parity_tests {
 
     #[test]
     fn explicit_newline_splits_and_sets_multiline() {
+        // 显式 \n 需 white-space:pre 才保留为硬换行（对齐 CSS/Web 默认折叠语义；
+        // 未声明时 normal 会把换行折成空格，见 golden 场景 explicit-newline-raw）。
         let root = div(
             "root",
             &[("width", "500")],
-            vec![text("t", "第一行\n第二行", &[])],
+            vec![text("t", "第一行\n第二行", &[("white-space", "pre")])],
         );
         let dl =
             DisplayList::from_scene(&root, 600.0, 300.0, &mut crate::layout::LayoutCache::new());

@@ -19,12 +19,20 @@ pub enum Overflow {
     Hidden,
     Scroll,
     Auto,
+    /// CSS `overflow:clip`：裁剪内容但不创建滚动容器（不可滚动、无滚动条）。
+    Clip,
 }
 
 impl Overflow {
-    /// 该轴是否产生裁剪（CSS：visible 不裁剪，其余均裁剪）。
+    /// 该轴是否产生裁剪（CSS：visible 不裁剪，其余均裁剪，含 clip）。
     pub fn clips_any(self) -> bool {
         !matches!(self, Overflow::Visible)
+    }
+
+    /// 是否为滚动容器：scroll/auto/hidden 允许滚动（hidden 仅脚本滚动），
+    /// clip 与 visible 都不是滚动容器——不生成滚动条、不响应 scroll-top。
+    pub fn scrollable(self) -> bool {
+        matches!(self, Overflow::Scroll | Overflow::Auto | Overflow::Hidden)
     }
 }
 
@@ -48,6 +56,7 @@ fn parse_overflow_value(v: &str) -> Overflow {
         "hidden" => Overflow::Hidden,
         "scroll" => Overflow::Scroll,
         "auto" => Overflow::Auto,
+        "clip" => Overflow::Clip,
         _ => Overflow::Visible,
     }
 }
@@ -1898,6 +1907,15 @@ mod tests {
         assert!(!merge_overflow(Overflow::Visible, Overflow::Visible).clips_any());
         assert!(parse_overflow_value("hidden").clips_any());
         assert!(!parse_overflow_value("visible").clips_any());
+        // overflow:clip 裁剪但非滚动容器（对齐 CSS：clip 不创建 scroll container）。
+        let n = node(&[("overflow", "clip")]);
+        assert_eq!(parse_style(&n).overflow, Overflow::Clip);
+        assert!(parse_overflow_value("clip").clips_any());
+        assert!(!Overflow::Clip.scrollable());
+        assert!(Overflow::Hidden.scrollable());
+        assert!(Overflow::Auto.scrollable());
+        assert!(Overflow::Scroll.scrollable());
+        assert!(!Overflow::Visible.scrollable());
     }
 
     #[test]

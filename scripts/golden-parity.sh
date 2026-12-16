@@ -38,6 +38,14 @@ fi
 
 echo ""
 echo "=== [2/2] Rust GPU 渲染 + 与 golden 容差对比 ==="
+# rust/go 通过 cgo 链接预编译 staticlib；源码改动后必须重编，否则对比用旧库
+# 造成「源码 PASS 但 golden FAIL」的假象。GX_SKIP_STATICLIB_BUILD=1 可跳过。
+if [ "${GX_SKIP_STATICLIB_BUILD:-0}" != "1" ]; then
+  echo "[golden] 重新编译 Rust release staticlib ..."
+  if ! cargo build --manifest-path "$ROOT/rust/rust/Cargo.toml" --release; then
+    echo "❌ Rust staticlib 编译失败"; exit 1
+  fi
+fi
 GO121=/usr/local/go-packages/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.2.linux-amd64
 GO_BIN="$(command -v go)"
 if go version 2>/dev/null | grep -q 'go1.21' && [ -x "$GO121/bin/go" ]; then

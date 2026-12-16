@@ -18,9 +18,27 @@ QUIET=0
 WEB_RC=1
 RUST_RC=1
 
+# Go 1.27 工具链兜底：系统 go 1.21 无法编译 go.work（requires >=1.27.2），
+# 否则 Web 端测试静默不跑、矩阵读到旧 out-web.json 造成「假全绿」。
+GO_BIN="$(command -v go)"
+WEB_GOROOT=""
+if go version 2>/dev/null | grep -q 'go1.21'; then
+  GO121=/usr/local/go-packages/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.2.linux-amd64
+  if [ -x "$GO121/bin/go" ]; then
+    GO_BIN="$GO121/bin/go"
+    WEB_GOROOT="$GO121"
+  fi
+fi
+
 # 1) Web：memDriver 镜像消费 → 样式透传 + css 转换断言
-if (cd "$ROOT/web" && GX_THREEWAY_OUT="$OUT_DIR/out-web.json" \
-    go test -count=1 -run 'TestThreeWayMatrixWeb|TestFlexDefaultColumn' . ) ; then WEB_RC=0; fi
+if [ -n "$WEB_GOROOT" ]; then
+  if (cd "$ROOT/web" && GX_THREEWAY_OUT="$OUT_DIR/out-web.json" \
+      GOROOT="$WEB_GOROOT" GOTOOLCHAIN=local GOSUMDB=off \
+      "$GO_BIN" test -count=1 -run 'TestThreeWayMatrixWeb|TestFlexDefaultColumn' . ) ; then WEB_RC=0; fi
+else
+  if (cd "$ROOT/web" && GX_THREEWAY_OUT="$OUT_DIR/out-web.json" \
+      go test -count=1 -run 'TestThreeWayMatrixWeb|TestFlexDefaultColumn' . ) ; then WEB_RC=0; fi
+fi
 
 # 2) Rust：GRX 同源消费 → Taffy 布局 + 绘制指令 + 命中框 观测面
 RUSTCargo="$(ls -d "$HOME"/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin 2>/dev/null || true)"

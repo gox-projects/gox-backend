@@ -1151,7 +1151,7 @@ impl DisplayList {
 
         /// 文本相关继承链（CSS 继承语义）：字重 / text-align / line-height(px) /
         /// white-space 折叠。build（测量）与 emit（绘制）共用同一份继承口径。
-        #[derive(Clone, Copy, Default)]
+        #[derive(Clone, Copy)]
         struct TextInherit {
             weight: Option<u32>,
             align: u8,
@@ -1176,6 +1176,27 @@ impl DisplayList {
         }
 
         impl TextInherit {
+            /// 根默认值对齐 CSS/Web 初始值。关键：`collapse_ws=true` 对齐
+            /// `white-space:normal`（浏览器默认折叠连续空白）。未声明 white-space
+            /// 的文本（绝大多数 UI 文案）因此与 Web 一致；需要保留缩进/连续空格的
+            /// 编辑器场景应显式声明 `white-space:pre-wrap`（CSS 标准做法）。
+            fn default() -> Self {
+                Self {
+                    weight: None,
+                    align: 0,
+                    line_h: 0.0,
+                    collapse_ws: true,
+                    preserve_nl: false,
+                    nowrap: false,
+                    strikethrough: false,
+                    underline: false,
+                    letter_spacing: 0.0,
+                    long_word_break: crate::wrap::LongWordBreak::Keep,
+                    ellipsis: false,
+                    line_clamp: 0,
+                }
+            }
+
             /// 节点自身 props 覆盖继承值（font-weight/text-align/line-height/
             /// white-space 均为 CSS 继承属性）。
             fn derive(
@@ -2490,7 +2511,7 @@ impl DisplayList {
 
             // overflow 容器：内容未滚动底边 = 子树底边 + scrollTop（还原子树被减去的偏移）。
             // 内容高度 = 未滚动底边 - 容器顶。溢出则生成滚动条几何（alpha 由 render 驱动）。
-            if node.typ == NodeType::Div && st.overflow.clips_any() {
+            if node.typ == NodeType::Div && st.overflow.scrollable() {
                 let content_h = (subtree_bottom + st.scroll_top - y).max(h);
                 if let Some(sb) = scrollbar_geometry(x, y, w, h, content_h, st.scroll_top, 0.0) {
                     dl.scrollbars.push(sb);
