@@ -410,16 +410,17 @@ static MEASURE_FONT_SYSTEM: OnceLock<Mutex<FontSystem>> = OnceLock::new();
 
 /// 未声明 font-family 时，绘制端与测量端共用的默认字体族。
 ///
-/// 对齐 Web：浏览器给未声明字体的文本用「标准字体」——Linux Chromium 默认
-/// Times New Roman，经 fontconfig 解析为 Liberation Serif（衬线）。此前 Rust
-/// 用 `Family::SansSerif`（此环境解析为 Noto Sans），字形宽窄/轮廓与浏览器
-/// 衬线字体不同，golden 文字场景 big_pct 卡在 ~2%。默认族改为 Liberation
-/// Serif 后两端字形同源。仅在 Linux 生效——Windows/macOS 浏览器标准字体不同，
-/// 保持系统默认解析以免影响这些平台的既有行为。
+/// 对齐 Web 端的现代 UI 字体设计：golden 基准页在 #root 上声明了
+/// `-apple-system, system-ui, "Segoe UI", Roboto, "Noto Sans", sans-serif`
+/// 这一「苹果风格现代 UI 栈」，未声明字体的文本据此解析。该栈在本机
+/// （Linux Chromium，CDP 实测）落到 Noto Sans（无衬线）；Rust 默认族取
+/// 同一族名以保证两端字形同源。Windows/macOS 上同一 CSS 栈会落到各自的
+/// 系统 UI 字体（Segoe UI / San Francisco），那时走 `Family::SansSerif`
+/// 由系统解析，保持与浏览器一致。
 pub(crate) fn default_text_family() -> Family<'static> {
     #[cfg(target_os = "linux")]
     {
-        Family::Name("Liberation Serif")
+        Family::Name("Noto Sans")
     }
     #[cfg(not(target_os = "linux"))]
     {

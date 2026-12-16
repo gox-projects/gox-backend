@@ -15,11 +15,16 @@ use wgpu::{
     PresentMode, RequestAdapterOptions, SurfaceConfiguration, TextureFormat, TextureUsages,
 };
 
-/// 单行文字基线对齐 web/CSS 的上移校准（按字号的线性系数）：
-/// Rust 默认 line-height=1.35×size，浏览器 normal≈1.2×size，行盒顶部对齐时
-/// Rust 基线偏低约 0.17×size（golden 实测字号16px 偏低 2.8px）。仅作用于单行
-/// 文字的绘制 top，不改布局/测量口径，多行文字的行距差异属布局语义不在此处理。
-const WEB_SINGLE_LINE_BASELINE_CALIB: f32 = 0.175;
+/// 单行文字基线对齐 web/CSS 的上移校准（按字号的线性系数）。
+///
+/// 两端统一字体栈后（web golden 注入 -apple-system/system-ui/Noto Sans 栈，
+/// Rust 默认族 Noto Sans），字形已同源；残余偏差仅来自行盒排布：Rust 默认
+/// line-height=1.35×size，浏览器 normal≈1.2×size。golden 实测字号16px 时
+/// Rust 字形比 web 偏高约 2px（质心 Δ=-2.0），故需上移约 0.05×size 抵消。
+/// 该系数在字体栈统一前为 0.175（旧衬线基准），切换 Noto Sans 后重新标定。
+/// 仅作用于单行文字的绘制 top，不改布局/测量口径；多行行距差异属布局语义
+/// 不在此处理。
+const WEB_SINGLE_LINE_BASELINE_CALIB: f32 = 0.05;
 
 /// 单行文字基线上移校准量（物理像素）。多行文字返回 0（行距差异属布局语义）。
 /// 抽为纯函数便于单测锁定契约。
@@ -2121,7 +2126,7 @@ impl Renderer {
                 // glyphon 内部按 scale 放大字形栅格化与相对位移，buffer 保持逻辑字号。
                 let left = t.x * scale;
                 // 单行文字基线对齐 web/CSS：Rust 默认 line-height=1.35×size，
-                // web normal≈1.2×size，行盒顶部对齐时 Rust 基线偏低约 0.17×size。
+                // web normal≈1.2×size，字形同源后残余行盒差异约 0.05×size。
                 // 仅对真正单行的文字（buffer 实际只有 1 行）做纯绘制层上移校准，
                 // 不改布局/测量口径；多行文字的行距差异属布局语义，偏移无效。
                 // 用 buffer.lines.len() 而非 t.multiline：后者是 emit 折行标志，

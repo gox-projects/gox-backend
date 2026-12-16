@@ -284,13 +284,17 @@ mod tests {
     }
 
     #[test]
-    fn text_width_real_is_narrower_than_estimate() {
-        // text-align 定位用真实 advance（默认族对齐 Web 标准字体），通常窄于
-        // 0.56em 估算；缓存保证同参数结果稳定。
+    fn text_width_real_uses_true_advance_and_caches() {
+        // text-align 定位用真实字体 advance（默认族与绘制同源），而非 0.56em
+        // 估算。两者数值不同即可证明走的是真实 shaping；不锁定宽窄方向——
+        // 方向随字体而变（Liberation Serif 窄于估算，Noto Sans 的 abcd 略宽）。
         let real = text_width_real("abcd", 16.0);
         let est = text_width("abcd", 16.0);
         assert!(real > 0.0, "真实 advance 应为正");
-        assert!(real < est, "真实宽应窄于估算: real={real} est={est}");
+        assert!(
+            (real - est).abs() > 0.05,
+            "真实宽应区别于 0.56em 估算: real={real} est={est}"
+        );
         assert_eq!(real, text_width_real("abcd", 16.0), "缓存应保证结果稳定");
     }
 
