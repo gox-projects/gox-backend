@@ -411,3 +411,61 @@ fn capi_upload_persists_across_begin_and_draws() {
         gx_gpu_free(dev);
     }
 }
+
+// ---------------------------------------------------------------------------
+// Prim::Glyph（语义独立、执行复用）——CPU 后端三端语义一致性
+// ---------------------------------------------------------------------------
+
+fn glyph_atlas_16() -> Arc<Vec<u8>> {
+    // 16×8 atlas：0..8 = 实心 coverage=255；8..16 = coverage=128（直通 alpha）。
+    let mut data = vec![0u8; 16 * 8 * 4];
+    for y in 0..8 {
+        for x in 0..16 {
+            let a = if x < 8 { 255 } else { 128 };
+            let o = (y * 16 + x) * 4;
+            data[o..o + 4].copy_from_slice(&[255, 255, 255, a]);
+        }
+    }
+    Arc::new(data)
+}
+
+#[test]
+fn glyph_mask_tint_matches_gpu_semantics() {
+    let mut b = CpuBackend::new();
+    let mut f = GpuFrame::new(16, 8, [0.0, 0.0, 0.0, 255.0]);
+    f.uploads.push(TexUpload {
+        id: 1, key: 1, w: 16, h: 8, data: glyph_atlas_16(), premul: false,
+    });
+    // 左半：Mask 实心 + 红 tint → 红；右半：coverage=128 + 蓝 tint → 半透明蓝。
+    f.glyph([0.0, 0.0, 8.0, 8.0], [0.0; 4], 1, [0.0, 0.0, 8.0, 8.0],
+        [255.0, 0.0, 0.0, 255.0], 1.0, gx_gpu::GlyphKind::Mask);
+    f.glyph([8.0, 0.0, 8.0, 8.0], [0.0; 4], 1, [8.0, 0.0, 16.0, 8.0],
+        [0.0, 0.0, 255.0, 255.0], 1.0, gx_gpu::GlyphKind::Mask);
+    let pm = b.render(&f);
+    let red = pm.pixel(4, 4).unwrap();
+    let blue = pm.pixel(12, 4).unwrap();
+    assert!(red.red() > 220 && red.green() < 40 && red.blue() < 40,
+        "Mask 红 tint 应染成红: {:?}", red);
+    assert!(blue.blue() > 100 && blue.blue() < 160 && blue.red() < 40,
+        "coverage=128 蓝 tint 应半透明: {:?}", blue);
+}
+
+#[test]
+fn glyph_color_preserves_raster_color() {
+    let mut b = CpuBackend::new();
+    let mut f = GpuFrame::new(8, 8, [0.0, 0.0, 0.0, 255.0]);
+    let mut data = vec![0u8; 8 * 8 * 4];
+    for px in data.chunks_exact_mut(4) {
+        px.copy_from_slice(&[40, 180, 90, 255]);
+    }
+    f.uploads.push(TexUpload {
+        id: 1, key: 1, w: 8, h: 8, data: Arc::new(data), premul: false,
+    });
+    // Color 字形：白调制色不应改变栅格色（绿），仅保留 RGB=(40,180,90)。
+    f.glyph([0.0, 0.0, 8.0, 8.0], [0.0; 4], 1, [0.0, 0.0, 8.0, 8.0],
+        [255.0, 255.0, 255.0, 255.0], 1.0, gx_gpu::GlyphKind::Color);
+    let pm = b.render(&f);
+    let c = pm.pixel(4, 4).unwrap();
+    assert!(near(c.green(), 180, 12) && near(c.red(), 40, 12) && near(c.blue(), 90, 12),
+        "Color emoji 应保留栅格色 (40,180,90): {:?}", c);
+}

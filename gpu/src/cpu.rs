@@ -8,7 +8,7 @@
 //!   - 裁剪按矩形交集硬裁（GPU 端为 scissor，同为硬边）；
 //!   - 纹理按预乘处理，UV 窗口最近邻取样（GPU 端为线性取样，微差可接受）。
 
-use crate::{GpuFrame, Prim, Quad, Tex, MAX_STOPS};
+use crate::{GpuFrame, Glyph, GlyphKind, Prim, Quad, Tex, MAX_STOPS};
 
 /// CPU 后端：无 GPU 依赖，纯软光栅。纹理缓存按 (id, key) 去重。
 pub struct CpuBackend {
@@ -46,6 +46,7 @@ impl CpuBackend {
             match prim {
                 Prim::Quad(q) => self.paint_quad(pm, q),
                 Prim::Tex(t) => self.paint_tex(pm, t),
+                Prim::Glyph(g) => self.paint_glyph(pm, g),
             }
         }
     }
@@ -188,6 +189,75 @@ impl CpuBackend {
         // transform:rotate：绕盒中心旋转贴回主画布（对齐 WGSL rot_center）。
         let xf = if t.rotate != 0.0 {
             tiny_skia::Transform::from_rotate_at(t.rotate, x + w * 0.5, y + h * 0.5)
+        } else {
+            tiny_skia::Transform::identity()
+        };
+        pm.draw_pixmap(x as i32, y as i32, dst.as_ref(),
+            &tiny_skia::PixmapPaint::default(), xf, None);
+    }
+
+    /// 字形四边形：与 WGSL `tex_fs` 三分支逐项对齐（Mask=coverage×tint，
+    /// Color=保留栅格色×调制×opacity），输出预乘，复用 draw_pixmap 做源上合成。
+    /// atlas 数据按直通 alpha 读取（premul=false，与 coverage 诊断口径一致），
+    /// 逐像素做染色运算——不能像 paint_tex 那样直接把整张图贴上来（那样无法染色）。
+    fn paint_glyph(&mut self, pm: &mut tiny_skia::Pixmap, g: &Glyph) {
+        let Some((src, _)) = self.textures.get(&g.atlas_id) else { return };
+        let [x, y, w, h] = g.rect;
+        if w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        let [u0, v0, u1, v1] = g.uv;
+        let uw = (u1 - u0).max(1.0);
+        let vh = (v1 - v0).max(1.0);
+        let ix0 = (u0.max(0.0) as u32).min(src.width().saturating_sub(1));
+        let iy0 = (v0.max(0.0) as u32).min(src.height().saturating_sub(1));
+        let uw_i = (uw as u32).clamp(1, src.width() - ix0);
+        let vh_i = (vh as u32).clamp(1, src.height() - iy0);
+        let dw = (w.max(1.0) as u32).min(4096);
+        let dh = (h.max(1.0) as u32).min(4096);
+        let Some(mut dst) = tiny_skia::Pixmap::new(dw, dh) else { return };
+
+        let opacity = g.alpha.clamp(0.0, 1.0);
+        let cr = g.color[0] / 255.0;
+        let cg = g.color[1] / 255.0;
+        let cb = g.color[2] / 255.0;
+        let tint_a = g.color[3] / 255.0; // WGSL: Mask 用它作文字 alpha，Color 用它作调制
+        let is_mask = g.kind == GlyphKind::Mask;
+        let src_data = src.data();
+        let sstride = (src.width() * 4) as usize;
+        let sx = uw_i as f32 / dw as f32;
+        let sy = vh_i as f32 / dh as f32;
+        for dy in 0..dh as usize {
+            let fy = (dy as f32 * sy) as usize;
+            let iy = (iy0 as usize + fy).min(src.height() as usize - 1);
+            for dx in 0..dw as usize {
+                let fx = (dx as f32 * sx) as usize;
+                let ix = (ix0 as usize + fx).min(src.width() as usize - 1);
+                let o = iy * sstride + ix * 4;
+                let sr = src_data[o] as f32 / 255.0;
+                let sg = src_data[o + 1] as f32 / 255.0;
+                let sb = src_data[o + 2] as f32 / 255.0;
+                let sa = src_data[o + 3] as f32 / 255.0; // 直通 alpha / coverage
+                let (out_rgb, out_a) = if is_mask {
+                    // cov=atlas.a；a=tint.a×cov×opacity；rgb=tint.rgb×a（预乘）
+                    let a = tint_a * sa * opacity;
+                    ([cr * a, cg * a, cb * a], a)
+                } else {
+                    // Color：atlas 直通 → rgb=rgb×a 预乘；再乘调制 tint.a 与 opacity
+                    let a = sa * tint_a * opacity;
+                    ([sr * sa * tint_a * opacity, sg * sa * tint_a * opacity,
+                      sb * sa * tint_a * opacity], a)
+                };
+                let d = (dy * dw as usize + dx) * 4;
+                let data = dst.data_mut();
+                data[d] = (out_rgb[0].clamp(0.0, 1.0) * 255.0) as u8;
+                data[d + 1] = (out_rgb[1].clamp(0.0, 1.0) * 255.0) as u8;
+                data[d + 2] = (out_rgb[2].clamp(0.0, 1.0) * 255.0) as u8;
+                data[d + 3] = (out_a.clamp(0.0, 1.0) * 255.0) as u8;
+            }
+        }
+        let xf = if g.rotate != 0.0 {
+            tiny_skia::Transform::from_rotate_at(g.rotate, x + w * 0.5, y + h * 0.5)
         } else {
             tiny_skia::Transform::identity()
         };

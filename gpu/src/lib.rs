@@ -20,6 +20,12 @@
 //!     shader/SDF 软边给出，CPU 后端用 tiny-skia 路径等效实现；
 //!   - [`Prim::Tex`]：纹理四边形（图片/视频/canvas 光栅），UV 窗口采样 +
 //!     圆角遮罩，源数据按预乘 alpha 处理（tiny-skia Pixmap 口径）；
+//!   - [`Prim::Glyph`]：字形四边形（语义独立的文字绘制指令）。语义层区分
+//!     Mask（coverage 掩码 × tint 染色）/ Color（彩色 emoji 保留栅格色），
+//!     执行层仍在 tex 管线下转成纹理实例，**不新增独立 GPU pipeline**。这样
+//!     文字与 Quad/Tex 进入同一绘制序列、按 PaintCommand 顺序交错合批，消除
+//!     独立 prepare/render/layer/clip/order 生命周期。上层尚未接 Swash 字形栅格化，
+//!     当前用假 atlas 验证管线；本阶段文字主路径仍走 glyphon，像素零回归。
 //!   - 裁剪：quad 几何已由上层与裁剪矩形求交（与旧 CPU 管线同口径），
 //!     GPU 后端另设 scissor 硬裁软边溢出，CPU 后端直接按交集绘制；
 //!   - 混合：全链路预乘 alpha、gamma 空间混合（对齐 tiny-skia/Skia raster）。
@@ -85,6 +91,9 @@ pub struct TexUpload {
 pub enum Prim {
     Quad(Quad),
     Tex(Tex),
+    /// 字形四边形：语义独立于 [`Prim::Tex`]，但**执行时复用 tex 管线**。
+    /// 上层 shaping/atlas 负责把每个字形填成一条 Glyph，进入统一绘制序列。
+    Glyph(Glyph),
 }
 
 impl Prim {
@@ -93,6 +102,7 @@ impl Prim {
         match self {
             Prim::Quad(q) => q.clip,
             Prim::Tex(t) => t.clip,
+            Prim::Glyph(g) => g.clip,
         }
     }
 }
@@ -157,6 +167,43 @@ pub struct Tex {
     pub corner_pow: f32,
 }
 
+/// 字形采样模式。Mask/Color 共用同一纹理格式与同一 tex 管线，仅由实例属性
+/// 区分采样语义——避免为 R8 mask / 彩色 emoji 各加一条绘制管线。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GlyphKind {
+    /// 普通字形：atlas 存 coverage（直通 alpha，premul=false），用 `color`
+    /// 染色。输出 rgb=color.rgb×coverage，a=color.a×coverage×alpha（预乘域）。
+    Mask,
+    /// 彩色字形（如 emoji）：atlas 存栅格化后的颜色，保留采样 RGB，仅乘整体
+    /// 透明度 `alpha`；`color` 仅其 alpha 通道作为可选调制（默认全 1）。
+    Color,
+}
+
+/// 字形四边形。语义独立（Paint Scheduler 知道这是文字），字段全部复用 Gox
+/// 现有类型口径（rect/clip/atlas_id/uv），不重复定义 Rect/Clip/Texture。
+/// 执行时由 draw_range 转成 [`Tex`] 同款实例，共享 tex_pipeline 与合批逻辑。
+#[derive(Debug, Clone)]
+pub struct Glyph {
+    /// 目标矩形 [x, y, w, h]（字形 advance/placement 后的屏幕位置，已求交）。
+    pub rect: [f32; 4],
+    /// 裁剪矩形 [x, y, w, h]；w<=0 表示无裁剪。
+    pub clip: [f32; 4],
+    /// 字形 atlas 纹理 id（经 [`TexUpload`] 注册，与图片共用上传通道）。
+    pub atlas_id: u32,
+    /// atlas 采样窗口 [u0, v0, u1, v1]（源纹理像素坐标）。
+    pub uv: [f32; 4],
+    /// Mask 染色色 / Color 调制色，RGBA 0..255。
+    pub color: [f32; 4],
+    /// 整体透明度 0..1。
+    pub alpha: f32,
+    /// transform:rotate 角度（度）；shader 绕 rect 中心旋转。0=不旋转。
+    pub rotate: f32,
+    /// 圆角指数：字形用默认 2.0（无圆角遮罩语义，cov_ss 走基础 SDF）。
+    pub corner_pow: f32,
+    /// 采样模式：Mask（coverage×tint）或 Color（保留栅格色）。
+    pub kind: GlyphKind,
+}
+
 impl GpuFrame {
     pub fn new(w: u32, h: u32, clear: [f32; 4]) -> Self {
         GpuFrame { w, h, clear, uploads: Vec::new(), prims: Vec::new(), pending_rotate: 0.0, pending_transform: [0.0, 0.0, 1.0, 1.0] }
@@ -181,6 +228,11 @@ impl GpuFrame {
                     for v in &mut t.rect { *v *= s; }
                     for v in &mut t.clip { *v *= s; }
                     t.radius *= s;
+                }
+                Prim::Glyph(g) => {
+                    for v in &mut g.rect { *v *= s; }
+                    for v in &mut g.clip { *v *= s; }
+                    // uv 是 atlas 源纹理像素坐标、color/alpha 与缩放无关，不缩放。
                 }
             }
         }
@@ -268,6 +320,24 @@ impl GpuFrame {
             }
         }
         self.prims.push(Prim::Tex(Tex { rect, clip, id, uv, radius, alpha, rotate: self.pending_rotate, corner_pow: 2.0 }));
+    }
+
+    /// 追加一条字形四边形（语义独立、执行复用 tex 管线）。rotate 从 pending_rotate
+    /// 读取，与其他图元构造保持一致；atlas 的几何缩放由上层 shaping 烘焙进 rect。
+    pub fn glyph(
+        &mut self,
+        rect: [f32; 4],
+        clip: [f32; 4],
+        atlas_id: u32,
+        uv: [f32; 4],
+        color: [f32; 4],
+        alpha: f32,
+        kind: GlyphKind,
+    ) {
+        self.prims.push(Prim::Glyph(Glyph {
+            rect, clip, atlas_id, uv, color, alpha,
+            rotate: self.pending_rotate, corner_pow: 2.0, kind,
+        }));
     }
 }
 
@@ -494,5 +564,31 @@ mod tests {
             Prim::Quad(q) => assert_eq!(q.grad.as_ref().unwrap().dx, 1.0),
             _ => panic!("expect quad"),
         }
+    }
+
+    /// Prim::Glyph 是语义独立的一等图元：glyph() 构造器保留 clip/uv/color/kind，
+    /// 且与其他图元一样消费 pending_rotate；clip() 能取到字形裁剪框。
+    #[test]
+    fn glyph_prim_carries_semantic_fields() {
+        let mut f = GpuFrame::new(64, 64, [0.0; 4]);
+        f.pending_rotate = 90.0;
+        f.glyph(
+            [8.0, 8.0, 16.0, 16.0], [4.0, 4.0, 20.0, 20.0], 7,
+            [0.0, 0.0, 8.0, 8.0], [255.0, 0.0, 0.0, 255.0], 0.5, GlyphKind::Mask,
+        );
+        match &f.prims[0] {
+            Prim::Glyph(g) => {
+                assert_eq!(g.rect, [8.0, 8.0, 16.0, 16.0]);
+                assert_eq!(g.clip, [4.0, 4.0, 20.0, 20.0]);
+                assert_eq!(g.atlas_id, 7);
+                assert_eq!(g.uv, [0.0, 0.0, 8.0, 8.0]);
+                assert_eq!(g.color, [255.0, 0.0, 0.0, 255.0]);
+                assert_eq!(g.alpha, 0.5);
+                assert_eq!(g.kind, GlyphKind::Mask);
+                assert_eq!(g.rotate, 90.0, "glyph 未消费 pending_rotate");
+            }
+            _ => panic!("expect glyph"),
+        }
+        assert_eq!(f.prims[0].clip(), [4.0, 4.0, 20.0, 20.0]);
     }
 }

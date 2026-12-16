@@ -33,8 +33,17 @@ pub fn gx_gpu_backend_env_override() -> wgpu::InstanceDescriptor {
     }
 }
 
-/// 每实例数据统一 16 个 f32（64B），两管线对齐，便于批量复用。
+/// quad 每实例 16 个 f32（4×vec4，64B）。quad 路径逐字节不变——glyph 化不碰 quad。
 const INST_FLOATS: usize = 16;
+/// tex 每实例 20 个 f32（5×vec4，80B）：前 4 个 vec4 与旧布局完全一致，新增
+/// 第 5 个 vec4 = tint RGBA(0..255)，flags.w 复用为 glyph kind 标记
+/// （0=普通纹理，1=Mask 字形，2=Color 字形）。普通 Tex 写 tint=[255;4]/kind=0，
+/// 行为与旧版逐像素一致。仅 tex pipeline 用此布局，quad pipeline 仍用 16f32。
+const TEX_INST_FLOATS: usize = 20;
+/// glyph kind 编码（写入 TexIn.flags.w）。
+const GLYPH_KIND_TEX: f32 = 0.0;
+const GLYPH_KIND_MASK: f32 = 1.0;
+const GLYPH_KIND_COLOR: f32 = 2.0;
 
 /// 渐变 uniform 表：64 个渐变 × 8 槽 × (pos,r,g,b) + (a,·,·,·)。
 const GRAD_TABLE_FLOATS: usize = MAX_GRADIENTS * MAX_STOPS * 4 * 2;
@@ -229,7 +238,7 @@ impl QuadGpu {
                 module: &shader,
                 entry_point: Some("tex_vs"),
                 compilation_options: Default::default(),
-                buffers: &[Some(inst_layout())],
+                buffers: &[Some(tex_inst_layout())],
             },
             primitive: wgpu::PrimitiveState::default(),
             depth_stencil: None,
@@ -332,8 +341,10 @@ impl QuadGpu {
         let mut active: std::collections::HashSet<u32> =
             frame.uploads.iter().map(|u| u.id).collect();
         for p in &frame.prims {
-            if let Prim::Tex(t) = p {
-                active.insert(t.id);
+            match p {
+                Prim::Tex(t) => { active.insert(t.id); }
+                Prim::Glyph(g) => { active.insert(g.atlas_id); }
+                Prim::Quad(_) => {}
             }
         }
         self.textures.retain(|id, _| active.contains(id));
@@ -473,7 +484,7 @@ impl QuadGpu {
                     }).unwrap_or(false);
                     if !same_batch {
                         flush(&mut cur, batches);
-                        let start = (tex_inst.len() / INST_FLOATS) as u32;
+                        let start = (tex_inst.len() / TEX_INST_FLOATS) as u32;
                         cur = Some(Batch { clip, is_tex: true, tex_id: t.id, start, count: 0 });
                     }
                     // WGSL TexIn: misc=(radius, alpha, tex_w, tex_h)，flags.x=premul。
@@ -486,11 +497,49 @@ impl QuadGpu {
                         .map(|(_, _, _, w, h, p)| (*w, *h, *p))
                         .unwrap_or((1.0, 1.0, 1.0));
                     let b = cur.as_mut().unwrap();
+                    // 第 5 个 vec4 = tint，普通纹理填不透明白；flags.w=kind=TEX。
+                    // 前 16 f32 与旧布局逐字节一致 → 普通图片行为零回归。
                     tex_inst.extend_from_slice(&[
                         t.rect[0], t.rect[1], t.rect[2], t.rect[3],
                         t.uv[0], t.uv[1], t.uv[2], t.uv[3],
                         t.radius, t.alpha, tw, th,
-                        premul, t.rotate, t.corner_pow, 0.0, // flags.y=rotate, flags.z=圆角指数
+                        premul, t.rotate, t.corner_pow, GLYPH_KIND_TEX,
+                        255.0, 255.0, 255.0, 255.0, // tint RGBA（未用）
+                    ]);
+                    b.count += 1;
+                }
+                Prim::Glyph(g) => {
+                    // 字形与图片走完全相同的管线/bind group/批次判定；同一 atlas 的
+                    // 连续字形（即使中间夹着同 id 的图片）按现有 draw_range 规则合批，
+                    // 一旦遇到 Quad 或不同 clip/atlas 即 flush —— 不跨类型合批。
+                    if cull(g.rect, w, h) {
+                        continue;
+                    }
+                    let clip = g.clip;
+                    let same_batch = cur.as_ref().map(|b| {
+                        b.is_tex && b.tex_id == g.atlas_id && same_clip(b.clip, clip)
+                    }).unwrap_or(false);
+                    if !same_batch {
+                        flush(&mut cur, batches);
+                        let start = (tex_inst.len() / TEX_INST_FLOATS) as u32;
+                        cur = Some(Batch { clip, is_tex: true, tex_id: g.atlas_id, start, count: 0 });
+                    }
+                    let (tw, th, premul) = self
+                        .textures
+                        .get(&g.atlas_id)
+                        .map(|(_, _, _, w, h, p)| (*w, *h, *p))
+                        .unwrap_or((1.0, 1.0, 1.0));
+                    let kind = match g.kind {
+                        crate::GlyphKind::Mask => GLYPH_KIND_MASK,
+                        crate::GlyphKind::Color => GLYPH_KIND_COLOR,
+                    };
+                    let b = cur.as_mut().unwrap();
+                    tex_inst.extend_from_slice(&[
+                        g.rect[0], g.rect[1], g.rect[2], g.rect[3],
+                        g.uv[0], g.uv[1], g.uv[2], g.uv[3],
+                        0.0, g.alpha, tw, th, // mask 字形无圆角：radius=0 → cov_ss 走基础 SDF
+                        premul, g.rotate, g.corner_pow, kind,
+                        g.color[0], g.color[1], g.color[2], g.color[3], // tint
                     ]);
                     b.count += 1;
                 }
@@ -504,7 +553,7 @@ impl QuadGpu {
             self.quad_buf = empty_buffer(&self.device, self.quad_cap * 4);
         }
         if tex_inst.len() > self.tex_cap {
-            self.tex_cap = (tex_inst.len() * 2).max(1024 * INST_FLOATS);
+            self.tex_cap = (tex_inst.len() * 2).max(1024 * TEX_INST_FLOATS);
             self.tex_buf = empty_buffer(&self.device, self.tex_cap * 4);
         }
         if !quad_inst.is_empty() {
@@ -833,7 +882,7 @@ fn platform_handles(display_ptr: usize, window_ptr: usize) -> Result<(RawDisplay
     }
 }
 
-/// instanced 顶点布局：4 个 Float32x4 属性（64B/实例）。
+/// quad instanced 顶点布局：4 个 Float32x4 属性（64B/实例）。quad 路径不改。
 fn inst_layout() -> wgpu::VertexBufferLayout<'static> {
     wgpu::VertexBufferLayout {
         array_stride: (INST_FLOATS * 4) as u64,
@@ -843,6 +892,22 @@ fn inst_layout() -> wgpu::VertexBufferLayout<'static> {
             wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 16, shader_location: 1 },
             wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 32, shader_location: 2 },
             wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 48, shader_location: 3 },
+        ],
+    }
+}
+
+/// tex/glyph instanced 顶点布局：前 4 个 vec4 与 [`inst_layout`] 逐字节一致，
+/// 追加第 5 个 vec4 = tint RGBA（shader_location 4）。glyph 与图片共用本管线。
+fn tex_inst_layout() -> wgpu::VertexBufferLayout<'static> {
+    wgpu::VertexBufferLayout {
+        array_stride: (TEX_INST_FLOATS * 4) as u64,
+        step_mode: wgpu::VertexStepMode::Instance,
+        attributes: &[
+            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 0, shader_location: 0 },
+            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 16, shader_location: 1 },
+            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 32, shader_location: 2 },
+            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 48, shader_location: 3 },
+            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 64, shader_location: 4 }, // tint
         ],
     }
 }
@@ -1087,7 +1152,8 @@ struct TexIn {
   @location(0) rect: vec4f,
   @location(1) uv: vec4f,     // u0,v0,u1,v1（像素）
   @location(2) misc: vec4f,   // radius, alpha, tex_w, tex_h
-  @location(3) flags: vec4f,  // premul(1/0), rotate(deg), ·, ·
+  @location(3) flags: vec4f,  // premul(1/0), rotate(deg), corner_pow, kind(0=tex,1=mask,2=color)
+  @location(4) tint: vec4f,   // RGBA 0..255：字形染色色（普通纹理填不透明白）
 };
 struct TexOut {
   @builtin(position) pos: vec4f,
@@ -1095,7 +1161,8 @@ struct TexOut {
   @location(1) half: vec2f,
   @location(2) uv: vec2f,
   @location(3) misc: vec4f,   // radius, alpha, tex_w, tex_h
-  @location(4) flags: vec4f,  // premul(1/0), ·, ·, ·
+  @location(4) flags: vec4f,  // premul(1/0), ·, corner_pow, kind
+  @location(5) tint: vec4f,   // RGBA 0..255
 };
 
 @vertex fn tex_vs(@builtin(vertex_index) vi: u32, t: TexIn) -> TexOut {
@@ -1113,6 +1180,7 @@ struct TexOut {
   o.uv = vec2f(mix(t.uv.x, t.uv.z, k.x), mix(t.uv.y, t.uv.w, k.y));
   o.misc = t.misc;
   o.flags = t.flags;
+  o.tint = t.tint;
   return o;
 }
 
@@ -1124,11 +1192,35 @@ struct TexOut {
   let mask = cov_ss(in.local, in.half, in.misc.x, in.flags.z, 0.0);
   let uv = in.uv / vec2f(max(in.misc.z, 1.0), max(in.misc.w, 1.0));
   let c = textureSample(tex_src, tex_smp, uv);
-  var rgb = c.rgb;
-  var a = c.a;
-  if (in.flags.x < 0.5) { rgb = rgb * a; } // 直通 alpha 数据 → 预乘
-  rgb = rgb * in.misc.y;
-  a = a * in.misc.y;
+  let opacity = in.misc.y;
+  let kind = in.flags.w;
+  var rgb: vec3f;
+  var a: f32;
+  if (kind < 0.5) {
+    // 普通纹理：与 glyph 化之前逐字节一致（零回归）。
+    rgb = c.rgb;
+    a = c.a;
+    if (in.flags.x < 0.5) { rgb = rgb * a; } // 直通 alpha 数据 → 预乘
+    rgb = rgb * opacity;
+    a = a * opacity;
+  } else if (kind < 1.5) {
+    // Mask 字形：atlas 的 A 通道存直通 coverage（premul=false），rgb 无意义。
+    // 用 tint 染色，输出预乘：rgb=tint.rgb×a，a=tint.a×coverage×opacity。
+    // 这正是 glyphon mask 口径 vec4(color.rgb, color.a*coverage.r) 的预乘形式。
+    let cov = c.a;
+    let tint_a = in.tint.a / 255.0;
+    a = tint_a * cov * opacity;
+    rgb = (in.tint.rgb / 255.0) * a;
+  } else {
+    // Color 字形（彩色 emoji）：保留 atlas 栅格色，tint.a 作额外调制（默认 255=不调制）。
+    // atlas 直通 alpha 时先转预乘，再乘调制与整体透明度；输出仍为预乘。
+    rgb = c.rgb;
+    a = c.a;
+    if (in.flags.x < 0.5) { rgb = rgb * a; }
+    let mod_a = in.tint.a / 255.0;
+    rgb = rgb * mod_a * opacity;
+    a = a * mod_a * opacity;
+  }
   return vec4f(rgb * mask, a * mask);
 }
 "#;
@@ -1150,6 +1242,296 @@ mod tests {
             return None;
         };
         Some((device, queue))
+    }
+
+    /// 原型（glyphon 替换可行性）：验证一个字形纹理 quad（Prim::Tex）能与普通
+    /// Prim::Quad 在同一 GpuFrame / 同一 draw_range 中按文档序交错绘制，并各自
+    /// 携带 clip / alpha / transform:rotate。这是「文字成为统一管线普通绘制指令」
+    /// 的最小像素级证明——字形纹理来自任意 atlas（此处用纯白模拟字形掩码），
+    /// 完全不依赖 glyphon 的独立 pipeline / TextRenderer / prepare-render 旁路。
+    #[test]
+    fn glyph_tex_interleaves_with_quad_in_one_pass() {
+        let Ok(mut off) = Offscreen::new(128, 32) else {
+            eprintln!("[gx_gpu test] no GPU adapter, skip glyph interleaving prototype");
+            return;
+        };
+        let mut f = GpuFrame::new(128, 32, [0.0, 0.0, 0.0, 255.0]);
+        // 假字形 atlas：16×16 全白不透明，premul=true（模拟已预乘的字形掩码）。
+        f.uploads.push(TexUpload {
+            id: 1,
+            key: 1,
+            w: 16,
+            h: 16,
+            data: std::sync::Arc::new(vec![255u8; 16 * 16 * 4]),
+            premul: true,
+        });
+        let uv_full = [0.0, 0.0, 16.0, 16.0];
+        let no_clip = [0.0, 0.0, 0.0, 0.0];
+
+        // 区域0 [0..32]：Quad → Tex → Quad 三段交错（核心命题）。
+        f.quad([0.0, 0.0, 32.0, 32.0], no_clip, [255.0, 0.0, 0.0, 255.0], 0.0, 0.0); // 红底
+        f.tex([8.0, 4.0, 16.0, 24.0], no_clip, 1, uv_full, 0.0, 1.0); // 白字形覆盖红
+        f.quad([12.0, 10.0, 8.0, 12.0], no_clip, [0.0, 0.0, 255.0, 255.0], 0.0, 0.0); // 蓝覆盖字形
+        // 区域1 [32..64]：Tex 带 clip（祖先 overflow 裁剪），clip 只放行左半。
+        f.tex([32.0, 0.0, 32.0, 32.0], [32.0, 0.0, 16.0, 32.0], 1, uv_full, 0.0, 1.0);
+        // 区域2 [64..96]：Tex 带 alpha=0.5（整体透明度）。
+        f.tex([64.0, 0.0, 32.0, 32.0], no_clip, 1, uv_full, 0.0, 0.5);
+        // 区域3 [96..128]：Tex 带 transform:rotate=90°（绕盒中心）。
+        f.pending_rotate = 90.0;
+        f.tex([100.0, 12.0, 24.0, 8.0], no_clip, 1, uv_full, 0.0, 1.0);
+        f.pending_rotate = 0.0;
+
+        assert_eq!(off.render(&f), 0);
+        let px = off.read_rgba().expect("readback failed").to_vec();
+        assert_eq!(px.len(), 128 * 32 * 4, "readback 尺寸应为 128x32 RGBA");
+        let at = |x: usize, y: usize| -> [u8; 4] {
+            let o = (y * 128 + x) * 4;
+            [px[o], px[o + 1], px[o + 2], px[o + 3]]
+        };
+
+        // 区域0：三段交错的覆盖顺序（后画覆盖先画）。
+        let red = at(4, 16); // 仅红底
+        let white = at(10, 16); // Q1→T1：字形覆盖红底
+        let blue = at(16, 16); // Q1→T1→Q2：蓝覆盖字形
+        assert!(red[0] > 200 && red[1] < 60 && red[2] < 60, "交错区底层应为红: {:?}", red);
+        assert!(white[0] > 200 && white[1] > 200 && white[2] > 200, "字形 Tex 应覆盖红 Quad: {:?}", white);
+        assert!(blue[2] > 200 && blue[0] < 60 && blue[1] < 60, "第二 Quad 应覆盖字形 Tex: {:?}", blue);
+
+        // 区域1：clip 裁剪。
+        let in_clip = at(40, 16);
+        let out_clip = at(56, 16);
+        assert!(in_clip[0] > 200, "clip 内应为白: {:?}", in_clip);
+        assert!(out_clip[0] < 60, "clip 外应为清屏黑: {:?}", out_clip);
+
+        // 区域2：alpha=0.5 混合。
+        let half = at(80, 16);
+        assert!(half[0] > 90 && half[0] < 170, "alpha=0.5 白叠黑应约 128: {:?}", half);
+
+        // 区域3：rotate=90°——中心仍白，原长条内、旋转后应空出的点变黑。
+        let rot_center_px = at(112, 16);
+        let rot_out = at(104, 16);
+        assert!(rot_center_px[0] > 200, "旋转后中心应仍为白: {:?}", rot_center_px);
+        assert!(rot_out[0] < 60, "旋转后空出点应为黑: {:?}", rot_out);
+
+        // 探针：打印全部采样点，便于口径偏差时定位。
+        eprintln!("[glyph-proto] red={:?} white={:?} blue={:?} in_clip={:?} out_clip={:?} half={:?} rot_c={:?} rot_out={:?}",
+            red, white, blue, in_clip, out_clip, half, rot_center_px, rot_out);
+    }
+
+    /// 诊断（coverage 语义，回应用户问题 1）：把字形当作灰度 coverage 贴图
+    /// （RGB=255, A=coverage 阶梯）喂给现有 tex_pipeline，验证：
+    ///  1) coverage 阶梯能被正确采样并混合（premul=true，A 直接作为覆盖率）；
+    ///  2) 输出颜色恒为白——证明现有管线**无法给字形染色**（无 tint 字段），
+    ///     即 glyphon 替换时必须新增 tint 通路，不能只靠 Prim::Tex 现状。
+    /// 本测试只诊断现状、不改生产 shader；染色方案见评审报告。
+    #[test]
+    fn glyph_coverage_atlas_semantics_diagnostic() {
+        let Ok(mut off) = Offscreen::new(64, 16) else {
+            eprintln!("[gx_gpu test] no GPU adapter, skip coverage diagnostic");
+            return;
+        };
+        // 32×8 纹理，4 个 8×8 字形槽横排：A 覆盖率 = 0/64/128/255，RGB 全 255。
+        // premul=false：shader 会 rgb*=a，把 coverage 同时应用到 RGB 和 A（合法预乘输出）。
+        let covs = [0u8, 64, 128, 255];
+        let mut data = Vec::with_capacity(32 * 8 * 4);
+        for _y in 0..8 {
+            for slot in 0..4 {
+                for _x in 0..8 {
+                    data.extend_from_slice(&[255, 255, 255, covs[slot]]);
+                }
+            }
+        }
+        let mut f = GpuFrame::new(64, 16, [0.0, 0.0, 0.0, 255.0]);
+        f.uploads.push(TexUpload {
+            id: 1, key: 1, w: 32, h: 8,
+            data: std::sync::Arc::new(data), premul: false,
+        });
+        for i in 0..4 {
+            let x = (i * 16) as f32;
+            // uv 窗口严格覆盖单个槽 [8i,0 .. 8i+8,8]，中心采样点落在槽内。
+            let u0 = (i * 8) as f32;
+            f.tex([x, 0.0, 16.0, 16.0], [0.0, 0.0, 0.0, 0.0], 1,
+                [u0, 0.0, u0 + 8.0, 8.0], 0.0, 1.0);
+        }
+        assert_eq!(off.render(&f), 0);
+        let px = off.read_rgba().expect("readback failed").to_vec();
+        let at = |x: usize, y: usize| -> [u8; 4] {
+            let o = (y * 64 + x) * 4;
+            [px[o], px[o + 1], px[o + 2], px[o + 3]]
+        };
+        let c0 = at(8, 8);   // coverage=0   → 应透明（黑）
+        let c64 = at(24, 8); // coverage=64  → 约 25% 白
+        let c128 = at(40, 8); // coverage=128 → 约 50% 白
+        let c255 = at(56, 8); // coverage=255 → 全白
+        // 1) coverage 阶梯混合正确（亮度随覆盖率单调上升）。
+        assert!(c0[0] < 40, "coverage=0 应近黑: {:?}", c0);
+        assert!(c64[0] > 40 && c64[0] < 100, "coverage=64 应约 64: {:?}", c64);
+        assert!(c128[0] > 100 && c128[0] < 170, "coverage=128 应约 128: {:?}", c128);
+        assert!(c255[0] > 220, "coverage=255 应近白: {:?}", c255);
+        // 2) 输出恒为灰/白（R≈G≈B）——证明无 tint，无法染色成彩色字形。
+        assert!((c128[0] as i32 - c128[1] as i32).abs() < 12
+             && (c128[1] as i32 - c128[2] as i32).abs() < 12,
+            "coverage 字形输出应无色偏（R≈G≈B，即无法 tint）: {:?}", c128);
+        eprintln!("[coverage-diag] cov0={:?} cov64={:?} cov128={:?} cov255={:?}", c0, c64, c128, c255);
+    }
+
+    /// 构造假字形 atlas：一张 32×16 纹理，3 个 8×16 槽横排：
+    ///   slot0 (u 0..8)  = coverage=255（实心 mask）
+    ///   slot1 (u 8..16) = coverage=128（半透明 mask，直通 alpha）
+    ///   slot2 (u 16..24)= 彩色 emoji：RGB=(40,180,90), A=255（栅格色，直通）
+    ///   slot3 (u 24..32)= coverage=0（全空 mask）
+    /// premul=false（与 glyphon SwashCache mask 口径一致，shader 侧按直通处理）。
+    fn fake_glyph_atlas() -> TexUpload {
+        let mut data = Vec::with_capacity(32 * 16 * 4);
+        for _y in 0..16 {
+            for slot in 0..4 {
+                for _x in 0..8 {
+                    let px = match slot {
+                        0 => [255, 255, 255, 255],  // 实心
+                        1 => [255, 255, 255, 128],  // 半透明 coverage
+                        2 => [40, 180, 90, 255],    // 彩色 emoji
+                        _ => [255, 255, 255, 0],    // 全空
+                    };
+                    data.extend_from_slice(&px);
+                }
+            }
+        }
+        TexUpload { id: 1, key: 1, w: 32, h: 16, data: std::sync::Arc::new(data), premul: false }
+    }
+
+    /// 阶段 B.1 核心命题：Prim::Glyph 语义独立、执行复用 tex 管线，与 Quad/Tex
+    /// 按 PaintCommand 顺序**交错合批**（不分组、不旁路）。一帧内按序 push：
+    ///   Quad(红底) → Glyph(Mask 白) → Quad(蓝覆盖) → Glyph(Mask 红) → Tex(图片) → Glyph
+    /// 逐像素断言后画覆盖先画，证明字形进入统一序列、无 glyphon 式独立 render 旁路。
+    #[test]
+    fn prim_glyph_interleaves_with_quad_and_tex_in_one_pass() {
+        let Ok(mut off) = Offscreen::new(128, 32) else {
+            eprintln!("[gx_gpu test] no GPU adapter, skip glyph interleave test");
+            return;
+        };
+        let mut f = GpuFrame::new(128, 32, [0.0, 0.0, 0.0, 255.0]);
+        f.uploads.push(fake_glyph_atlas());
+        // 图片纹理 id=2：纯青色，用于验证 Glyph 与 Tex 交错。
+        let mut cyan = Vec::with_capacity(8 * 8 * 4);
+        for _ in 0..(8 * 8) {
+            cyan.extend_from_slice(&[0u8, 200, 200, 255]);
+        }
+        f.uploads.push(TexUpload {
+            id: 2, key: 2, w: 8, h: 8,
+            data: std::sync::Arc::new(cyan),
+            premul: true,
+        });
+        let no_clip = [0.0, 0.0, 0.0, 0.0];
+        let slot = |u: f32| [u, 0.0, u + 8.0, 16.0];
+
+        // 区域0 [0..32]：Quad→Glyph→Quad 三段交错（核心）。
+        f.quad([0.0, 0.0, 32.0, 32.0], no_clip, [255.0, 0.0, 0.0, 255.0], 0.0, 0.0); // 红底
+        f.glyph([8.0, 4.0, 16.0, 24.0], no_clip, 1, slot(0.0),
+            [255.0, 255.0, 255.0, 255.0], 1.0, crate::GlyphKind::Mask); // 白字覆盖红
+        f.quad([12.0, 10.0, 8.0, 12.0], no_clip, [0.0, 0.0, 255.0, 255.0], 0.0, 0.0); // 蓝覆盖字
+        // 区域1 [32..64]：Glyph(Mask 红 tint) → Tex(青图片) → Glyph(Mask 白)
+        // 验证 Glyph 与 Tex 的交错（不是「所有字形一批、所有图片一批」）。
+        f.glyph([32.0, 0.0, 16.0, 32.0], no_clip, 1, slot(0.0),
+            [255.0, 0.0, 0.0, 255.0], 1.0, crate::GlyphKind::Mask);
+        f.tex([48.0, 0.0, 16.0, 32.0], no_clip, 2, [0.0, 0.0, 8.0, 8.0], 0.0, 1.0);
+        f.glyph([56.0, 8.0, 8.0, 16.0], no_clip, 1, slot(0.0),
+            [255.0, 255.0, 255.0, 255.0], 1.0, crate::GlyphKind::Mask);
+
+        assert_eq!(off.render(&f), 0);
+        let px = off.read_rgba().expect("readback failed").to_vec();
+        let at = |x: usize, y: usize| -> [u8; 4] {
+            let o = (y * 128 + x) * 4;
+            [px[o], px[o + 1], px[o + 2], px[o + 3]]
+        };
+        // 区域0：三段交错覆盖顺序。
+        let red = at(4, 16);    // 仅红底
+        let white = at(10, 16); // Q→G：白字覆盖红
+        let blue = at(16, 16);  // Q→G→Q：蓝覆盖白字
+        assert!(red[0] > 200 && red[1] < 60 && red[2] < 60, "底层应红: {:?}", red);
+        assert!(white[0] > 200 && white[1] > 200 && white[2] > 200, "Mask 白字应覆盖红 Quad: {:?}", white);
+        assert!(blue[2] > 200 && blue[0] < 60 && blue[1] < 60, "第二 Quad 应覆盖字形: {:?}", blue);
+        // 区域1：Glyph(Mask 红) → Tex(青) → Glyph(Mask 白) 交错。
+        let red_glyph = at(36, 16); // 红 tint 字形
+        let cyan_tex = at(52, 16);  // 青图片覆盖部分
+        let white_glyph = at(60, 16); // 白字形覆盖青图片
+        assert!(red_glyph[0] > 200 && red_glyph[1] < 60, "Mask 红 tint 应染成红: {:?}", red_glyph);
+        assert!(cyan_tex[1] > 150 && cyan_tex[2] > 150 && cyan_tex[0] < 60, "Tex 青图片: {:?}", cyan_tex);
+        assert!(white_glyph[0] > 200 && white_glyph[1] > 200, "后续 Glyph 应覆盖 Tex: {:?}", white_glyph);
+        eprintln!("[glyph-interleave] red={:?} white={:?} blue={:?} red_g={:?} cyan={:?} white_g={:?}",
+            red, white, blue, red_glyph, cyan_tex, white_glyph);
+    }
+
+    /// 阶段 B.1：Mask/Color 两种字形语义 + tint + coverage + premul 正确性。
+    /// 4 个横排区域：Mask 实心红 tint / Mask coverage=128 蓝 tint / Color 彩色 emoji /
+    /// Mask alpha=0.5 白字（整体透明度）。逐像素验证染色、保色、覆盖率、premul。
+    #[test]
+    fn prim_glyph_mask_color_tint_and_coverage() {
+        let Ok(mut off) = Offscreen::new(128, 32) else {
+            eprintln!("[gx_gpu test] no GPU adapter, skip glyph tint/color test");
+            return;
+        };
+        let mut f = GpuFrame::new(128, 32, [0.0, 0.0, 0.0, 255.0]);
+        f.uploads.push(fake_glyph_atlas());
+        let no_clip = [0.0, 0.0, 0.0, 0.0];
+        // 区域0：Mask 实心 + 红 tint → 应为红（证明 coverage×tint 染色通路生效）。
+        f.glyph([0.0, 0.0, 32.0, 32.0], no_clip, 1, [0.0, 0.0, 8.0, 16.0],
+            [255.0, 0.0, 0.0, 255.0], 1.0, crate::GlyphKind::Mask);
+        // 区域1：Mask coverage=128 + 蓝 tint → 蓝半透明（128/255 覆盖率）。
+        f.glyph([32.0, 0.0, 32.0, 32.0], no_clip, 1, [8.0, 0.0, 16.0, 16.0],
+            [0.0, 0.0, 255.0, 255.0], 1.0, crate::GlyphKind::Mask);
+        // 区域2：Color 彩色 emoji（RGB=40,180,90）→ 保留栅格色，不被 tint 改色。
+        f.glyph([64.0, 0.0, 32.0, 32.0], no_clip, 1, [16.0, 0.0, 24.0, 16.0],
+            [255.0, 255.0, 255.0, 255.0], 1.0, crate::GlyphKind::Color);
+        // 区域3：Mask 实心 + 白 tint + alpha=0.5 → 半透明白（128 灰）。
+        f.glyph([96.0, 0.0, 32.0, 32.0], no_clip, 1, [0.0, 0.0, 8.0, 16.0],
+            [255.0, 255.0, 255.0, 255.0], 0.5, crate::GlyphKind::Mask);
+
+        assert_eq!(off.render(&f), 0);
+        let px = off.read_rgba().expect("readback failed").to_vec();
+        let at = |x: usize, y: usize| -> [u8; 4] {
+            let o = (y * 128 + x) * 4;
+            [px[o], px[o + 1], px[o + 2], px[o + 3]]
+        };
+        let solid_red = at(16, 16);
+        let half_blue = at(48, 16);
+        let emoji = at(80, 16);
+        let half_white = at(112, 16);
+        assert!(solid_red[0] > 220 && solid_red[1] < 40 && solid_red[2] < 40, "Mask 红 tint: {:?}", solid_red);
+        assert!(half_blue[2] > 100 && half_blue[2] < 160 && half_blue[0] < 40, "Mask coverage=128 蓝 tint 应半透明: {:?}", half_blue);
+        assert!(emoji[1] > 150 && emoji[0] < 90 && emoji[2] > 60 && emoji[2] < 140, "Color emoji 应保留 (40,180,90): {:?}", emoji);
+        assert!(half_white[0] > 100 && half_white[0] < 160 && half_white[1] > 100 && half_white[1] < 160,
+            "Mask alpha=0.5 应约 128 灰: {:?}", half_white);
+        eprintln!("[glyph-tint] solid_red={:?} half_blue={:?} emoji={:?} half_white={:?}",
+            solid_red, half_blue, emoji, half_white);
+    }
+
+    /// 阶段 B.1：字形与图片共用 tex 管线时，clip / rotate 能力原样复用（无需新管线）。
+    #[test]
+    fn prim_glyph_reuses_clip_and_rotate() {
+        let Ok(mut off) = Offscreen::new(64, 16) else {
+            eprintln!("[gx_gpu test] no GPU adapter, skip glyph clip/rotate test");
+            return;
+        };
+        let mut f = GpuFrame::new(64, 16, [0.0, 0.0, 0.0, 255.0]);
+        f.uploads.push(fake_glyph_atlas());
+        // 区域0 [0..32]：clip 只放行左半，右半应清屏黑。
+        f.glyph([0.0, 0.0, 32.0, 16.0], [0.0, 0.0, 16.0, 16.0], 1,
+            [0.0, 0.0, 8.0, 16.0], [255.0, 255.0, 255.0, 255.0], 1.0, crate::GlyphKind::Mask);
+        // 区域1 [32..64]：rotate=90°，长条旋转后原长条端点空出。
+        f.pending_rotate = 90.0;
+        f.glyph([36.0, 4.0, 24.0, 8.0], [0.0, 0.0, 0.0, 0.0], 1,
+            [0.0, 0.0, 8.0, 16.0], [255.0, 255.0, 255.0, 255.0], 1.0, crate::GlyphKind::Mask);
+        f.pending_rotate = 0.0;
+        assert_eq!(off.render(&f), 0);
+        let px = off.read_rgba().expect("readback failed").to_vec();
+        let at = |x: usize, y: usize| -> [u8; 4] {
+            let o = (y * 64 + x) * 4;
+            [px[o], px[o + 1], px[o + 2], px[o + 3]]
+        };
+        assert!(at(8, 8)[0] > 200, "clip 内应白: {:?}", at(8, 8));
+        assert!(at(24, 8)[0] < 60, "clip 外应黑: {:?}", at(24, 8));
+        assert!(at(48, 8)[0] > 200, "rotate 后中心应白: {:?}", at(48, 8));
+        assert!(at(40, 8)[0] < 60, "rotate 后空出点应黑: {:?}", at(40, 8));
     }
 
     /// GPU 离屏端（Offscreen）真实渲染 + readback：证明走的是真实 wgpu+WGSL
