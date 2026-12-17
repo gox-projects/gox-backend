@@ -870,15 +870,17 @@ type InputEvent struct {
 
 	// 统一文本输入协议（UTF-8 byte offset；与 Rust protocol::InputEvent 对齐）。
 	// session_id/seq/revision 三者职责分离：聚焦会话 / 会话内事件序 / 文本状态版本。
-	SessionID uint64 // 聚焦会话 id，0 表示非输入事件
-	Seq       uint64 // 会话内事件序号（保序），0 表示非输入事件
-	Revision  uint64 // 权威文本版本，用于丢弃过期事件
-	MarkedStart int32 // Preedit 替换的文档范围起止（byte），-1 表示由 Core 维护
-	MarkedEnd   int32
-	SelStart    int32 // Composition 内部选区 / OS 反向选区（byte），-1 表示无
-	SelEnd      int32
-	DeleteBefore int32 // DeleteSurroundingText：删除光标前/后字节数
-	DeleteAfter  int32
+	// 必须显式声明 snake_case json tag：Rust serde 发的是 snake_case，
+	// encoding/json 对无 tag 字段按 Go 字段名匹配，无法命中 snake_case（此前一直是零值）。
+	SessionID   uint64 `json:"session_id,omitempty"`
+	Seq         uint64 `json:"seq,omitempty"`
+	Revision    uint64 `json:"revision,omitempty"`
+	MarkedStart int32  `json:"marked_start,omitempty"` // Preedit 替换的文档范围起止（byte），-1 表示由 Core 维护
+	MarkedEnd   int32  `json:"marked_end,omitempty"`
+	SelStart    int32  `json:"sel_start,omitempty"` // Composition 内部选区 / OS 反向选区（byte），-1 表示无
+	SelEnd      int32  `json:"sel_end,omitempty"`
+	DeleteBefore int32 `json:"delete_before,omitempty"` // DeleteSurroundingText：删除光标前/后字节数
+	DeleteAfter  int32 `json:"delete_after,omitempty"`
 }
 
 // EventContext 把 Rust 回投的 InputEvent 转成统一合成事件上下文，供业务一行派发到

@@ -11,8 +11,22 @@ package rustbackend
 //   - key_command：命令名在 Event（to_wire 同时写入 Text），剪贴板载荷在 ClipboardData。
 
 import (
+	"unicode/utf8"
+
 	widgets "github.com/robertpanvip/gox-core/widgets"
 )
+
+// byteOffsetToRune 把 UTF-8 byte offset 转成 rune offset（Core 内部统一 rune 口径）。
+// off<0 原样返回（-1=未提供）；超出串长按 rune 总数夹紧。
+func byteOffsetToRune(s string, off int32) int {
+	if off < 0 {
+		return -1
+	}
+	if off > int32(len(s)) {
+		return len([]rune(s))
+	}
+	return utf8.RuneCountInString(s[:off])
+}
 
 // ToTextCommand 把一条 Rust InputEvent 转成中立 TextCommand。
 // 返回 (cmd, ok)：ok=false 表示这不是文本命令，交给通用分发（点击/滚轮等）。
@@ -25,6 +39,14 @@ func ToTextCommand(ev InputEvent) (widgets.TextCommand, bool) {
 		SessionID:     ev.SessionID,
 		Seq:           ev.Seq,
 		Revision:      ev.Revision,
+		// preedit 内部 sel 是相对 ev.Text 的 UTF-8 byte offset，在此边界转 rune。
+		// -1（未提供）原样保留；Core 内部统一 rune 口径。
+		SelStart:     byteOffsetToRune(ev.Text, ev.SelStart),
+		SelEnd:       byteOffsetToRune(ev.Text, ev.SelEnd),
+		MarkedStart:  int(ev.MarkedStart), // 文档级 byte offset；-1=由 Core 维护
+		MarkedEnd:    int(ev.MarkedEnd),
+		DeleteBefore: int(ev.DeleteBefore),
+		DeleteAfter:  int(ev.DeleteAfter),
 	}
 	switch ev.Kind {
 	case "ime_commit", "ime_preedit", "backspace", "delete":
