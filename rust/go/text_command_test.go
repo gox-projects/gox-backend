@@ -36,6 +36,26 @@ func TestToTextCommandKeyCommandFromEvent(t *testing.T) {
 	}
 }
 
+// TestAllShortcutKeyCommands 验证 Rust classify_key 归一出的全部编辑快捷键
+// （Ctrl+A/C/X/V/Z/Y）都能被 ToTextCommand 识别为 key_command 并透传子命令名。
+// 这是桌面装配层（desktop-demo applyTextCommand）快捷键接线的协议层背书：
+// 只要 ToTextCommand 识别，统一 ApplyTextCommand 就会执行对应编辑动作。
+func TestAllShortcutKeyCommands(t *testing.T) {
+	cmds := []string{"select_all", "copy", "cut", "paste", "undo", "redo"}
+	for _, name := range cmds {
+		// Rust to_wire 把 command 名同时写入 Event 与 Text。
+		ev := InputEvent{Kind: "key_command", Event: name, Text: name}
+		cmd, ok := ToTextCommand(ev)
+		if !ok {
+			t.Errorf("%s: key_command 应被识别", name)
+			continue
+		}
+		if cmd.Kind != widgets.CmdKey || cmd.Command != name {
+			t.Errorf("%s: kind=%q command=%q", name, cmd.Kind, cmd.Command)
+		}
+	}
+}
+
 func TestToTextCommandEventFallbackToText(t *testing.T) {
 	// 兼容只写 Text 的旧版 to_wire。
 	ev := InputEvent{Kind: "key_command", Event: "", Text: "select_all"}
