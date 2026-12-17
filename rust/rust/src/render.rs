@@ -36,6 +36,86 @@ fn web_baseline_calib(line_count: usize, size: f32, scale: f32) -> f32 {
     }
 }
 
+/// 把逻辑坐标的裁剪矩形换算为物理像素 scissor `(x, y, w, h)`，供
+/// `RenderPass::set_scissor_rect` 使用。与 `gx_gpu` 的 `set_scissor` 同口径：
+/// 逻辑坐标 * scale → 向外取整 → 夹到 frame；完全在外返回宽或高为 0。
+///
+/// 这是文字 overflow 裁剪的核心：glyphon 0.12 的 `TextRenderer::render` 只
+/// set_pipeline/draw，不设 scissor，因此完全沿用调用方在此设置的 scissor 状态，
+/// 从而对字形做像素级硬裁剪（而非字形级 TextBounds 剔除留下的 "探出边界"）。
+/// 抽为纯函数便于单测锁定坐标换算与边界语义。
+fn text_clip_scissor(
+    clip: ClipRect,
+    scale: f32,
+    frame_w: u32,
+    frame_h: u32,
+) -> (u32, u32, u32, u32) {
+    let (x, y, w, h) = match clip {
+        None => return (0, 0, frame_w.max(1), frame_h.max(1)),
+        Some(v) => v,
+    };
+    if w <= 0.0 || h <= 0.0 {
+        return (0, 0, 0, 0);
+    }
+    let fw = frame_w as f32;
+    let fh = frame_h as f32;
+    let x0 = (x * scale).max(0.0).floor();
+    let y0 = (y * scale).max(0.0).floor();
+    let x1 = ((x + w) * scale).min(fw).ceil();
+    let y1 = ((y + h) * scale).min(fh).ceil();
+    let ix0 = x0.min(fw) as u32;
+    let iy0 = y0.min(fh) as u32;
+    let ix1 = x1.max(ix0 as f32) as u32;
+    let iy1 = y1.max(iy0 as f32) as u32;
+    let rw = ix1.saturating_sub(ix0).min(frame_w.saturating_sub(ix0));
+    let rh = iy1.saturating_sub(iy0).min(frame_h.saturating_sub(iy0));
+    (ix0, iy0, rw, rh)
+}
+
+#[cfg(test)]
+mod tests_text_clip_scissor {
+    use super::text_clip_scissor;
+
+    #[test]
+    fn none_clips_to_full_frame() {
+        assert_eq!(text_clip_scissor(None, 1.0, 800, 600), (0, 0, 800, 600));
+        assert_eq!(text_clip_scissor(None, 2.0, 800, 600), (0, 0, 800, 600));
+    }
+
+    #[test]
+    fn scales_logical_clip_to_physical_pixels() {
+        // 逻辑 (10,20,100,50) @2x → 物理 (20,40,200,100)。
+        assert_eq!(
+            text_clip_scissor(Some((10.0, 20.0, 100.0, 50.0)), 2.0, 800, 600),
+            (20, 40, 200, 100)
+        );
+    }
+
+    #[test]
+    fn clamps_to_frame_bounds() {
+        // 右/下越界被夹到 frame 边缘；x0/y0 为负夹到 0。
+        assert_eq!(
+            text_clip_scissor(Some((-10.0, -5.0, 1000.0, 1000.0)), 1.0, 800, 600),
+            (0, 0, 800, 600)
+        );
+    }
+
+    #[test]
+    fn fully_outside_yields_empty_scissor() {
+        // 完全在 frame 右侧之外 → 宽 0（不绘制）。
+        let (_, _, w, _) = text_clip_scissor(Some((900.0, 10.0, 50.0, 50.0)), 1.0, 800, 600);
+        assert_eq!(w, 0);
+        // 完全在 frame 下方之外 → 高 0。
+        let (_, _, _, h) = text_clip_scissor(Some((10.0, 700.0, 50.0, 50.0)), 1.0, 800, 600);
+        assert_eq!(h, 0);
+    }
+
+    #[test]
+    fn zero_size_clip_is_empty() {
+        assert_eq!(text_clip_scissor(Some((10.0, 10.0, 0.0, 10.0)), 1.0, 800, 600), (0, 0, 0, 0));
+    }
+}
+
 /// 滚动条淡出目标 alpha（纯函数，便于单测覆盖淡出时序契约）。
 /// 滚动后 ~1.2s 保持不透明，1.2~1.7s 线性淡出，之后归零（滚动条消失）。
 /// 无滚动条时恒为 0。注意调用方需在 idle 推进时每帧重算并置 need_rebuild，
@@ -150,6 +230,11 @@ pub(crate) struct TextAreaSpec {
     pub(crate) scale: f32,
     pub(crate) bounds: TextBounds,
     pub(crate) color: Color,
+    /// 该文字的裁剪矩形（逻辑坐标 x,y,w,h）。draw_frame 画文字段前据此
+    /// 设置 GPU scissor，做像素级裁剪——替代 glyphon 的字形级 TextBounds
+    /// 剔除（后者带 padding、跨边界字会整字探出，无法实现 overflow 隐藏）。
+    /// None 表示不裁剪（如 inspector 覆盖层文字）。
+    pub(crate) clip: ClipRect,
 }
 
 /// 单帧文本载荷（P4.7 文本随帧走）：prepare 产出的 per-frame 文本元数据，
@@ -879,6 +964,7 @@ impl Renderer {
                             right: (left + w_px) as i32, bottom: (top + h_px) as i32,
                         },
                         color: Color::rgba(color[0] as u8, color[1] as u8, color[2] as u8, color[3] as u8),
+                        clip: None, // inspector 覆盖层文字不裁剪
                     });
                 }
             }
@@ -2054,10 +2140,18 @@ impl Renderer {
                     if start >= end {
                         continue;
                     }
-                    // draw_range 批次重放会把 scissor 停在最后一批的 clip 上，
-                    // glyphon 的 TextRenderer::render 不设 scissor，残留裁剪会把文字
-                    // 裁掉（标题在画布上边界外时整段消失）。quad 后画文字前复位全屏。
-                    pass.set_scissor_rect(0, 0, frame.w.max(1), frame.h.max(1));
+                    // 文字 overflow 裁剪：段内所有 spec 的 clip 求交后设 GPU scissor，
+                    // 让 glyphon 的 draw 被硬件像素级裁剪（它自身不设 scissor，状态
+                    // 沿用本 pass）。quad 段各自通过 draw_range 设/复位 scissor，故这里
+                    // 必须显式按文字 clip 重设，不能复位全屏——否则 overflow 容器内
+                    // 的文字会探出边界（字形级 TextBounds 剔除带 padding，做不到硬裁）。
+                    let seg_clip = text.specs[start..end].iter().fold(
+                        None::<(f32, f32, f32, f32)>,
+                        |acc, s| clip_intersect(acc, s.clip),
+                    );
+                    let (sx, sy, sw, sh) =
+                        text_clip_scissor(seg_clip, self.scale, frame.w, frame.h);
+                    pass.set_scissor_rect(sx, sy, sw, sh);
                     let specs = &text.specs[start..end];
                     if slot == 0 {
                         Self::render_text_layer(
@@ -2075,6 +2169,9 @@ impl Renderer {
                 }
             }
         }
+        // 收尾复位全屏：draw_range 自身已按批次设/复位 scissor，这里兜底保证
+        // 以 Text 段结束的帧不把裁剪状态泄漏给 pass 的后续使用（如 inspector/清屏）。
+        pass.set_scissor_rect(0, 0, frame.w.max(1), frame.h.max(1));
         self.atlas.trim();
         Ok(())
     }
@@ -2154,6 +2251,7 @@ impl Renderer {
                             (a * 255.0) as u8,
                         )
                     },
+                    clip: t.clip,
                 });
         }
         (specs, text_spec_map)
