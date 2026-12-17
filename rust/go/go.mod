@@ -2,7 +2,9 @@ module github.com/gox-projects/gox-backend/rust/go
 
 go 1.27
 
-require github.com/robertpanvip/gox-core v0.6.5
+require github.com/robertpanvip/gox-core v0.6.6
+
+require github.com/rivo/uniseg v0.4.7 // indirect
 
 // Rust 后端只依赖 core（runtime/app、runtime/scene、widgets），不依赖任何其它
 // 渲染后端。gox-backend-skia 曾被错误地引入以满足 demo/widgets 复用，但 widgets
