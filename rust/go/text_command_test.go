@@ -53,29 +53,9 @@ func TestToTextCommandIgnoresNonText(t *testing.T) {
 	}
 }
 
-// TestByteOffsetToRune 验证 UTF-8 byte offset → rune offset 边界转换：
-// preedit "你hao" 的 byte 3 对应 rune 1（"你"占 3 字节），byte 4 对应 rune 2。
-func TestByteOffsetToRune(t *testing.T) {
-	s := "你hao"
-	cases := []struct {
-		off  int32
-		want int
-	}{
-		{-1, -1}, // 未提供原样保留
-		{0, 0},
-		{3, 1},  // "你" = 3 bytes = 1 rune
-		{4, 2},  // "你h" = 4 bytes = 2 runes
-		{99, 4}, // 超长夹紧到 rune 总数
-	}
-	for _, c := range cases {
-		if got := byteOffsetToRune(s, c.off); got != c.want {
-			t.Errorf("byteOffsetToRune(%q,%d)=%d, want %d", s, c.off, got, c.want)
-		}
-	}
-}
-
 // TestToTextCommandPreeditRange 验证 ime_preedit 的候选选中区间从 wire 贯通：
-// Rust 发 snake_case + UTF-8 byte offset，经 json 反序列化 + ToTextCommand 转成 rune。
+// Rust 发 snake_case + UTF-8 byte offset，经 json 反序列化 + ToTextCommand 原样透传 byte。
+// byte→rune 转换已按架构评审 §3.3 收敛到 Core 的集中转换层，不在适配层做。
 func TestToTextCommandPreeditRange(t *testing.T) {
 	// 模拟 Rust to_wire 的 snake_case JSON：preedit "nihao"，内部 sel byte [3,5)
 	// （假设首字符是多字节场景，这里用 ASCII "abc" 更简单：byte 1..3 => rune 1..3）。
@@ -98,20 +78,21 @@ func TestToTextCommandPreeditRange(t *testing.T) {
 		t.Fatal("ime_preedit 应被识别")
 	}
 	if cmd.SelStart != 1 || cmd.SelEnd != 3 {
-		t.Errorf("cmd sel rune want (1,3), got (%d,%d)", cmd.SelStart, cmd.SelEnd)
+		t.Errorf("cmd sel byte want (1,3), got (%d,%d)", cmd.SelStart, cmd.SelEnd)
 	}
 	if cmd.MarkedStart != -1 || cmd.MarkedEnd != -1 {
 		t.Errorf("cmd marked want (-1,-1), got (%d,%d)", cmd.MarkedStart, cmd.MarkedEnd)
 	}
 }
 
-// TestToTextCommandPreeditRangeBytes 验证多字节 preedit 的 byte→rune 在转换中生效。
+// TestToTextCommandPreeditRangeBytes 验证多字节 preedit 的 byte offset 原样透传，
+// 不在适配层换算（转换集中在 Core）。byte→rune 的正确性由 Core 的 text_offset 测试保证。
 func TestToTextCommandPreeditRangeBytes(t *testing.T) {
-	// preedit "你hao"：byte [0,3) = rune [0,1)（选中"你"）。
+	// preedit "你hao"：byte [0,3) 原样透传（Core 会转成 rune[0,1)）。
 	ev := InputEvent{Kind: "ime_preedit", Text: "你hao", SelStart: 0, SelEnd: 3}
 	cmd, _ := ToTextCommand(ev)
-	if cmd.SelStart != 0 || cmd.SelEnd != 1 {
-		t.Errorf("多字节 preedit byte[0,3) 应转 rune[0,1), got (%d,%d)", cmd.SelStart, cmd.SelEnd)
+	if cmd.SelStart != 0 || cmd.SelEnd != 3 {
+		t.Errorf("适配层应原样透传 byte[0,3), got (%d,%d)", cmd.SelStart, cmd.SelEnd)
 	}
 	// -1 透传为 -1（无 sel）。
 	ev2 := InputEvent{Kind: "ime_preedit", Text: "你hao", SelStart: -1, SelEnd: -1}

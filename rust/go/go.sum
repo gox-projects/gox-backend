@@ -4,3 +4,5 @@ github.com/robertpanvip/gox-core v0.6.6 h1:yr55g7TTPRETbb6tHvC/E+w65LHdJMw+iENJq
 github.com/robertpanvip/gox-core v0.6.6/go.mod h1:qIiBP3pS4L851lnikT22/32zQ7HbIrvIT36dPI/lP6I=
 github.com/robertpanvip/gox-core v0.6.7 h1:JNHOXpYx5xUKfplUKMqGCxESO5WttYddQzUwILbER4E=
 github.com/robertpanvip/gox-core v0.6.7/go.mod h1:qIiBP3pS4L851lnikT22/32zQ7HbIrvIT36dPI/lP6I=
+github.com/robertpanvip/gox-core v0.6.8 h1:6qOR2UM809SmzNAGlbqpS+MdEDKKQHWHmYVvWYJYtuw=
+github.com/robertpanvip/gox-core v0.6.8/go.mod h1:qIiBP3pS4L851lnikT22/32zQ7HbIrvIT36dPI/lP6I=
