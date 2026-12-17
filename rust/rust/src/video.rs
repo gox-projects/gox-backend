@@ -135,26 +135,9 @@ fn ffmpeg_bin() -> String {
     if let Some(ref b) = m.bin {
         return b.clone();
     }
-    let bin = std::env::var("FFMPEG_PATH")
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty() && std::path::Path::new(s).exists())
-        .or_else(|| which("ffmpeg"))
-        .unwrap_or_default();
+    let bin = crate::util::resolve_ffmpeg_bin();
     m.bin = Some(bin.clone());
     bin
-}
-
-/// 最小 which：在 PATH 里找可执行文件。
-fn which(name: &str) -> Option<String> {
-    let path = std::env::var("PATH").ok()?;
-    for dir in path.split(':') {
-        let p = std::path::Path::new(dir).join(name);
-        if p.is_file() {
-            return Some(p.to_string_lossy().into_owned());
-        }
-    }
-    None
 }
 
 /// 同步解码器集合：对每个 node_id 确保 spec 对应的解码器；清理消失节点。

@@ -1088,3 +1088,136 @@ mod measure_tests {
         );
     }
 }
+
+// ---- 跨平台可执行文件查找（ffmpeg 等外部工具）----
+//
+// 历史 bug：video.rs / audio.rs 各写了一份 `which`，用 `path.split(':')` 拆 PATH、
+// 且只找无后缀的 "ffmpeg"。Windows 上 PATH 用 ';' 分隔、可执行文件带 .exe，
+// 导致即使把 ffmpeg 加进 PATH 也永远找不到。这里收敛为一份跨平台实现。
+
+/// 在 PATH 里查找可执行文件，返回第一个命中的绝对路径；找不到返回 None。
+///
+/// - 用 `std::env::split_paths` 按平台分隔符拆分（Windows ';' / Unix ':'），
+///   并正确处理 Windows 盘符、带空格/引号的目录，避免手写 split(':') 的坑。
+/// - Windows 上按 PATHEXT 逐个尝试后缀（.EXE/.CMD/.BAT/.COM），原名带后缀时
+///   不再重复追加；Unix/macOS 上 PATHEXT 为空，只尝试原名，行为与旧实现一致。
+pub(crate) fn find_in_path(name: &str) -> Option<String> {
+    let path = std::env::var_os("PATH")?;
+    let pathext = std::env::var("PATHEXT").unwrap_or_default();
+    let candidates = which_candidates(name, &pathext);
+    for dir in std::env::split_paths(&path) {
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
+        for cand in &candidates {
+            let p = dir.join(cand);
+            if p.is_file() {
+                return Some(p.to_string_lossy().into_owned());
+            }
+        }
+    }
+    None
+}
+
+/// 定位 ffmpeg 可执行文件，按优先级返回第一个存在且可执行的路径：
+///   1. FFMPEG_PATH 环境变量（用户/应用显式指定，最高优先）
+///   2. 应用可执行文件同目录（随包携带的裁剪版 ffmpeg，实现"零配置"）
+///   3. PATH 扫描（跨平台，见 find_in_path）
+///
+/// 返回值已是可直接交给 Command::new 的路径；都找不到时返回空串，调用方据此降级。
+pub(crate) fn resolve_ffmpeg_bin() -> String {
+    // 1. 显式环境变量。
+    if let Some(p) = std::env::var("FFMPEG_PATH")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && std::path::Path::new(s).is_file())
+    {
+        return p;
+    }
+    // 2. 应用同目录的 ffmpeg（Windows 带 .exe）。随包携带时优先命中，
+    //    彻底免去用户安装/配置 ffmpeg。
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            if let Some(p) = find_in_dir(dir, "ffmpeg") {
+                return p;
+            }
+        }
+    }
+    // 3. PATH。
+    find_in_path("ffmpeg").unwrap_or_default()
+}
+
+/// 在指定目录里按 PATHEXT 候选名查找可执行文件，返回首个存在者的路径字符串。
+/// 纯函数（只依赖目录参数），便于用临时目录做跨平台单测。
+pub(crate) fn find_in_dir(dir: &std::path::Path, name: &str) -> Option<String> {
+    let pathext = std::env::var("PATHEXT").unwrap_or_default();
+    for cand in which_candidates(name, &pathext) {
+        let p = dir.join(cand);
+        if p.is_file() {
+            return Some(p.to_string_lossy().into_owned());
+        }
+    }
+    None
+}
+
+/// 纯函数：给定命令名与 PATHEXT，列出待尝试的文件名（原名 + 平台后缀）。
+/// 抽出为纯函数便于跨平台单测各平台行为（无需真的改本机 PATH/PATHEXT）。
+pub(crate) fn which_candidates(name: &str, pathext: &str) -> Vec<String> {
+    let mut out = vec![name.to_string()];
+    let lower = name.to_ascii_lowercase();
+    for ext in pathext.split(';').map(str::trim).filter(|e| !e.is_empty()) {
+        // 原名已带该后缀（大小写不敏感）则不重复追加，避免 ffmpeg.exe.EXE。
+        if lower.ends_with(&ext.to_ascii_lowercase()) {
+            continue;
+        }
+        out.push(format!("{}{}", name, ext));
+    }
+    out
+}
+
+#[cfg(test)]
+mod path_lookup_tests {
+    use super::*;
+
+    #[test]
+    fn unix_pathext_empty_uses_name_only() {
+        // Unix/macOS：PATHEXT 为空，只尝试原名，保持旧行为。
+        assert_eq!(which_candidates("ffmpeg", ""), vec!["ffmpeg".to_string()]);
+    }
+
+    #[test]
+    fn windows_pathext_appends_exe_and_others() {
+        let got = which_candidates("ffmpeg", ".EXE;.CMD;.BAT;.COM");
+        assert_eq!(
+            got,
+            vec![
+                "ffmpeg".to_string(),
+                "ffmpeg.EXE".to_string(),
+                "ffmpeg.CMD".to_string(),
+                "ffmpeg.BAT".to_string(),
+                "ffmpeg.COM".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn name_with_existing_suffix_not_duplicated() {
+        // 原名已带 .exe（大小写不敏感）时不再追加同名后缀。
+        let got = which_candidates("ffmpeg.exe", ".EXE;.CMD;.BAT;.COM");
+        assert_eq!(got[0], "ffmpeg.exe".to_string());
+        assert!(!got.iter().any(|c| c.eq("ffmpeg.exe.EXE")), "{:?}", got);
+    }
+
+    #[test]
+    fn find_in_dir_locates_bundled_binary() {
+        // 模拟「应用同目录随包携带的 ffmpeg」被找到。
+        let tmp = std::env::temp_dir().join(format!("gx_ffmpeg_probe_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        let fake = tmp.join("ffmpeg");
+        std::fs::write(&fake, b"fake").unwrap();
+        let found = find_in_dir(&tmp, "ffmpeg");
+        assert_eq!(found.as_deref(), Some(fake.to_string_lossy().as_ref()));
+        let _ = std::fs::remove_file(&fake);
+        let _ = std::fs::remove_dir(&tmp);
+    }
+}

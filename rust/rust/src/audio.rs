@@ -94,22 +94,9 @@ fn manager() -> &'static Mutex<Manager> {
 fn ffmpeg_bin() -> String {
     let mut m = manager().lock().unwrap();
     if let Some(ref b) = m.bin { return b.clone(); }
-    let bin = std::env::var("FFMPEG_PATH").ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty() && std::path::Path::new(s).exists())
-        .or_else(|| which("ffmpeg"))
-        .unwrap_or_default();
+    let bin = crate::util::resolve_ffmpeg_bin();
     m.bin = Some(bin.clone());
     bin
-}
-
-fn which(name: &str) -> Option<String> {
-    let path = std::env::var("PATH").ok()?;
-    for dir in path.split(':') {
-        let p = std::path::Path::new(dir).join(name);
-        if p.is_file() { return Some(p.to_string_lossy().into_owned()); }
-    }
-    None
 }
 
 /// 平台音频输出参数：ffmpeg 输出格式 + 设备名。
