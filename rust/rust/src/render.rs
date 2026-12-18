@@ -346,6 +346,9 @@ pub struct Renderer {
     animator: crate::style::Animator,
     /// 动画时钟原点
     anim_origin: std::time::Instant,
+    /// 滚动惯性状态表：容器 nid → 物理滑行状态。滚轮 kick 注入速度，
+    /// 每帧 tick 推进并写回 scroll-top（越界经橡皮筋压缩 + 回弹）。
+    scroll_flings: std::collections::HashMap<u64, crate::scroll_physics::ScrollFling>,
     /// 苹果滚动条淡入淡出：当前 alpha、上一次观测到的首个滚动条 scrollTop、
     /// 最近一次滚动发生的时刻（用于滚停后延迟淡出）。
     scrollbar_alpha: f32,
@@ -655,6 +658,7 @@ impl Renderer {
             last_region: None,
             animator: crate::style::Animator::new(),
             anim_origin: std::time::Instant::now(),
+            scroll_flings: std::collections::HashMap::new(),
             scrollbar_alpha: 0.0,
             scrollbar_last_top: 0.0,
             scrollbar_last_activity: std::time::Instant::now(),
@@ -1478,6 +1482,10 @@ impl Renderer {
     /// 只有返回 true 时才继续 request_redraw；否则停止，直到下一帧/事件/新帧唤醒。
     /// 覆盖三类持续动画源：transition 动画、播放中的视频、滚动条淡入淡出过渡。
     pub fn needs_continuous_redraw(&self) -> bool {
+        // 滚动惯性/橡皮筋回弹进行中
+        if self.scroll_flings.values().any(|f| f.is_active()) {
+            return true;
+        }
         // transition 动画进行中
         if self.animator.is_active() {
             return true;
@@ -2667,23 +2675,70 @@ impl Renderer {
             }
         }
         let max_scroll = (max_bottom - box_rect.1 + cur - box_rect.3).max(0.0);
-        let next = (cur + delta_px).clamp(0.0, max_scroll);
-        if next == cur {
-            return true; // 已到边界：吃掉事件，不回传
-        }
-        // 镜像树打补丁（渲染端表现层状态，Go 树未变即不被 Host 帧覆盖）。
-        // container 的只读借用（chain/scene）至此已全部结束，可安全可变打补丁。
         let container_nid = container.nid;
+        // 只读借用（chain/scene）到此结束，先取出边界数值再释放，随后安全操作
+        // scroll_flings（可变）与 scene（可变打补丁）。
         drop(chain);
         drop(scene);
+        // 滚动惯性：取或建该容器的物理状态，注入滚轮冲量。时间基准与 animator
+        // 共用 anim_origin（秒），保证 tick 与 kick 同一时钟。
+        let now_s = self.anim_origin.elapsed().as_secs_f64();
+        let extent = box_rect.3;
+        let display = {
+            let flings = &mut self.scroll_flings;
+            let f = flings
+                .entry(container_nid)
+                .or_insert_with(|| crate::scroll_physics::ScrollFling::new(cur, 0.0, max_scroll, extent, now_s));
+            f.set_bounds(0.0, max_scroll, extent);
+            f.kick(delta_px, now_s);
+            f.tick(now_s) // 立即写回显示值（含橡皮筋压缩）
+        };
+        // 镜像树打补丁（渲染端表现层状态，Go 树未变即不被 Host 帧覆盖）。
         if let Some(scene_mut) = self.scene.as_mut() {
             find_by_nid_mut(scene_mut, container_nid, &mut |n: &mut SceneNode| {
-                n.props.insert("scroll-top".into(), format!("{next}"));
+                n.props.insert("scroll-top".into(), format!("{display}"));
             });
         }
         self.frame_dirty = true;
         self.request_redraw();
         true
+    }
+
+    /// 每帧推进所有滚动惯性状态，把新的显示值写回对应容器的 scroll-top。
+    /// 返回本帧是否有滚动位置发生可见变化（供调用方置 frame_dirty）。
+    pub fn tick_scroll(&mut self) -> bool {
+        if self.scroll_flings.is_empty() {
+            return false;
+        }
+        let now_s = self.anim_origin.elapsed().as_secs_f64();
+        // 先采样出 (nid, display)，再释放 HashMap 借用后写回场景树。
+        let mut updates: Vec<(u64, f32)> = Vec::new();
+        for (&nid, f) in self.scroll_flings.iter_mut() {
+            if !f.is_active() {
+                continue;
+            }
+            updates.push((nid, f.tick(now_s)));
+        }
+        if updates.is_empty() {
+            // 清理已静止的条目，避免长期驻留。
+            self.scroll_flings.retain(|_, f| f.is_active());
+            return false;
+        }
+        if let Some(scene_mut) = self.scene.as_mut() {
+            use crate::scene::SceneNode;
+            for (nid, display) in &updates {
+                find_by_nid_mut(scene_mut, *nid, &mut |n: &mut SceneNode| {
+                    n.props.insert("scroll-top".into(), format!("{display}"));
+                });
+            }
+        }
+        self.scroll_flings.retain(|_, f| f.is_active());
+        true
+    }
+
+    /// 是否仍有滚动惯性/回弹在进行（供 needs_continuous_redraw 判断）。
+    pub fn has_active_fling(&self) -> bool {
+        self.scroll_flings.values().any(|f| f.is_active())
     }
 
     /// 命中输入容器：返回 (容器 nid, 容器左缘 bx, 点击相对容器左缘的 x)。

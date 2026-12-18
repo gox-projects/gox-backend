@@ -13,6 +13,9 @@ func TestTransitionSpringCSS(t *testing.T) {
 		{"width spring(180,18) 300ms", "linear(", "spring(180,18)"},
 		{"bg 200ms ease", "200ms ease", "linear("},
 		{"opacity spring(snappy), bg 200ms ease", "linear(", ""},
+		// widgets.button 按压反馈的实际 transition 串：第三段 transform spring 必须转换，
+		// 前两段 ease 原样保留。
+		{"bg 160ms ease, border 160ms ease, transform spring(snappy)", "transform linear(", "spring(snappy)"},
 	}
 	for _, c := range cases {
 		got := transitionSpringCSS(c.in)

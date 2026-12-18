@@ -41,9 +41,11 @@ mod repaint;
 mod protocol;
 mod render;
 mod scene;
+mod scroll_physics;
 mod spring;
 mod svg_pick;
 mod style;
+mod gesture;
 mod text_effects;
 /// 统一文本输入事件模型（GPUI InputHandler 语义映射）：平台无关的命令/会话/序号建模，
 /// 只做事件翻译与信封附加，不含编辑算法、不持有权威文本。渐进替换 lib.rs 现有 IME/Keyboard 分支用。
@@ -891,6 +893,7 @@ fn winit_app_for(backend: &Backend) -> WinitApp {
         ime_allowed: backend.ime_allowed.clone(),
         ime_cursor: backend.ime_cursor.clone(),
         drag_machine: drag::DragMachine::new(4.0),
+        gesture_machine: gesture::GestureMachine::new(),
         text_input: text_input::TextInputAdapter::new(),
         win_slot: backend.window.clone(),
         cpu_mode: backend.cpu_mode,
@@ -1012,6 +1015,9 @@ struct WinitApp {
     ime_cursor: Arc<Mutex<(f32, f32, f32, f32)>>,
     /// 原生拖拽手势状态机：把「按下→移动越阈值→松开」翻译成 HTML5 DnD 事件序列。
     drag_machine: drag::DragMachine,
+    /// 长按 / 轻扫手势状态机：与拖拽并行消费同一 pointer 序列，
+    /// 判「驻留超时」（长按）与「快速定向滑动」（轻扫），对齐 Apple 交互契约。
+    gesture_machine: gesture::GestureMachine,
     /// 统一文本输入适配器（阶段 3）：IME/键盘事件经它产出语义命令 + 会话信封，
     /// 再转协议事件。仅建模与翻译，不持有权威文本、不实现编辑算法。
     text_input: text_input::TextInputAdapter,
@@ -1291,6 +1297,19 @@ impl winit::application::ApplicationHandler<GxEvent> for WinitApp {
                         }
                     }
                 }
+                // 滚动惯性：每帧推进物理滑行 + 橡皮筋回弹，写回 scroll-top。
+                // 必须在 prepare 之前，使本帧布局/绘制使用最新滚动位置。
+                if renderer.tick_scroll() {
+                    renderer.request_redraw();
+                }
+                // 长按判定：驻留超过阈值时回投 onLongPress（Armed 状态外为空操作）。
+                {
+                    let gsigs = self.gesture_machine.tick(gesture_now_ms());
+                    if !gsigs.is_empty() {
+                        let (gx, gy) = renderer.cursor();
+                        fire_gesture_signals(&self.cb, &self.cb_ctx, gsigs, gx, gy);
+                    }
+                }
                 let t_pre_render = if self.probe {
                     Some(std::time::Instant::now())
                 } else {
@@ -1500,9 +1519,16 @@ impl winit::application::ApplicationHandler<GxEvent> for WinitApp {
                 }
                 // 原生拖拽手势：左键按住越过阈值后回投 dragstart，随后每帧 dragover。
                 // 目标节点取当前命中（与 hover 同一命中结果），供业务在 onDragOver 高亮放置位。
+                // 长按/轻扫手势：更新末位置（swipe 在抬起时判方向）。
+                // 已进入拖拽则不更新，避免拖拽同时触发轻扫。
+                if !self.drag_machine.is_dragging() {
+                    self.gesture_machine.pointer_move(x, y);
+                }
                 let drag_target = hit.clone().unwrap_or_default();
                 let sigs = self.drag_machine.pointer_move(x, y, &drag_target);
                 if !sigs.is_empty() {
+                    // 拖拽一旦启动，取消长按/轻扫判定（两者互斥）。
+                    self.gesture_machine.cancel();
                     // 拖拽期间光标切为抓取态，松手后由 active/hover 复位。
                     if let Some(w) = &self.window {
                         w.set_cursor(winit::window::CursorIcon::Grabbing);
@@ -1588,6 +1614,9 @@ impl winit::application::ApplicationHandler<GxEvent> for WinitApp {
                 // 原生拖拽：记录按下起点与命中节点（仅按住时有效；未越过阈值不改变点击语义）。
                 let drag_src = renderer.hit_node_id(x, y).unwrap_or_default();
                 self.drag_machine.pointer_down(x, y, &drag_src);
+                // 长按/轻扫手势：与拖拽并行记录同一次按下。时间基准用毫秒单调钟。
+                let gesture_ms = gesture_now_ms();
+                self.gesture_machine.pointer_down(x, y, &drag_src, gesture_ms);
             }
             WindowEvent::MouseInput {
                 state: ElementState::Released,
@@ -1613,13 +1642,22 @@ impl winit::application::ApplicationHandler<GxEvent> for WinitApp {
                     renderer.request_redraw();
                 }
                 // 原生拖拽结束：越过阈值则回投 drop（命中目标）+ dragend（源），否则仅清理。
+                // 原生拖拽结束。
                 let drop_target = renderer.hit_node_id(x, y).unwrap_or_default();
+                let was_dragging = self.drag_machine.is_dragging();
                 let sigs = self.drag_machine.pointer_up(x, y, &drop_target);
                 if !sigs.is_empty() {
                     if let Some(w) = &self.window {
                         w.set_cursor(cursor_icon_for(""));
                     }
                     fire_drag_signals(&self.cb, &self.cb_ctx, sigs, x, y);
+                }
+                // 长按/轻扫：拖拽进行中不判手势（由 cancel 已清），否则在抬起时判轻扫。
+                if !was_dragging {
+                    let gsigs = self.gesture_machine.pointer_up(x, y);
+                    if !gsigs.is_empty() {
+                        fire_gesture_signals(&self.cb, &self.cb_ctx, gsigs, x, y);
+                    }
                 }
             }
             WindowEvent::CursorLeft { .. } => {
@@ -1942,6 +1980,58 @@ fn drag_payload() -> String {
 /// 把状态机产出的 drag 信号回投为协议 wire 事件。
 /// - Start / End：不带载荷（源还没有 / 会话已结束），node=拖拽源。
 /// - Over / Drop：携带当前 dataTransfer 载荷，node=当前命中目标。
+/// 手势状态机的统一时间基准（单调毫秒）。down / tick 必须同源，
+/// 否则长按计时会错乱。进程启动后单调递增，跨 sleep 稳定。
+fn gesture_now_ms() -> u128 {
+    static ORIGIN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let origin = ORIGIN.get_or_init(std::time::Instant::now);
+    origin.elapsed().as_millis()
+}
+
+/// 把手势状态机产出的长按/轻扫信号回投为 wire 事件。
+/// 复用 click 事件通道：kind=click、event=onLongPress/onSwipe、value=方向描述，
+/// Go 接入层按 event 名派发到节点对应 handler（与 native_input_driver 的
+/// longpress 事件映射同口径）。
+fn fire_gesture_signals(
+    cb: &Arc<Mutex<EventCallback>>,
+    ctx: &Arc<Mutex<*mut c_void>>,
+    signals: Vec<gesture::GestureSignal>,
+    x: f32,
+    y: f32,
+) {
+    for sig in signals {
+        match sig {
+            gesture::GestureSignal::LongPress { node } => {
+                let ev = protocol::InputEvent {
+                    kind: "click".into(),
+                    node_id: node,
+                    event: "onLongPress".into(),
+                    x, y,
+                    ..Default::default()
+                };
+                fire(cb, ctx, &ev.to_json());
+            }
+            gesture::GestureSignal::Swipe { node, dir, dx, dy } => {
+                let dir_str = match dir {
+                    gesture::SwipeDir::Left => "left",
+                    gesture::SwipeDir::Right => "right",
+                    gesture::SwipeDir::Up => "up",
+                    gesture::SwipeDir::Down => "down",
+                };
+                let ev = protocol::InputEvent {
+                    kind: "click".into(),
+                    node_id: node,
+                    event: "onSwipe".into(),
+                    value: format!("{dir_str}:{dx:.1},{dy:.1}"),
+                    x, y,
+                    ..Default::default()
+                };
+                fire(cb, ctx, &ev.to_json());
+            }
+        }
+    }
+}
+
 fn fire_drag_signals(
     cb: &Arc<Mutex<EventCallback>>,
     ctx: &Arc<Mutex<*mut c_void>>,

@@ -2087,6 +2087,19 @@ mod tests {
         assert_eq!(items[0].easing, Easing::CubicBezier(0.1, 0.9, 0.2, 1.0));
     }
 
+    #[test]
+    fn parse_transition_spring_preset_press_feedback() {
+        // Apple 按压反馈：widgets.button 的 transition 串含 transform spring(snappy)。
+        let items = parse_transition("bg 160ms ease, border 160ms ease, transform spring(snappy)");
+        assert_eq!(items.len(), 3, "spring 段不应吞掉前面的逗号分段");
+        let tr = &items[2];
+        assert_eq!(tr.property, "transform");
+        assert!(tr.spring.is_some(), "spring(snappy) 应解析为物理弹簧参数");
+        let sp = tr.spring.unwrap();
+        assert_eq!(sp.stiffness, 225.0);
+        assert_eq!(sp.damping, 21.0);
+    }
+
     /// 原地版与主版语义等价：对同一棵树，四种交互态组合下 props 完全一致，
     /// 且原地版不改动常驻树以外的东西（传入的即一次性树）。
     #[test]
