@@ -519,7 +519,13 @@ fn spawn_decode(
     });
 }
 
-/// probe 视频宽高、时长与帧率（ffprobe）。
+/// probe 视频宽高、时长与帧率。
+///
+/// 优先用 ffprobe（同目录），但裁剪版随包 ffmpeg 用 --disable-ffprobe 编译，
+/// 根本没有 ffprobe——此时回退用 ffmpeg 自身 `ffmpeg -i <src>` 解析 stderr：
+///   Duration: 00:00:22.93, ...
+///   Stream #0:0 ... Video: h264 ..., 1280x800, ..., 30 fps, ...
+/// 这样进度条/时间显示/变速在裁剪版下依然可用，且零体积增加。
 fn probe(bin: &str, src: &str) -> (u32, u32, f64, f64) {
     let probe_bin = bin.replacen("ffmpeg", "ffprobe", 1);
     let out = no_window_cmd(&probe_bin)
@@ -567,7 +573,80 @@ fn probe(bin: &str, src: &str) -> (u32, u32, f64, f64) {
                 .parse::<f64>()
                 .ok()
         })
+        .filter(|d| *d > 0.0)
         .unwrap_or(0.0);
+
+    // ffprobe 缺失或探测不全（裁剪版无 ffprobe）→ 回退 ffmpeg 解析 stderr。
+    if w > 0 && h > 0 && duration > 0.0 {
+        return (w, h, duration, fps);
+    }
+    let (fw, fh, fdur, ffps) = probe_via_ffmpeg(bin, src);
+    (
+        if w > 0 { w } else { fw },
+        if h > 0 { h } else { fh },
+        if duration > 0.0 { duration } else { fdur },
+        if fps > 0.0 { fps } else { ffps },
+    )
+}
+
+/// 用 ffmpeg -i <src> 的 stderr 解析时长/宽高/帧率（ffprobe 缺失时的兜底）。
+/// ffmpeg 解析头部即退出（约 10ms），不解码、不读整文件。
+fn probe_via_ffmpeg(bin: &str, src: &str) -> (u32, u32, f64, f64) {
+    let txt = match no_window_cmd(bin).args(["-hide_banner", "-i", src]).output() {
+        Ok(o) => String::from_utf8_lossy(&o.stderr).into_owned(),
+        Err(_) => return (0, 0, 0.0, 0.0),
+    };
+    parse_ffmpeg_meta(&txt)
+}
+
+/// 解析 ffmpeg -i 的 stderr 文本为 (宽, 高, 时长秒, 帧率)。单一真源，便于测试。
+fn parse_ffmpeg_meta(txt: &str) -> (u32, u32, f64, f64) {
+    // Duration: 00:00:22.93, start: ...
+    let duration = txt
+        .lines()
+        .find_map(|l| {
+            let rest = l.trim().strip_prefix("Duration:")?;
+            let time = rest.split(',').next()?.trim();
+            let mut it = time.split(':');
+            let hh = it.next()?.parse::<f64>().ok()?;
+            let mm = it.next()?.parse::<f64>().ok()?;
+            let ss = it.next()?.parse::<f64>().ok()?;
+            Some(hh * 3600.0 + mm * 60.0 + ss)
+        })
+        .unwrap_or(0.0);
+    // Video: h264 ..., 1280x800, 494 kb/s, 30 fps, 30 tbr, ...
+    // 按逗号分段（不能按空格拆，否则 "30 fps" 被切开）。
+    let mut w = 0u32;
+    let mut h = 0u32;
+    let mut fps = 0.0f64;
+    for line in txt.lines() {
+        if !line.contains("Video:") {
+            continue;
+        }
+        for seg in line.split(',') {
+            let t = seg.trim();
+            if w == 0 {
+                if let Some((a, b)) = t.split_once('x') {
+                    if let (Ok(aw), Ok(ah)) = (a.trim().parse::<u32>(), b.trim().parse::<u32>()) {
+                        if aw > 0 && ah > 0 {
+                            w = aw;
+                            h = ah;
+                            continue;
+                        }
+                    }
+                }
+            }
+            if fps == 0.0 && t.ends_with("fps") {
+                let num = t.trim_end_matches("fps").trim();
+                if let Ok(f) = num.parse::<f64>() {
+                    if f > 0.0 {
+                        fps = f;
+                    }
+                }
+            }
+        }
+        break;
+    }
     (w, h, duration, fps)
 }
 
@@ -621,6 +700,19 @@ mod tests {
         );
         assert_eq!(extract_num(r#"{"width":160,"height":120}"#, "height"), 120);
         assert_eq!(extract_num("no json", "width"), 0);
+    }
+
+    #[test]
+    fn parse_ffmpeg_stderr_metadata() {
+        // ffmpeg -i 的 stderr 里形如 Duration / Video 行，裁剪版无 ffprobe 时靠它。
+        let sample = "ffmpeg version 6.0\n\
+            Input #0, mov,mp4,m4a,3gp,3g2,mj2, from 'x.mp4':\n\
+              Duration: 00:00:22.93, start: 0.000000, bitrate: 495 kb/s\n\
+              Stream #0:0[0x1](und): Video: h264 (avc1 / 0x31637661), yuv420p(progressive), 1280x800, 494 kb/s, 30 fps, 30 tbr, 15360 tbn\n";
+        let (w, h, duration, fps) = parse_ffmpeg_meta(sample);
+        assert!((duration - 22.93).abs() < 0.01, "duration={}", duration);
+        assert_eq!((w, h), (1280, 800));
+        assert!((fps - 30.0).abs() < 0.01, "fps={}", fps);
     }
 
     #[test]

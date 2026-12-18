@@ -200,16 +200,39 @@ pub fn build_play_args(spec: &AudioSpec, format: &str, device: &str) -> Vec<Stri
     args
 }
 
-/// ffprobe 读时长。
+/// 读时长：优先 ffprobe，缺失（裁剪版无 ffprobe）时回退 ffmpeg 解析 stderr。
 fn probe_duration(bin: &str, src: &str) -> f64 {
     let probe_bin = bin.replacen("ffmpeg", "ffprobe", 1);
-    no_window_cmd(&probe_bin)
+    let d = no_window_cmd(&probe_bin)
         .args(["-v", "error", "-show_entries", "format=duration",
                "-of", "default=nw=1:nk=1", src])
         .output()
         .ok()
         .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<f64>().ok())
-        .unwrap_or(0.0)
+        .unwrap_or(0.0);
+    if d > 0.0 {
+        return d;
+    }
+    // ffmpeg -i 的 stderr 里有 "Duration: HH:MM:SS.ss"。
+    let txt = match no_window_cmd(bin).args(["-hide_banner", "-i", src]).output() {
+        Ok(o) => String::from_utf8_lossy(&o.stderr).into_owned(),
+        Err(_) => return 0.0,
+    };
+    for line in txt.lines() {
+        let l = line.trim();
+        if let Some(rest) = l.strip_prefix("Duration:") {
+            let time = rest.split(',').next().unwrap_or("").trim();
+            let mut it = time.split(':');
+            if let (Some(hh), Some(mm), Some(ss)) = (it.next(), it.next(), it.next()) {
+                if let (Ok(h), Ok(m), Ok(s)) =
+                    (hh.parse::<f64>(), mm.parse::<f64>(), ss.parse::<f64>())
+                {
+                    return h * 3600.0 + m * 60.0 + s;
+                }
+            }
+        }
+    }
+    0.0
 }
 
 /// 同步播放器集合：对每个 node_id 确保 spec 对应的播放器；清理消失节点。
