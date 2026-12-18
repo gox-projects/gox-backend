@@ -15,6 +15,21 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
+/// Windows 上启动子进程不弹出 CMD 黑框（CREATE_NO_WINDOW = 0x08000000）。
+/// 主 exe 是 GUI 子系统，但 ffmpeg/ffprobe 是 console 程序：从终端/预览面板
+/// 启动时若不加这个标志，每次播放/探测都会闪出控制台窗口。非 Windows 空操作。
+fn no_window_cmd(bin: &str) -> Command {
+    let mut cmd = Command::new(bin);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = &mut cmd;
+    cmd
+}
+
 /// 一帧 RGBA8888 解码结果。
 #[derive(Clone)]
 pub struct VideoFrame {
@@ -389,7 +404,7 @@ fn spawn_decode(
         let (w, h) = if w > 0 && h > 0 { (w, h) } else { (640, 360) };
         let args = build_decode_args(&spec, w, h);
 
-        let result = Command::new(&bin)
+        let result = no_window_cmd(&bin)
             .args(&args)
             .stdin(Stdio::null())
             .stderr(Stdio::null())
@@ -493,7 +508,7 @@ fn spawn_decode(
 /// probe 视频宽高、时长与帧率（ffprobe）。
 fn probe(bin: &str, src: &str) -> (u32, u32, f64, f64) {
     let probe_bin = bin.replacen("ffmpeg", "ffprobe", 1);
-    let out = Command::new(&probe_bin)
+    let out = no_window_cmd(&probe_bin)
         .args([
             "-v",
             "error",
@@ -520,7 +535,7 @@ fn probe(bin: &str, src: &str) -> (u32, u32, f64, f64) {
         }
         _ => (0, 0, 0.0),
     };
-    let duration = Command::new(&probe_bin)
+    let duration = no_window_cmd(&probe_bin)
         .args([
             "-v",
             "error",

@@ -1553,7 +1553,8 @@ impl winit::application::ApplicationHandler<GxEvent> for WinitApp {
                 // 自治（镜像树补丁 + 重绘）；编辑器区 / 无容器 → 回传翻译层
                 // （playground：EditorScrollLines 信号驱动编辑器虚拟滚动）。
                 let (cx, cy) = renderer.cursor();
-                let handled = renderer.scroll_container_at(cx, cy, dy * 40.0);
+                // 回传给 Go 的 wheel 事件保持原样 dy，翻译层自己取负转向下为正。
+                let handled = renderer.scroll_container_at(cx, cy, wheel_to_scroll_delta(dy));
                 if !handled {
                     fire(
                         &self.cb,
@@ -1806,6 +1807,14 @@ impl winit::application::ApplicationHandler<GxEvent> for WinitApp {
             _ => {}
         }
     }
+}
+
+/// winit 滚轮行数 dy → 渲染端自治滚动的 delta_px（向下滚为正）。
+/// winit 约定 y 正=向上滚；scroll-top 增大=内容上移=看下方（见 paint.rs child_oy=y-scroll_top）。
+/// 故必须取负：向下滚 dy<0 → delta>0 → scroll-top 增大。40 = 每行像素。
+/// 回传给 Go 的 wheel 事件用原样 dy，翻译层自己处理符号，不走这里。
+fn wheel_to_scroll_delta(dy: f32) -> f32 {
+    -dy * 40.0
 }
 
 #[cfg(not(target_os = "android"))]
@@ -3420,6 +3429,16 @@ mod input_tests {
         assert_eq!(key_name(&Key::Named(NamedKey::Backspace)), "Backspace");
         assert_eq!(key_name(&Key::Character("a".into())), "a");
         assert_eq!(key_name(&Key::Character("中".into())), "中");
+    }
+
+    /// 滚轮符号：winit y 正=向上滚，向下滚(y<0)必须转成正的 scroll delta
+    /// （scroll-top 增大=看下方）。回归曾因漏取负导致向下滚 scroll-top 被夹在 0 滚不动。
+    #[test]
+    fn wheel_scroll_delta_direction() {
+        assert!(wheel_to_scroll_delta(-3.0) > 0.0, "向下滚应产生正 delta");
+        assert!(wheel_to_scroll_delta(3.0) < 0.0, "向上滚应产生负 delta");
+        assert_eq!(wheel_to_scroll_delta(-1.0), 40.0);
+        assert_eq!(wheel_to_scroll_delta(1.0), -40.0);
     }
 
     /// 原始输入事件 JSON：mods 为空省略语义（serde default），键序稳定可解析。
