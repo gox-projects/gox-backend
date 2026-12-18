@@ -640,6 +640,101 @@ func backgroundImageCSS(v string) string {
 	return "url(\"" + escaped + "\")"
 }
 
+// transitionSpringCSS 把 transition 串里的 spring 令牌转成 CSS linear() 缓动。
+// 每段形如 `opacity spring(snappy)` → `opacity 400ms linear(0, ...)`；
+// `width spring(180,18) 300ms` 里显式 duration 优先。非 spring 段原样保留。
+func transitionSpringCSS(v string) string {
+	segs := splitTopLevelCommas(v)
+	changed := false
+	for i, seg := range segs {
+		tokens := splitTopLevelSpaces(seg)
+		var out []string
+		duration := ""
+		for _, tok := range tokens {
+			low := strings.ToLower(tok)
+			isSpring := low == "snappy" || low == "smooth" || low == "bouncy" ||
+				(strings.HasPrefix(low, "spring(") && strings.HasSuffix(low, ")"))
+			if isSpring {
+				spec, ok := scene.ParseSpring(tok)
+				if !ok {
+					out = append(out, tok) // 非法值原样透传，浏览器忽略
+					continue
+				}
+				dur := 0.4
+				if d, ok := parseWebDurationMS(duration); ok && d > 0 {
+					dur = float64(d) / 1000
+				}
+				out = append(out, scene.SpringCSSLinear(spec, dur, 24))
+				if duration == "" {
+					out = append(out, "400ms") // CSS transition 必须有 duration
+				}
+				changed = true
+				continue
+			}
+			if _, ok := parseWebDurationMS(tok); ok && duration == "" {
+				duration = tok
+			}
+			out = append(out, tok)
+		}
+		if changed {
+			segs[i] = strings.Join(out, " ")
+		}
+	}
+	if !changed {
+		return v
+	}
+	return strings.Join(segs, ", ")
+}
+
+// splitTopLevelCommas 按顶层逗号切分（跳过 spring() 内逗号）。
+func splitTopLevelCommas(s string) []string {
+	var out []string
+	start, depth := 0, 0
+	for i, r := range s {
+		switch r {
+		case '(':
+			depth++
+		case ')':
+			if depth > 0 {
+				depth--
+			}
+		case ',':
+			if depth == 0 {
+				out = append(out, s[start:i])
+				start = i + 1
+			}
+		}
+	}
+	return append(out, s[start:])
+}
+
+// splitTopLevelSpaces 按顶层空白切分（跳过 spring() 内空白）。
+func splitTopLevelSpaces(s string) []string {
+	var out []string
+	start, depth := 0, 0
+	for i, r := range s {
+		switch r {
+		case '(':
+			depth++
+		case ')':
+			if depth > 0 {
+				depth--
+			}
+		case ' ', '\t':
+			if depth == 0 {
+				if start < i {
+					out = append(out, s[start:i])
+				}
+				start = i + 1
+			}
+		}
+	}
+	if start < len(s) {
+		out = append(out, s[start:])
+	}
+	return out
+}
+
 // cssValue 把样式值规整为 CSS 值：纯数字的长度属性补 px；盒模型简写属性支持
 // 1~4 值逐边补单位；box-shadow 展开为 24 层以对齐 Skia/Rust；颜色/关键字原样。
 func cssValue(key, v string) string {
@@ -648,6 +743,12 @@ func cssValue(key, v string) string {
 	}
 	if key == "box-shadow" {
 		return expandBoxShadow(v)
+	}
+	// transition：把 apple spring(...) 令牌翻译成 CSS 原生 linear() 缓动函数。
+	// linear() 是浏览器原生、可打断的缓动函数，能表达 spring 过冲且 transition
+	// 中途改目标会从当前计算值续接——Web 端据此对齐 Core/Rust 的物理弹簧。
+	if key == "transition" {
+		return transitionSpringCSS(v)
 	}
 	// background-image：GX 三端约定（gox-core/docs/STYLE.md）支持 url(...) / 裸
 	// data URI / 本地路径 / none。Rust(image.rs) 与 Skia(skia/background.go) 都

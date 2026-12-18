@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/robertpanvip/gox-core/cssbox"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
 )
 
 // 本后端对 Node.Props 的样式约定（additive，host 不解释这些键）。
@@ -264,6 +265,9 @@ type transitionItem struct {
 	duration float32 // 毫秒
 	delay    float32 // 毫秒
 	easing   easing
+	// spring 非空时走 Core 统一物理弹簧引擎（scene.SpringMotion），
+	// duration/easing 被忽略。对齐 Apple 的 interruptible spring。
+	spring scene.SpringSpec
 }
 
 // style 是一帧里从 Props 解析出的已解析样式值。
@@ -283,9 +287,9 @@ type style struct {
 	opacity   float32 // 0..1
 
 	// 视觉修饰：圆角、描边、阴影
-	radius      float32
-	radiusPct   float32 // 百分比圆角（0..100），NaN=未设置（CSS border-radius:50% 画圆头像）
-	continuous  bool    // corner-style=continuous：用 superellipse 近似连续圆角
+	radius     float32
+	radiusPct  float32 // 百分比圆角（0..100），NaN=未设置（CSS border-radius:50% 画圆头像）
+	continuous bool    // corner-style=continuous：用 superellipse 近似连续圆角
 	// 四角独立圆角：索引 0..3 = top-left/top-right/bottom-right/bottom-left。
 	// 有任一逐角声明时 hasCorner=true；未声明的角由 cornerSet 掩码回退到统一 radius。
 	cornerR     [4]float32
@@ -1014,10 +1018,36 @@ func isNamedColor(s string) bool {
 	return ok
 }
 
-// parseTransition 解析 CSS 风格 transition 声明（逗号分隔多段）。
+// splitTransitionSegments 按顶层逗号切分 transition 声明，跳过 spring(...) 内的
+// 逗号——spring(180,18) 是一个整体 token，不能被误切成两段。
+func splitTransitionSegments(s string) []string {
+	var out []string
+	start, depth := 0, 0
+	for i, r := range s {
+		switch r {
+		case '(':
+			depth++
+		case ')':
+			if depth > 0 {
+				depth--
+			}
+		case ',':
+			if depth == 0 {
+				out = append(out, s[start:i])
+				start = i + 1
+			}
+		}
+	}
+	out = append(out, s[start:])
+	return out
+}
+
+// parseTransition 解析 CSS 风格 transition 声明（顶层逗号分隔多段）。
+// 除既有 duration + easing 外，支持 apple spring：`opacity spring(snappy)` /
+// `width spring(180,18,1)`。spring 段无需 duration（物理时长由参数决定）。
 func parseTransition(s string) []transitionItem {
 	var out []transitionItem
-	for _, seg := range strings.Split(s, ",") {
+	for _, seg := range splitTransitionSegments(s) {
 		seg = strings.TrimSpace(seg)
 		if seg == "" || strings.EqualFold(seg, "none") {
 			continue
@@ -1026,6 +1056,15 @@ func parseTransition(s string) []transitionItem {
 		for _, tok := range strings.Fields(seg) {
 			t := strings.ToLower(tok)
 			switch {
+			case strings.HasPrefix(t, "spring"):
+				// spring / spring(...) / spring(k,c,m)：交给 Core 统一解析。
+				if spec, ok := scene.ParseSpring(t); ok {
+					it.spring = spec
+				}
+			case t == "snappy" || t == "smooth" || t == "bouncy":
+				if spec, ok := scene.SpringPreset(t); ok {
+					it.spring = spec
+				}
 			case strings.HasSuffix(t, "ms"):
 				if v, err := strconv.ParseFloat(strings.TrimSuffix(t, "ms"), 32); err == nil {
 					it.duration = float32(v)
@@ -1051,7 +1090,12 @@ func parseTransition(s string) []transitionItem {
 				}
 			}
 		}
-		if it.property != "" && it.duration > 0 {
+		validSpring := it.spring.Valid()
+		if it.property != "" && (it.duration > 0 || validSpring) {
+			if validSpring {
+				// spring 用物理时长，清零 duration 以免误导；采样走 scene。
+				it.duration = 0
+			}
 			out = append(out, it)
 		}
 	}

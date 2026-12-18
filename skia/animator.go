@@ -47,6 +47,9 @@ type animState struct {
 	start    time.Time
 	duration time.Duration
 	easing   easing
+	// spring 物理运动状态。非 nil 时走 Core 统一物理弹簧采样（可打断、速度连续），
+	// duration/easing 被忽略。alpha/channel 归一化到 0..1 后复用同一运动。
+	springMotion *scene.SpringMotion
 	// 颜色动画：from/to 为 ARGB，数值插值字段忽略
 	color    bool
 	fromARGB uint32
@@ -58,9 +61,9 @@ type animState struct {
 
 func NewAnimator() *Animator {
 	return &Animator{
-		anims:   make(map[animKey]*animState),
-		targets: make(map[animKey]float64),
-		colorTg: make(map[animKey]uint32),
+		anims:       make(map[animKey]*animState),
+		targets:     make(map[animKey]float64),
+		colorTg:     make(map[animKey]uint32),
 		curNum:      make(map[animKey]float64),
 		curCol:      make(map[animKey]uint32),
 		animStarted: make(map[string]bool),
@@ -98,7 +101,7 @@ func (a *Animator) ScanAnimationEvents(root *scene.Node, now time.Time) {
 						a.animStarted[key] = false
 						a.events = append(a.events, AnimEvent{
 							Node: n, Kind: "animation", Native: "onAnimationEnd",
-							Name: spec.Name,
+							Name:    spec.Name,
 							Elapsed: float64(spec.DurationMS) * float64(spec.Iterations) / 1000,
 						})
 					}
@@ -172,12 +175,23 @@ func (a *Animator) apply(root *scene.Node, now time.Time) func() {
 						if cur, has := a.curNum[k]; has {
 							from = cur // 从当前值平滑衔接
 						}
-						a.anims[k] = &animState{
+						st := &animState{
 							from: from, to: target, start: now,
 							duration: time.Duration(tr.duration) * time.Millisecond,
 							easing:   tr.easing,
-							node: n, property: tr.property,
+							node:     n, property: tr.property,
 						}
+						if tr.spring.Valid() {
+							// 物理弹簧：从当前值起跳，初速取上一段动量（可打断续接）。
+							v0 := 0.0
+							if prior, has := a.anims[k]; has && prior.springMotion != nil {
+								_, pv, _ := prior.springMotion.Sample(nowUnixSeconds(now))
+								v0 = pv
+							}
+							motion := scene.NewSpringMotion(tr.spring, from, target, v0, nowUnixSeconds(now))
+							st.springMotion = &motion
+						}
+						a.anims[k] = st
 						a.targets[k] = target
 						a.events = append(a.events, AnimEvent{
 							Node: n, Kind: "transition", Native: "onTransitionStart",
@@ -208,12 +222,22 @@ func (a *Animator) apply(root *scene.Node, now time.Time) func() {
 						if cur, has := a.curCol[k]; has {
 							from = cur
 						}
-						a.anims[k] = &animState{
+						st := &animState{
 							color: true, fromARGB: from, toARGB: target,
 							start: now, duration: time.Duration(tr.duration) * time.Millisecond,
 							easing: tr.easing,
-							node: n, property: tr.property,
+							node:   n, property: tr.property,
 						}
+						if tr.spring.Valid() {
+							v0 := 0.0
+							if prior, has := a.anims[k]; has && prior.springMotion != nil {
+								_, pv, _ := prior.springMotion.Sample(nowUnixSeconds(now))
+								v0 = pv
+							}
+							motion := scene.NewSpringMotion(tr.spring, 0, 1, v0, nowUnixSeconds(now))
+							st.springMotion = &motion
+						}
+						a.anims[k] = st
 						a.colorTg[k] = target
 						a.events = append(a.events, AnimEvent{
 							Node: n, Kind: "transition", Native: "onTransitionStart",
@@ -249,6 +273,22 @@ func (a *Animator) sampleNum(k animKey, now time.Time) *float64 {
 	if !ok || st.color {
 		return nil
 	}
+	// 物理弹簧分支：直接从 Core 引擎取当前位置（from/to 即实际数值）。
+	if st.springMotion != nil {
+		pos, _, settled := st.springMotion.Sample(nowUnixSeconds(now))
+		if settled {
+			v := st.to
+			a.curNum[k] = v
+			delete(a.anims, k)
+			a.events = append(a.events, AnimEvent{
+				Node: st.node, Kind: "transition", Native: "onTransitionEnd",
+				Property: st.property, Elapsed: now.Sub(st.start).Seconds(),
+			})
+			return &v
+		}
+		a.curNum[k] = pos
+		return &pos
+	}
 	elapsed := now.Sub(st.start)
 	if elapsed >= st.duration {
 		v := st.to
@@ -271,18 +311,35 @@ func (a *Animator) sampleColor(k animKey, now time.Time) *uint32 {
 	if !ok || !st.color {
 		return nil
 	}
-	elapsed := now.Sub(st.start)
-	if elapsed >= st.duration {
-		v := st.toARGB
-		a.curCol[k] = v
-		delete(a.anims, k)
-		a.events = append(a.events, AnimEvent{
-			Node: st.node, Kind: "transition", Native: "onTransitionEnd",
-			Property: st.property, Elapsed: st.duration.Seconds(),
-		})
-		return &v
+	var t float64
+	if st.springMotion != nil {
+		// 颜色弹簧用 0→1 归一化运动，采样位置即插值权重（可 >1 产生过冲，lerpByte 会钳位）。
+		pos, _, settled := st.springMotion.Sample(nowUnixSeconds(now))
+		if settled {
+			v := st.toARGB
+			a.curCol[k] = v
+			delete(a.anims, k)
+			a.events = append(a.events, AnimEvent{
+				Node: st.node, Kind: "transition", Native: "onTransitionEnd",
+				Property: st.property, Elapsed: now.Sub(st.start).Seconds(),
+			})
+			return &v
+		}
+		t = pos
+	} else {
+		elapsed := now.Sub(st.start)
+		if elapsed >= st.duration {
+			v := st.toARGB
+			a.curCol[k] = v
+			delete(a.anims, k)
+			a.events = append(a.events, AnimEvent{
+				Node: st.node, Kind: "transition", Native: "onTransitionEnd",
+				Property: st.property, Elapsed: st.duration.Seconds(),
+			})
+			return &v
+		}
+		t = float64(easingValue(st.easing, float32(elapsed.Seconds()/st.duration.Seconds())))
 	}
-	t := float64(easingValue(st.easing, float32(elapsed.Seconds()/st.duration.Seconds())))
 	r := lerpByte(byte(st.fromARGB>>16&0xff), byte(st.toARGB>>16&0xff), t)
 	g := lerpByte(byte(st.fromARGB>>8&0xff), byte(st.toARGB>>8&0xff), t)
 	b := lerpByte(byte(st.fromARGB&0xff), byte(st.toARGB&0xff), t)
@@ -290,6 +347,12 @@ func (a *Animator) sampleColor(k animKey, now time.Time) *uint32 {
 	v := argb(uint32(al), uint32(r), uint32(g), uint32(b))
 	a.curCol[k] = v
 	return &v
+}
+
+// nowUnixSeconds 把帧时钟转成秒基准，供 Core SpringMotion 的解析解采样。
+// 只要创建与采样用同一来源即可（SpringMotion 内部只做 now-start 的差分）。
+func nowUnixSeconds(now time.Time) float64 {
+	return float64(now.UnixNano()) / 1e9
 }
 
 func lerpByte(a, b byte, t float64) byte {

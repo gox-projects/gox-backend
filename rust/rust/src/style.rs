@@ -128,6 +128,8 @@ pub struct TransitionItem {
     pub duration: f32, // ms
     pub delay: f32,    // ms
     pub easing: Easing,
+    /// spring 物理参数（Some 时忽略 duration/easing，走物理弹簧采样）。
+    pub spring: Option<crate::spring::SpringSpec>,
 }
 
 /// 一帧解析出的样式。只保留与新增能力相关的字段；flex 仍由 Taffy 直接读 props。
@@ -1045,12 +1047,18 @@ fn parse_transition_uncached(s: &str) -> Vec<TransitionItem> {
             duration: 0.0,
             delay: 0.0,
             easing: Easing::Ease,
+            spring: None,
         };
         // CSS 简写中两个时长按出现顺序为 duration、delay。
         let mut durations_seen = 0;
         for tok in transition_tokens(seg) {
             let t = tok.to_ascii_lowercase();
-            if let Some(cb) = parse_cubic_bezier(&t) {
+            if t.starts_with("spring") || t == "snappy" || t == "smooth" || t == "bouncy" {
+                // Apple spring：交给统一物理引擎解析（对齐 Skia/Core）。
+                if let Some(spec) = crate::spring::parse(&t) {
+                    it.spring = Some(spec);
+                }
+            } else if let Some(cb) = parse_cubic_bezier(&t) {
                 it.easing = cb;
             } else if let Some(v) = parse_duration_token(&t) {
                 if durations_seen == 0 {
@@ -1074,7 +1082,7 @@ fn parse_transition_uncached(s: &str) -> Vec<TransitionItem> {
                 }
             }
         }
-        if !it.property.is_empty() && it.duration > 0.0 {
+        if !it.property.is_empty() && (it.duration > 0.0 || it.spring.is_some()) {
             out.push(it);
         }
     }
@@ -1439,6 +1447,9 @@ struct Anim {
     duration: f32,
     delay: f32,
     easing: Easing,
+    /// 物理弹簧运动状态（Some 时走 Core 统一解析解，可打断、速度连续）。
+    /// from/to 是归一化的 0→1 标量进度（各属性通道据此插值）。
+    spring: Option<crate::spring::SpringMotion>,
     /// 所属节点 id（用于结束事件定位）
     node_id: String,
     /// 过渡属性名（用于结束事件的 propertyName）
@@ -1521,6 +1532,29 @@ impl Animator {
     fn sample(&mut self, key: &(String, String)) -> Option<AnimValue> {
         let now = self.now_ms;
         let a = self.anims.get(key)?.clone();
+
+        // 物理弹簧分支：由 SpringMotion 的 settled 决定结束，进度 t 可越界（过冲）。
+        if let Some(motion) = a.spring {
+            let (t, _, settled) = motion.sample(now as f64 / 1000.0);
+            if settled {
+                let to = a.to.clone();
+                self.anims.remove(key);
+                if a.from != a.to {
+                    self.events.push(AnimEvent {
+                        kind: "transition",
+                        native: "onTransitionEnd",
+                        node_id: a.node_id.clone(),
+                        property: a.property.clone(),
+                        name: String::new(),
+                        elapsed: (now.saturating_sub(a.start_ms)) as f32 / 1000.0,
+                        pseudo: String::new(),
+                    });
+                }
+                return Some(to);
+            }
+            return Some(a.from.lerp(&a.to, t));
+        }
+
         let elapsed = now.saturating_sub(a.start_ms) as f32;
         let active = elapsed - a.delay;
         if active >= a.duration {
@@ -1583,6 +1617,17 @@ impl Animator {
         if prev.as_ref() != Some(&target) {
             // 目标变化：从「当前插值值」起新动画，平滑衔接中途改向。
             let from = self.sample(&key).or(prev).unwrap_or_else(|| target.clone());
+            // spring：初始化物理运动（0→1 进度），打断时从旧运动取当前速度续接。
+            let spring = tr.spring.map(|spec| {
+                let now_s = self.now_ms as f64 / 1000.0;
+                let v0 = self
+                    .anims
+                    .get(&key)
+                    .and_then(|a| a.spring)
+                    .map(|m| m.sample(now_s).1)
+                    .unwrap_or(0.0);
+                crate::spring::SpringMotion::new(spec, 0.0, 1.0, v0, now_s)
+            });
             self.anims.insert(
                 key.clone(),
                 Anim {
@@ -1592,6 +1637,7 @@ impl Animator {
                     duration: tr.duration,
                     delay: tr.delay,
                     easing: tr.easing,
+                    spring,
                     node_id: Self::event_node_id(src),
                     property: property.to_string(),
                 },

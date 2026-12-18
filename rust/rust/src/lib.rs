@@ -41,6 +41,7 @@ mod repaint;
 mod protocol;
 mod render;
 mod scene;
+mod spring;
 mod svg_pick;
 mod style;
 mod text_effects;
