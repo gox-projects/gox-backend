@@ -329,11 +329,20 @@ impl Decoder {
 fn current_time_inner(d: &Decoder) -> f64 {
     let base = *d.seek_base.read().unwrap();
     let rate = if d.spec.rate > 0.0 { d.spec.rate } else { 1.0 };
-    if let Some(start) = *d.play_start.read().unwrap() {
+    let own = if let Some(start) = *d.play_start.read().unwrap() {
         base + start.elapsed().as_secs_f64() * rate
     } else {
         base
+    };
+    // 同源跟随：VidPeek 的 <audio> 与 <video> 指向同一本地代理 URL，
+    // 视频解码线程发布主时钟（含欠载冻结）。当主时钟存在且与自身进度接近
+    // （差值 < 2s，排除纯音乐/不同源场景）时跟随它，音画彻底锁在同一时刻。
+    if let Some(master) = crate::playclock::get() {
+        if (master - own).abs() < 2.0 {
+            return master;
+        }
     }
+    own
 }
 
 /// 启动一个 ffmpeg 播放进程，并起一个轻量线程轮询进度/结束。

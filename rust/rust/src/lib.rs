@@ -53,6 +53,7 @@ mod text_input;
 mod util;
 mod video;
 mod audio;
+mod playclock;
 #[cfg(target_os = "windows")]
 mod audio_output_win;
 mod wrap;

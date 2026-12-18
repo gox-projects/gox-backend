@@ -374,6 +374,18 @@ fn wall_offset_for(media_time: f64, rate: f64) -> f64 {
     media_time / r
 }
 
+/// 由墙钟流逝计算媒体 pts，扣除暂停累计与欠载停顿累计。纯函数便于单测。
+/// gap（本帧与上一帧的墙钟间隔）超过 stall_gap 时，超出部分计入新增欠载停顿，
+/// 使网络慢导致的停帧期间媒体时间冻结，进度条不冲到画面前方。
+fn media_pts(seek_start: f64, elapsed: Duration, paused: Duration,
+             stalled: Duration, gap: Duration, stall_gap: Duration, rate: f64) -> (f64, Duration) {
+    let extra_stall = if gap > stall_gap { gap - stall_gap } else { Duration::ZERO };
+    let total_stall = stalled + extra_stall;
+    let played = elapsed.saturating_sub(paused).saturating_sub(total_stall);
+    let r = if rate > 0.0 && rate.is_finite() { rate } else { 1.0 };
+    (seek_start + played.as_secs_f64() * r, total_stall)
+}
+
 /// 启动一个 ffmpeg 解码线程。
 fn spawn_decode(
     bin: String,
@@ -451,6 +463,14 @@ fn spawn_decode(
         let mut play_start: Option<Instant> = None; // 首帧墙钟时刻：媒体时间的唯一基准
         let mut paused_total = Duration::ZERO;      // 累计暂停墙钟时长
         let mut pause_mark: Option<Instant> = None; // 本轮暂停起点
+        // 欠载冻结：ffmpeg 因缓冲未就绪而停帧时，墙钟照走但画面不动。
+        // 记录"本应到帧却没到"的空档时长，从媒体时间里扣除，让进度条与画面同步冻结。
+        let mut stalled_total = Duration::ZERO;
+        let mut last_frame_wall: Option<Instant> = None; // 上一帧到达的墙钟时刻
+        let mut last_published: Option<f64> = None;      // 最后发布到主时钟的 pts（用于安全清理）
+        // 帧间隔上限：超过它视为欠载停顿（正常帧间隔 < 100ms；慢片源 ≤10fps 也就 100ms）。
+        // 取 max(3/fps, 350ms) 容忍低帧率与抖动，又不至于把 1s+ 的网络停顿当正常播放。
+        let stall_gap = Duration::from_secs_f64((3.0 / fps).max(0.35));
         loop {
             if *stop.read().unwrap() {
                 break;
@@ -467,7 +487,13 @@ fn spawn_decode(
             }
             if let Some(m) = pause_mark.take() {
                 paused_total += m.elapsed();
+                // 恢复后重置帧到达时钟：暂停时长已计入 paused_total，
+                // 不能再被下面的欠载检测重复算成 stall。
+                last_frame_wall = None;
             }
+            // 相邻两帧的墙钟间隔：网络慢/缓冲欠载时远大于正常帧间隔，
+            // 超出 stall_gap 的部分计入欠载停顿，使媒体时间冻结——
+            // 否则进度条冲到画面前方、音频也跟着错位。
             let mut filled = 0usize;
             while filled < frame_size {
                 match stdout.read(&mut buf[filled..]) {
@@ -482,17 +508,29 @@ fn spawn_decode(
             let now = Instant::now();
             if play_start.is_none() {
                 play_start = Some(now);
+                last_frame_wall = Some(now);
             }
+            // 欠载检测：相邻两帧墙钟间隔超阈值 → 把超出部分冻结掉。
+            // 首帧 last_frame_wall 刚设为 now，gap=0，不产生停顿。
+            let gap = last_frame_wall
+                .map(|prev| now.saturating_duration_since(prev))
+                .unwrap_or(Duration::ZERO);
+            last_frame_wall = Some(now);
             let start = play_start.unwrap();
             let r = *rate.read().unwrap();
-            // 媒体时间统一走墙钟：seek_start + (now - 首帧 - 暂停累计) * rate。
-            // 与 audio.rs 的 current_time_inner 完全同构——进度条和声音用同一把尺子。
-            // 旧实现用 idx/fps：网络流/可变帧率的 fps 探测常不准，进度条会漂移，
-            // 且与音频墙钟分家，直接表现为进度不走 + 音画不同步。
-            let played = now
-                .saturating_duration_since(start)
-                .saturating_sub(paused_total);
-            let pts = seek_start + played.as_secs_f64() * r;
+            // 媒体时间走墙钟，但扣除暂停累计与欠载停顿累计：
+            //   seek_start + (now - 首帧 - 暂停 - 欠载) * rate
+            // 与音频的墙钟同构，且网络卡顿时音视频一起冻结，音画不再分家。
+            let (pts, new_stalled) = media_pts(
+                seek_start,
+                now.saturating_duration_since(start),
+                paused_total,
+                stalled_total,
+                gap,
+                stall_gap,
+                r,
+            );
+            stalled_total = new_stalled;
 
             // 呈现节流：rate≈1 时 ffmpeg -re 已按源时间戳节拍吐帧，再按 idx/fps
             // sleep 就是双重节流，fps 探测偏差会直接变成"一卡一卡"，故此时不 sleep。
@@ -520,6 +558,9 @@ fn spawn_decode(
                 h,
                 pts,
             });
+            // 发布主时钟：同源音频读它对齐，音画共用同一把尺子。
+            crate::playclock::set(pts);
+            last_published = Some(pts);
             bump_seq();
             if last_time.elapsed() >= Duration::from_millis(250) {
                 last_time = Instant::now();
@@ -534,6 +575,9 @@ fn spawn_decode(
             let _ = c.kill();
             let _ = c.wait();
         }
+        // 仅当主时钟仍是本线程最后发布的值时清空：多视频/切集/变速重启下，
+        // 旧线程退出不会误清新线程刚发布的播放时间。
+        crate::playclock::clear_if(last_published);
     });
 }
 
@@ -807,6 +851,44 @@ mod tests {
         assert!((wall_offset_for(t, 0.0) - 4.0).abs() < 1e-9, "非法 rate 回退 1x");
         assert!((wall_offset_for(t, -1.0) - 4.0).abs() < 1e-9);
         assert!((wall_offset_for(t, f64::NAN) - 4.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn media_pts_freezes_on_stall() {
+        use std::time::Duration;
+        let gap_limit = Duration::from_millis(350);
+        let zero = Duration::ZERO;
+
+        // 正常帧节奏：gap 小于阈值，不产生欠载停顿，pts 随墙钟推进。
+        let (p1, s1) = media_pts(0.0, Duration::from_millis(100), zero, zero,
+                                 Duration::from_millis(33), gap_limit, 1.0);
+        assert!((p1 - 0.1).abs() < 1e-9, "正常推进 pts={}", p1);
+        assert_eq!(s1, zero, "正常帧不应产生欠载");
+
+        // 欠载：两帧间隔 3s（网络慢卡住），只算阈值内的 350ms，其余 2.65s 冻结。
+        let (p2, s2) = media_pts(0.0, Duration::from_millis(3000), zero, zero,
+                                 Duration::from_millis(3000), gap_limit, 1.0);
+        assert_eq!(s2, Duration::from_millis(2650), "应冻结超出阈值的停顿");
+        assert!((p2 - 0.35).abs() < 1e-9, "欠载时 pts 只推进阈值内部分: {}", p2);
+
+        // 欠载累计跨多帧：第二次大间隔继续累加，且逐帧累积一致。
+        let (p3, s3) = media_pts(0.0, Duration::from_millis(6000), zero,
+                                 Duration::from_millis(2650),
+                                 Duration::from_millis(3000), gap_limit, 1.0);
+        assert_eq!(s3, Duration::from_millis(5300));
+        assert!((p3 - 0.7).abs() < 1e-9, "多帧欠载累计: {}", p3);
+
+        // 暂停与欠载同时扣除，互不重复。
+        let (p4, _) = media_pts(5.0, Duration::from_millis(4000),
+                                Duration::from_millis(1000), zero,
+                                Duration::from_millis(3000), gap_limit, 1.0);
+        // elapsed=4s - paused=1s - stall=2.65s = 0.35s → seek 5 + 0.35
+        assert!((p4 - 5.35).abs() < 1e-9, "暂停+欠载联合扣除: {}", p4);
+
+        // seek 起点 + 变速：欠载冻结后仍按 rate 缩放。
+        let (p5, _) = media_pts(10.0, Duration::from_millis(3000), zero, zero,
+                                Duration::from_millis(3000), gap_limit, 2.0);
+        assert!((p5 - 10.7).abs() < 1e-9, "seek+变速: {}", p5);
     }
 
     #[test]
