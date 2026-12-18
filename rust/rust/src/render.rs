@@ -1362,7 +1362,10 @@ impl Renderer {
             }
             // video 原语：ffmpeg 解码的当前帧，contain 缩放 + 圆角裁剪；
             // 新帧序号变化触发重上传（同帧不重传）。
-            if let Some(vf) = &s.video {
+            // 轻量路径关键：不依赖 emit 时快照进 DisplayList 的 s.video（display 复用
+            // 时会停留在旧帧），而是按 video_id 现场取解码线程的最新帧。配合 prepare
+            // 里视频新帧不置 frame_dirty，实现「只刷新视频纹理、不全量重建场景」。
+            if !s.video_id.is_empty() {
                 let logical = {
                     use std::collections::hash_map::DefaultHasher;
                     use std::hash::{Hash, Hasher};
@@ -1370,6 +1373,10 @@ impl Renderer {
                     s.video_id.hash(&mut h);
                     h.finish()
                 };
+                let live = crate::video::frame(&s.video_id)
+                    .map(std::sync::Arc::new)
+                    .or_else(|| s.video.clone());
+                if let Some(vf) = live {
                 let content = logical ^ crate::video::frame_seq().rotate_left(1);
                 let id = self.ensure_tex(
                     &mut f,
@@ -1386,6 +1393,7 @@ impl Renderer {
                 if dst[2] > 0.0 && dst[3] > 0.0 {
                     used_keys.push(content);
                     f.tex(dst, clip, id, uv, draw_radius, 1.0);
+                }
                 }
             }
             // canvas 原语：v2 位图命令流优先（持久位图 + 变换/混合/局部擦除），
@@ -1627,11 +1635,16 @@ impl Renderer {
         // 周期动画（blink）无外部事件唤醒：即使 transition 静止、frame_dirty=false，
         // 也必须把 animating 置位，让本帧进入 apply/重绘路径逐帧采样 opacity。
         let animating = self.animator.is_active() || crate::style::tree_has_animation(scene);
-        // video 新帧：解码线程独立推进帧序号，变化则强制重算（重画当前帧）。
+        // video 新帧：解码线程独立推进帧序号。关键优化——视频新帧不置 frame_dirty，
+        // 避免为一只视频帧全量重建场景树（scene.clone + Taffy 布局 + DisplayList
+        // 编译 + 文本整形），VidPeek 这类 300+ 节点页面每帧全量重建会把 CPU 吃满。
+        // 视频纹理在 build_gpu_frame 里按 frame_seq 做 content key、并按 video_id
+        // 现场取最新帧数据（见下方 video 分支），因此只要本帧调用了 build_gpu_frame
+        // 就会自动刷新画面；播放中 needs_continuous_redraw() 恒 true 保证每帧 prepare，
+        // 静止/暂停场景由 gx_window_draw 的 Wake 驱动单次重绘，画面都不会停在旧帧。
         let vseq = crate::video::frame_seq();
         if vseq != self.video_frame_seq {
             self.video_frame_seq = vseq;
-            self.frame_dirty = true;
         }
         // 滚动条淡入淡出：在 need_rebuild 判断之前基于当前时间推进 alpha。
         // 位置信号取上一帧 display 的首个滚动条（静止帧即最新滚动位置）。

@@ -444,6 +444,9 @@ fn spawn_decode(
         let frame_size = (w * h * 4) as usize;
         let mut buf = vec![0u8; frame_size];
         let mut idx = 0u64;
+        // -ss 起点：ffmpeg 从 seek 秒开始解码，但输出帧时间戳从 0 重新计；
+        // 对外报告的媒体时间（进度条/state）要加回这个起点，才与实际画面一致。
+        let seek_start: f64 = spec.seek.parse::<f64>().unwrap_or(0.0_f64).max(0.0_f64);
         let mut last_time = Instant::now();
         let mut play_start: Option<Instant> = None; // 首帧时刻：按 pts 对齐墙钟节流
         loop {
@@ -464,12 +467,14 @@ fn spawn_decode(
             if play_start.is_none() {
                 play_start = Some(Instant::now());
             }
-            let pts = idx as f64 / fps; // 媒体时间：对外 pts/进度条/state 都用这个
+            let rel_pts = idx as f64 / fps; // 相对解码起点的播放时间（墙钟节流用）
+            let pts = seek_start + rel_pts; // 媒体时间：对外 pts/进度条/state 含 -ss 起点
             idx += 1;
             // 速率：rate=2 快放（墙钟半秒推进 1 秒媒体），rate=0.5 慢放。
-            // 墙钟目标 = 起点 + 媒体时间/rate；实时读共享 rate 支持运行时调速。
+            // 墙钟目标 = 起点 + 相对时间/rate；实时读共享 rate 支持运行时调速。
+            // 注意墙钟节流必须用 rel_pts（从 0 起），否则 seek 到 30s 后首帧要等 30s 墙钟。
             let r = *rate.read().unwrap();
-            let wall_offset = wall_offset_for(pts, r);
+            let wall_offset = wall_offset_for(rel_pts, r);
 
             // 按真实时间节流（兜底）：即使 ffmpeg 吐帧偏快，front 也只在对应墙钟
             // 时刻更新，避免播放"快放"。-re 通常已对齐，此处补突发 + 实现变速。
