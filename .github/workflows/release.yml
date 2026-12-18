@@ -182,9 +182,22 @@ jobs:
 
       - name: 校验桌面平台资产
         run: |
+          # 个别平台 runner 拿不到（如 macOS arm64 容量限制）不应阻断其它平台发布。
+          # 消费方（vidpeek 等）主要依赖 Windows/Linux 桌面产物；只要至少有一个
+          # 桌面平台资产就绪就继续发布，缺失的平台仅告警并保留 release 上的旧版本。
+          found=0
           for f in gxbackend-rust-windows-x86_64 gxbackend-rust-linux-x86_64 gxbackend-rust-macos-aarch64; do
-            [ -f "dist/$f.tar.gz" ] || { echo "缺少 $f.tar.gz，桌面资产不全，不发布"; exit 1; }
+            if [ -f "dist/$f.tar.gz" ]; then
+              echo "✓ $f.tar.gz"
+              found=1
+            else
+              echo "⚠ 缺少 $f.tar.gz（该平台 runner 未就绪，跳过，保留 release 旧版本）"
+            fi
           done
+          if [ "$found" -eq 0 ]; then
+            echo "没有任何桌面平台资产，跳过发布"
+            exit 1
+          fi
           ls -la dist/
           (cd dist && sha256sum *.tar.gz > checksums.txt)
 
