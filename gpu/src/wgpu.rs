@@ -275,62 +275,88 @@ impl QuadGpu {
     /// 上传/更新纹理（按 id + key 去重；内容未变时跳过 GPU 拷贝）。
     pub fn sync_textures(&mut self, frame: &GpuFrame) {
         for up in &frame.uploads {
+            let w = up.w.max(1);
+            let h = up.h.max(1);
+            let size = wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 };
+            let need = (w * h * 4) as usize;
+
+            // 内容未变：跳过（静止帧的 canvas/图片命中这里）。
             if self.textures.get(&up.id).map(|(_, _, k, _, _, _)| *k == up.key).unwrap_or(false) {
                 continue;
             }
-            let size = wgpu::Extent3d {
-                width: up.w.max(1),
-                height: up.h.max(1),
-                depth_or_array_layers: 1,
-            };
-            let tex = self.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("gx-tex"),
-                size,
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-            });
+
+            // 关键性能路径：视频帧的 content key 每帧都变（frame_seq 递增），
+            // 旧实现每帧 create_texture + create_view + create_bind_group + to_vec
+            // 深拷整帧，再淘汰旧纹理——1080p@30fps 就是每秒 30 次纹理对象重建
+            // + 近 1GB/s 内存拷贝，集显/软件渲染上直接卡成"一帧一帧"。
+            // 正确做法：同 id 且尺寸未变时复用已有 texture/bindgroup，只 write_texture
+            // 更新像素。wgpu 的 write_texture 会把数据 memcpy 进 staging buffer，
+            // 因此直接传 &up.data[..need] 切片，省掉中间的 Vec 深拷贝。
+            let reusable = self
+                .textures
+                .get(&up.id)
+                .map(|(_, _, _, tw, th, _)| *tw == w as f32 && *th == h as f32)
+                .unwrap_or(false);
+            if !reusable {
+                // 首次出现或尺寸变化：新建 texture + view + bindgroup。
+                let tex = self.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("gx-tex"),
+                    size,
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    view_formats: &[],
+                });
+                let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+                let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("gx-tex-bind"),
+                    layout: &self.tex_bgl,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                        wgpu::BindGroupEntry { binding: 2, resource: self.screen_buf.as_entire_binding() },
+                    ],
+                });
+                self.textures.insert(
+                    up.id,
+                    (tex, bind, up.key, w as f32, h as f32, if up.premul { 1.0 } else { 0.0 }),
+                );
+            }
+
+            // 取（新建或复用的）texture 引用更新像素 + key。
+            let tex = &self.textures.get(&up.id).unwrap().0;
             // 数据不足时按零填充对齐（防御性：协议保证 w*h*4）。
-            let need = (up.w.max(1) * up.h.max(1) * 4) as usize;
-            let data: Vec<u8> = if up.data.len() >= need {
-                (*up.data)[..need].to_vec()
+            // 复用路径直接切片零拷贝；不足的异常帧才分配补齐。
+            let padded: Vec<u8>;
+            let data: &[u8] = if up.data.len() >= need {
+                &up.data[..need]
             } else {
-                let mut d = (*up.data).clone();
-                d.resize(need, 0);
-                d
+                padded = {
+                    let mut d = Vec::with_capacity(need);
+                    d.extend_from_slice(&up.data);
+                    d.resize(need, 0);
+                    d
+                };
+                &padded
             };
             self.queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
-                    texture: &tex,
+                    texture: tex,
                     mip_level: 0,
                     origin: wgpu::Origin3d::ZERO,
                     aspect: wgpu::TextureAspect::All,
                 },
-                &data,
+                data,
                 wgpu::TexelCopyBufferLayout {
                     offset: 0,
-                    bytes_per_row: Some(up.w.max(1) * 4),
-                    rows_per_image: Some(up.h.max(1)),
+                    bytes_per_row: Some(w * 4),
+                    rows_per_image: Some(h),
                 },
                 size,
             );
-            let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
-            let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("gx-tex-bind"),
-                layout: &self.tex_bgl,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
-                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
-                    wgpu::BindGroupEntry { binding: 2, resource: self.screen_buf.as_entire_binding() },
-                ],
-            });
-            self.textures.insert(
-                up.id,
-                (tex, bind, up.key, up.w.max(1) as f32, up.h.max(1) as f32, if up.premul { 1.0 } else { 0.0 }),
-            );
+            self.textures.get_mut(&up.id).unwrap().2 = up.key;
         }
         // P3-7：淘汰本帧不再引用的纹理，避免 canvas 换 id / 视频切源 / 图片
         // 列表滚动时旧纹理永久占显存。活跃集 = 本帧 uploads ∪ prims 中 Tex.id
@@ -1770,8 +1796,22 @@ mod tests {
             data: std::sync::Arc::new(vec![0u8; 4 * 4 * 4]),
             premul: true,
         });
-        gpu.sync_textures(&f2); // key 变化触发重建
+        gpu.sync_textures(&f2); // key 变化：同 id 同尺寸应复用 texture，仅更新 key
+        assert_eq!(gpu.textures.len(), 1, "key 变化不该新增 texture 条目");
+        assert_eq!(gpu.textures[&1].2, 8, "key 必须更新为新值");
+        assert_eq!((gpu.textures[&1].3, gpu.textures[&1].4), (4.0, 4.0), "尺寸不变");
+
+        // 尺寸变化：必须重建（尺寸字段更新），且仍只有 1 个条目。
+        let mut f3 = GpuFrame::new(4, 4, [0.0; 4]);
+        f3.uploads.push(TexUpload {
+            id: 1, key: 9, w: 2, h: 2,
+            data: std::sync::Arc::new(vec![0u8; 2 * 2 * 4]),
+            premul: true,
+        });
+        gpu.sync_textures(&f3);
         assert_eq!(gpu.textures.len(), 1);
+        assert_eq!(gpu.textures[&1].2, 9);
+        assert_eq!((gpu.textures[&1].3, gpu.textures[&1].4), (2.0, 2.0), "尺寸变化须重建并记录新尺寸");
     }
 
     #[test]
