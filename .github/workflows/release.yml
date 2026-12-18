@@ -209,12 +209,13 @@ jobs:
           if [[ "$GITHUB_REF" == refs/tags/rust-v* ]]; then
             TAG="${GITHUB_REF#refs/tags/}"
             gh release create "$TAG" dist/* --title "$TAG" --notes "gxbackend_rust 多平台预编译静态库（${TAG}）：桌面三平台 + Android arm64/x86_64" --repo "$GITHUB_REPOSITORY"
-          else
-            # 手动触发：滚动更新 rust-prebuilt，旧资源 --clobber 覆盖
-            gh release view rust-prebuilt --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
-              || gh release create rust-prebuilt --title "gxbackend_rust 预编译静态库（滚动更新）" \
-                   --notes "桌面三平台 + Android arm64/x86_64 的 libgxbackend_rust 静态库。解包：tar xz -C <gox-backend 检出目录>。桌面落位 rust/rust/target/release/；Android 落位 rust/rust/target/<triple>/release/（aarch64-linux-android 或 x86_64-linux-android）。已剥离 LTO section，可直接被 Go cgo 链接。" \
-                   --repo "$GITHUB_REPOSITORY"
-            gh release upload rust-prebuilt dist/* --clobber --repo "$GITHUB_REPOSITORY"
           fi
+          # 无论 tag 还是手动触发，都滚动更新 rust-prebuilt：
+          # vidpeek 等消费方的发布 CI 从 rust-prebuilt 下载静态库，若 tag 发布
+          # 只创建新 release 而不更新滚动 tag，修复就到不了消费方手上。
+          gh release view rust-prebuilt --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+            || gh release create rust-prebuilt --title "gxbackend_rust 预编译静态库（滚动更新）" \
+                 --notes "桌面三平台 + Android arm64/x86_64 的 libgxbackend_rust 静态库。解包：tar xz -C <gox-backend 检出目录>。桌面落位 rust/rust/target/release/；Android 落位 rust/rust/target/<triple>/release/（aarch64-linux-android 或 x86_64-linux-android）。已剥离 LTO section，可直接被 Go cgo 链接。" \
+                 --repo "$GITHUB_REPOSITORY"
+          gh release upload rust-prebuilt dist/* --clobber --repo "$GITHUB_REPOSITORY"
           gh release view rust-prebuilt --repo "$GITHUB_REPOSITORY" 2>/dev/null || true
