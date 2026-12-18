@@ -448,61 +448,79 @@ fn spawn_decode(
         // 对外报告的媒体时间（进度条/state）要加回这个起点，才与实际画面一致。
         let seek_start: f64 = spec.seek.parse::<f64>().unwrap_or(0.0_f64).max(0.0_f64);
         let mut last_time = Instant::now();
-        let mut play_start: Option<Instant> = None; // 首帧时刻：按 pts 对齐墙钟节流
+        let mut play_start: Option<Instant> = None; // 首帧墙钟时刻：媒体时间的唯一基准
+        let mut paused_total = Duration::ZERO;      // 累计暂停墙钟时长
+        let mut pause_mark: Option<Instant> = None; // 本轮暂停起点
         loop {
             if *stop.read().unwrap() {
                 break;
             }
+            // 暂停时不读 stdout：管道背压让 ffmpeg 自然挂起解码，恢复后从暂停点
+            // 继续。旧实现暂停期间照读并丢弃帧，恢复后画面跳到暂停之后的时刻，
+            // 与音频对不上，是"暂停后再播音画不同步"的来源。
+            if *paused.read().unwrap() {
+                if pause_mark.is_none() {
+                    pause_mark = Some(Instant::now());
+                }
+                std::thread::sleep(Duration::from_millis(20));
+                continue;
+            }
+            if let Some(m) = pause_mark.take() {
+                paused_total += m.elapsed();
+            }
             let mut filled = 0usize;
             while filled < frame_size {
                 match stdout.read(&mut buf[filled..]) {
-                    Ok(0) => break,
+                    Ok(0) => { filled = 0; break; }
                     Ok(n) => filled += n,
-                    Err(_) => break,
+                    Err(_) => { filled = 0; break; }
                 }
             }
             if filled < frame_size {
                 break;
             }
+            let now = Instant::now();
             if play_start.is_none() {
-                play_start = Some(Instant::now());
+                play_start = Some(now);
             }
-            let rel_pts = idx as f64 / fps; // 相对解码起点的播放时间（墙钟节流用）
-            let pts = seek_start + rel_pts; // 媒体时间：对外 pts/进度条/state 含 -ss 起点
-            idx += 1;
-            // 速率：rate=2 快放（墙钟半秒推进 1 秒媒体），rate=0.5 慢放。
-            // 墙钟目标 = 起点 + 相对时间/rate；实时读共享 rate 支持运行时调速。
-            // 注意墙钟节流必须用 rel_pts（从 0 起），否则 seek 到 30s 后首帧要等 30s 墙钟。
+            let start = play_start.unwrap();
             let r = *rate.read().unwrap();
-            let wall_offset = wall_offset_for(rel_pts, r);
+            // 媒体时间统一走墙钟：seek_start + (now - 首帧 - 暂停累计) * rate。
+            // 与 audio.rs 的 current_time_inner 完全同构——进度条和声音用同一把尺子。
+            // 旧实现用 idx/fps：网络流/可变帧率的 fps 探测常不准，进度条会漂移，
+            // 且与音频墙钟分家，直接表现为进度不走 + 音画不同步。
+            let played = now
+                .saturating_duration_since(start)
+                .saturating_sub(paused_total);
+            let pts = seek_start + played.as_secs_f64() * r;
 
-            // 按真实时间节流（兜底）：即使 ffmpeg 吐帧偏快，front 也只在对应墙钟
-            // 时刻更新，避免播放"快放"。-re 通常已对齐，此处补突发 + 实现变速。
-            if let Some(start) = play_start {
-                let target = start + Duration::from_secs_f64(wall_offset);
-                let now = Instant::now();
-                if now < target {
-                    std::thread::sleep(target - now);
+            // 呈现节流：rate≈1 时 ffmpeg -re 已按源时间戳节拍吐帧，再按 idx/fps
+            // sleep 就是双重节流，fps 探测偏差会直接变成"一卡一卡"，故此时不 sleep。
+            // 变速时 -re 被移除、ffmpeg 全速吐帧，用 idx/fps 尽力把帧铺到墙钟上。
+            if (r - 1.0).abs() > f64::EPSILON {
+                let target = start
+                    + paused_total
+                    + Duration::from_secs_f64(wall_offset_for(idx as f64 / fps, r));
+                if let Some(wait) = target.checked_duration_since(now) {
+                    std::thread::sleep(wait);
                 }
             }
+            idx += 1;
             if *stop.read().unwrap() {
                 break;
             }
-            if !*paused.read().unwrap() {
-                // 把 buf 直接移进 Arc（零拷贝），再为下一帧分配新缓冲。
-                // 旧做法 buf.clone() 每帧深拷贝整帧，是播放卡顿主因。
-                let data = std::sync::Arc::new(std::mem::replace(
-                    &mut buf,
-                    vec![0u8; frame_size],
-                ));
-                *frame.write().unwrap() = Some(VideoFrame {
-                    data,
-                    w,
-                    h,
-                    pts,
-                });
-                bump_seq();
-            }
+            // 把 buf 直接移进 Arc（零拷贝），再为下一帧分配新缓冲。
+            let data = std::sync::Arc::new(std::mem::replace(
+                &mut buf,
+                vec![0u8; frame_size],
+            ));
+            *frame.write().unwrap() = Some(VideoFrame {
+                data,
+                w,
+                h,
+                pts,
+            });
+            bump_seq();
             if last_time.elapsed() >= Duration::from_millis(250) {
                 last_time = Instant::now();
                 events.lock().unwrap().push(VideoEvent {
