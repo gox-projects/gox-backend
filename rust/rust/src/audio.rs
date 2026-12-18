@@ -16,6 +16,19 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
 
+/// Windows 上启动 ffmpeg 不弹 CMD 黑框（CREATE_NO_WINDOW）。非 Windows 空操作。
+fn no_window_cmd(bin: &str) -> Command {
+    let mut cmd = Command::new(bin);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = &mut cmd;
+    cmd
+}
+
 /// 播放器回传给宿主的事件。
 #[derive(Clone, Debug)]
 pub struct AudioEvent {
@@ -101,16 +114,27 @@ fn ffmpeg_bin() -> String {
 
 /// 平台音频输出参数：ffmpeg 输出格式 + 设备名。
 /// 返回 (format, device)；无平台匹配时回退 ("", "")——调用方据此降级。
+///
+/// Windows：ffmpeg 9.x 预编译版已移除 wasapi/dsound 输出设备，`-f wasapi`
+/// 会直接失败。改用 `-f s16le pipe:1` 让 ffmpeg 解码出 PCM，由
+/// audio_output_win（winmm waveOut）播放。format="s16le" 是这一路的标记。
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub fn platform_output() -> (&'static str, &'static str) {
     #[cfg(target_os = "linux")]
     { ("pulse", "default") }
     #[cfg(target_os = "macos")]
     { ("coreaudio", "default") }
     #[cfg(target_os = "windows")]
-    { ("wasapi", "default") }
+    { ("s16le", "") }
     #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     { ("", "") }
 }
+
+/// 是否走 PCM-to-stdout 播放路径（Windows waveOut）。
+#[cfg(target_os = "windows")]
+fn is_pcm_mode(format: &str) -> bool { format == "s16le" }
+#[cfg(not(target_os = "windows"))]
+fn is_pcm_mode(_format: &str) -> bool { false }
 
 /// 组装 ffmpeg 播放参数（纯函数，便于单测）。
 /// seek>0 用 -ss；loop 用 -stream_loop -1；muted 用 -an；volume 用 -af volume；
@@ -148,12 +172,22 @@ pub fn build_play_args(spec: &AudioSpec, format: &str, device: &str) -> Vec<Stri
                 filters.push(format!("atempo={:.3}", r));
             }
         }
-        if !filters.is_empty() {
-            args.push("-af".into());
-            args.push(filters.join(","));
-        }
+    if !filters.is_empty() {
+        args.push("-af".into());
+        args.push(filters.join(","));
     }
-    if !format.is_empty() {
+    }
+    if is_pcm_mode(format) {
+        // Windows：输出 s16le PCM 到 stdout，由 waveOut 播放。
+        // 固定 44.1kHz 立体声，与 audio_output_win 的 WAVEFORMATEX 一致。
+        args.push("-ar".into());
+        args.push("44100".into());
+        args.push("-ac".into());
+        args.push("2".into());
+        args.push("-f".into());
+        args.push("s16le".into());
+        args.push("pipe:1".into());
+    } else if !format.is_empty() {
         args.push("-f".into());
         args.push(format.into());
         args.push(device.into());
@@ -169,7 +203,7 @@ pub fn build_play_args(spec: &AudioSpec, format: &str, device: &str) -> Vec<Stri
 /// ffprobe 读时长。
 fn probe_duration(bin: &str, src: &str) -> f64 {
     let probe_bin = bin.replacen("ffmpeg", "ffprobe", 1);
-    Command::new(&probe_bin)
+    no_window_cmd(&probe_bin)
         .args(["-v", "error", "-show_entries", "format=duration",
                "-of", "default=nw=1:nk=1", src])
         .output()
@@ -300,10 +334,11 @@ fn spawn_play(
         });
     }
     let args = build_play_args(&spec, format, device);
-    let result = Command::new(&bin)
+    let pcm_mode = is_pcm_mode(format);
+    let result = no_window_cmd(&bin)
         .args(&args)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(if pcm_mode { Stdio::piped() } else { Stdio::null() })
         .stderr(Stdio::null())
         .spawn();
     let mut child = match result {
@@ -315,6 +350,26 @@ fn spawn_play(
             return;
         }
     };
+    // Windows PCM 路径：把 ffmpeg 的 stdout（s16le）交给 waveOut 播放线程。
+    #[cfg(target_os = "windows")]
+    if pcm_mode {
+        if let Some(stdout) = child.stdout.take() {
+            let ev = events.clone();
+            let nid = node_id.clone();
+            let stop_w = stop.clone();
+            std::thread::spawn(move || {
+                let mut src = stdout;
+                if let Err(e) = crate::audio_output_win::play_pcm(&mut src, &stop_w) {
+                    ev.lock().unwrap().push(AudioEvent {
+                        node_id: nid, kind: "audiostate".into(), text: "error".into(),
+                    });
+                    let _ = e;
+                }
+            });
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = pcm_mode;
     let paused_snapshot = *paused.read().unwrap();
     *child_slot.lock().unwrap() = Some(child);
     if !paused_snapshot {

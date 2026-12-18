@@ -631,6 +631,107 @@ fn underline_shape(x: f32, baseline_y: f32, width: f32, font_size: f32, color: (
     }
 }
 
+/// 单个节点的滚动相关元数据（overflow / class），供滚轮路由按 nid 查询。
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ScrollNodeMeta {
+    pub(crate) overflow: String,
+    pub(crate) class: String,
+}
+
+/// 递归收集场景树里每个 nid 的滚动元数据与父链接。
+/// `parent[nid] = 父 nid`（根节点父为 0）。纯函数式的遍历，便于滚轮路由
+/// 在不持有 scene 借用时判定祖先关系。
+pub(crate) fn collect_scroll_meta(
+    node: &crate::scene::SceneNode,
+    parent_nid: u64,
+    meta: &mut std::collections::HashMap<u64, ScrollNodeMeta>,
+    parent: &mut std::collections::HashMap<u64, u64>,
+) {
+    meta.insert(
+        node.nid,
+        ScrollNodeMeta {
+            overflow: node
+                .props
+                .get("overflow")
+                .map(|s| s.trim().to_ascii_lowercase())
+                .unwrap_or_default(),
+            class: node.props.get("class").cloned().unwrap_or_default(),
+        },
+    );
+    parent.insert(node.nid, parent_nid);
+    for c in &node.children {
+        collect_scroll_meta(c, node.nid, meta, parent);
+    }
+}
+
+/// 由全节点布局盒判定光标下最近的可滚动容器，并算出最大滚动量。
+///
+/// `boxes` 为 (x, y, w, h, nid) 的**未滚动布局坐标**（node_boxes），
+/// `meta` / `parent` 由 `collect_scroll_meta` 收集。返回
+/// `(container_nid, box_y, box_h, max_scroll)`。
+///
+/// 关键：命中判定用 node_boxes 而非 hitboxes——overflow 容器多是无 `on*` 事件
+/// 的 div，根本没有 hitbox；旧实现靠 hitbox 找容器永远失败，滚轮无反应。
+pub(crate) fn scroll_geometry_from_boxes(
+    boxes: &[(f32, f32, f32, f32, u64)],
+    meta: &std::collections::HashMap<u64, ScrollNodeMeta>,
+    parent: &std::collections::HashMap<u64, u64>,
+    x: f32,
+    y: f32,
+) -> Option<(u64, f32, f32, f32)> {
+    // 1) 光标下所有可滚动容器中，取面积最小者（最内层）。
+    let mut best: Option<(f32, u64, f32, f32, f32, f32)> = None; // area,nid,x,y,w,h
+    for &(bx, by, bw, bh, nid) in boxes {
+        if bw <= 0.0 || bh <= 0.0 {
+            continue;
+        }
+        if x < bx || x > bx + bw || y < by || y > by + bh {
+            continue;
+        }
+        let m = match meta.get(&nid) {
+            Some(m) => m,
+            None => continue,
+        };
+        if m.overflow != "auto" && m.overflow != "scroll" {
+            continue;
+        }
+        // 编辑器滚动走 Go 翻译层（EditorScrollLines 信号），不在此处理。
+        if m.class.contains("gx-editor") {
+            continue;
+        }
+        let area = bw * bh;
+        if best.map_or(true, |(ba, _, _, _, _, _)| area < ba) {
+            best = Some((area, nid, bx, by, bw, bh));
+        }
+    }
+    let (_, container_nid, bx, by, bw, bh) = best?;
+    // 2) 内容总高：容器子树内所有节点盒的最大底边（node_boxes 未施加滚动偏移）。
+    let is_descendant = |nid: u64| -> bool {
+        let mut cur = nid;
+        let mut guard = 0usize;
+        while cur != 0 && guard < 4096 {
+            if cur == container_nid {
+                return true;
+            }
+            cur = parent.get(&cur).copied().unwrap_or(0);
+            guard += 1;
+        }
+        false
+    };
+    let mut max_bottom = by + bh;
+    for &(nx, ny, nw, nh, nid) in boxes {
+        if nw <= 0.0 || nh <= 0.0 || nid == container_nid {
+            continue;
+        }
+        if is_descendant(nid) && ny + nh > max_bottom {
+            max_bottom = ny + nh;
+        }
+    }
+    let max_scroll = (max_bottom - by - bh).max(0.0);
+    let _ = bx;
+    Some((container_nid, by, bh, max_scroll))
+}
+
 /// 苹果风格滚动条的几何（overlay，不占布局；画在容器右内侧）。
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ScrollBar {

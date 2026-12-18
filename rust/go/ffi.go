@@ -10,7 +10,11 @@ package rustbackend
 #cgo linux,!android pkg-config: gtk+-3.0
 #cgo linux,!android LDFLAGS: -L${SRCDIR}/../rust/target/release -lgxbackend_rust -lpthread -ldl -lm
 #cgo darwin,!android LDFLAGS: -L${SRCDIR}/../rust/target/release -lgxbackend_rust -lpthread -lm
-#cgo windows LDFLAGS: -L${SRCDIR}/../rust/target/release -lgxbackend_rust -lpthread -lm
+// -lwinmm：Windows 音频改用 waveOut（src/audio_output_win.rs）播放 ffmpeg
+// 解码出的 s16le PCM；新版 ffmpeg 已移除 wasapi 输出设备，故直连系统 winmm。
+// -limm32/-ldwmapi/-lntdll：gnu target 编译的 Rust std 引用了 Imm/Dwm/Nt 系列系统符号，
+// 需显式链接（msvc target 下由 CRT 隐含带入，gnu target 必须显式声明）。
+#cgo windows LDFLAGS: -L${SRCDIR}/../rust/target/release -lgxbackend_rust -lpthread -lm -lwinmm -limm32 -ldwmapi -lntdll
 #cgo android LDFLAGS: -lgxbackend_rust -ldl -lm -llog -landroid
 #cgo android,arm64 LDFLAGS: -L${SRCDIR}/../../rust/rust/target/aarch64-linux-android/release
 #cgo android,amd64 LDFLAGS: -L${SRCDIR}/../../rust/rust/target/x86_64-linux-android/release

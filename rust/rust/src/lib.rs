@@ -53,6 +53,8 @@ mod text_input;
 mod util;
 mod video;
 mod audio;
+#[cfg(target_os = "windows")]
+mod audio_output_win;
 mod wrap;
 // 平台 SurfaceProvider（阶段 5/6）：由外部宿主（NDK/JNI、iOS 工程、浏览器
 // JS glue）构造与消费，本 crate 内部（除测试）不构造——抑制 dead_code。

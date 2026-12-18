@@ -31,9 +31,12 @@ fn no_window_cmd(bin: &str) -> Command {
 }
 
 /// 一帧 RGBA8888 解码结果。
+/// data 用 Arc 共享：解码线程写一次，frame()/paint/render 全程只克隆 Arc 指针，
+/// 不再每帧深拷贝整帧（1080p≈8MB ×3 次/帧）。1080p@30fps 省下近 1GB/s 内存带宽，
+/// 这是播放卡顿的主因之一。
 #[derive(Clone)]
 pub struct VideoFrame {
-    pub data: Vec<u8>,
+    pub data: std::sync::Arc<Vec<u8>>,
     pub w: u32,
     pub h: u32,
     pub pts: f64,
@@ -481,8 +484,14 @@ fn spawn_decode(
                 break;
             }
             if !*paused.read().unwrap() {
+                // 把 buf 直接移进 Arc（零拷贝），再为下一帧分配新缓冲。
+                // 旧做法 buf.clone() 每帧深拷贝整帧，是播放卡顿主因。
+                let data = std::sync::Arc::new(std::mem::replace(
+                    &mut buf,
+                    vec![0u8; frame_size],
+                ));
                 *frame.write().unwrap() = Some(VideoFrame {
-                    data: buf.clone(),
+                    data,
                     w,
                     h,
                     pts,

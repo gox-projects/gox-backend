@@ -73,6 +73,94 @@ fn text_clip_scissor(
 }
 
 #[cfg(test)]
+mod tests_scroll_geometry {
+    use super::*;
+    use crate::paint::{scroll_geometry_from_boxes, ScrollNodeMeta};
+    use std::collections::HashMap;
+
+    fn meta(overflow: &str, class: &str) -> ScrollNodeMeta {
+        ScrollNodeMeta {
+            overflow: overflow.into(),
+            class: class.into(),
+        }
+    }
+
+    /// 复现 vidpeek 剧集区：overflow:auto 容器是无事件的 div（无 hitbox），
+    /// 内含 131 个 chip。光标落在 chip 上必须能找到容器并算出 max_scroll>0。
+    /// 旧实现靠 hitbox 找容器 → 容器无 hitbox → 返回 false 滚不动。
+    #[test]
+    fn eventless_overflow_container_is_scrollable() {
+        // node_boxes: (x,y,w,h,nid)，root=1；容器=2 (overflow:auto, 高 152)；chip=3..
+        let mut boxes: Vec<(f32, f32, f32, f32, u64)> = vec![
+            (0.0, 0.0, 800.0, 600.0, 1),
+            (400.0, 100.0, 360.0, 152.0, 2), // 剧集网格容器，可视高 152
+        ];
+        // 30 行 chip，每行高 30 → 内容高 ~900，远超 152。
+        for i in 0..30 {
+            boxes.push((400.0, 100.0 + i as f32 * 30.0, 60.0, 30.0, 10 + i as u64));
+        }
+        let mut m = HashMap::new();
+        m.insert(1u64, meta("visible", ""));
+        m.insert(2u64, meta("auto", "")); // 无 class gx-editor，无 on* 事件
+        for i in 0..30 {
+            m.insert(10 + i as u64, meta("visible", ""));
+        }
+        let mut p = HashMap::new();
+        p.insert(1u64, 0u64);
+        p.insert(2u64, 1u64);
+        for i in 0..30 {
+            p.insert(10 + i as u64, 2u64);
+        }
+        // 光标落在容器内的一个 chip 上
+        let got = scroll_geometry_from_boxes(&boxes, &m, &p, 430.0, 250.0);
+        assert!(got.is_some(), "无事件 overflow 容器应能被识别为滚动目标");
+        let (nid, _by, bh, max_scroll) = got.unwrap();
+        assert_eq!(nid, 2, "应命中内层剧集容器");
+        assert!((bh - 152.0).abs() < 0.01);
+        assert!(max_scroll > 0.0, "内容 900 高应可滚动，max_scroll={max_scroll}");
+    }
+
+    /// 嵌套滚动容器取最内层（面积最小）：光标同时在右栏与剧集网格内。
+    #[test]
+    fn innermost_scroll_container_wins() {
+        let boxes: Vec<(f32, f32, f32, f32, u64)> = vec![
+            (0.0, 0.0, 800.0, 600.0, 1),
+            (400.0, 0.0, 360.0, 600.0, 2),   // 右栏 overflow:auto
+            (400.0, 100.0, 360.0, 152.0, 3), // 剧集网格 overflow:auto
+            (400.0, 100.0, 60.0, 30.0, 10),  // chip
+        ];
+        let mut m = HashMap::new();
+        m.insert(1u64, meta("visible", ""));
+        m.insert(2u64, meta("auto", ""));
+        m.insert(3u64, meta("auto", ""));
+        m.insert(10u64, meta("visible", ""));
+        let mut p = HashMap::new();
+        p.insert(1u64, 0);
+        p.insert(2u64, 1);
+        p.insert(3u64, 2);
+        p.insert(10u64, 3);
+        let (nid, _, _, _) = scroll_geometry_from_boxes(&boxes, &m, &p, 430.0, 120.0).unwrap();
+        assert_eq!(nid, 3, "应取最内层剧集网格容器");
+    }
+
+    /// 编辑器区（class gx-editor）不接管，交回 Go 翻译层。
+    #[test]
+    fn editor_container_is_skipped() {
+        let boxes: Vec<(f32, f32, f32, f32, u64)> = vec![
+            (0.0, 0.0, 800.0, 600.0, 1),
+            (0.0, 0.0, 400.0, 600.0, 2),
+        ];
+        let mut m = HashMap::new();
+        m.insert(1u64, meta("visible", ""));
+        m.insert(2u64, meta("auto", "gx-editor"));
+        let mut p = HashMap::new();
+        p.insert(1u64, 0);
+        p.insert(2u64, 1);
+        assert!(scroll_geometry_from_boxes(&boxes, &m, &p, 100.0, 100.0).is_none());
+    }
+}
+
+#[cfg(test)]
 mod tests_text_clip_scissor {
     use super::text_clip_scissor;
 
@@ -1290,7 +1378,7 @@ impl Renderer {
                     vf.w.max(1),
                     vf.h.max(1),
                     true,
-                    std::sync::Arc::new(vf.data.clone()),
+                    vf.data.clone(), // 已是 Arc<Vec<u8>>，仅增引用计数，零拷贝
                     false,
                 );
                 let (dst, uv) =
@@ -2606,90 +2694,54 @@ impl Renderer {
     }
 
     /// 滚轮路由（渲染端自治，同 web 端浏览器职责）：把 dy*lineH 像素滚进
-    /// 光标下最近的 overflow:auto/scroll 容器（镜像树祖先链查找，scroll-top
-    /// 夹紧写回 + request_redraw）。返回 true 表示已处理（不回传 Go）；
-    /// 光标在编辑器区（class gx-editor，编辑逻辑层信号驱动）或无可滚动容器
-    /// 时返回 false，由 lib.rs 决定是否回传 wheel 事件。
+    /// 光标下最近的 overflow:auto/scroll 容器（scroll-top 夹紧写回 + request_redraw）。
+    /// 返回 true 表示已处理（不回传 Go）；光标在编辑器区（class gx-editor）或无
+    /// 可滚动容器时返回 false，由 lib.rs 决定是否回传 wheel 事件。
+    ///
+    /// 关键修复：容器几何取自 `display.node_boxes`（全节点布局盒，含无事件的
+    /// 静态 div），而非 `display.hitboxes`。hitbox 只为带 `on*` 事件的节点生成，
+    /// 而 overflow:auto 容器通常是无事件 div——旧实现在此 find 失败直接 return
+    /// false，导致剧集区/侧栏滚轮完全无反应。node_boxes 是未施加 scroll 偏移的
+    /// 布局坐标，故内容底边计算无需再加回 cur。
     pub fn scroll_container_at(&mut self, x: f32, y: f32, delta_px: f32) -> bool {
         use crate::scene::SceneNode;
-        let hit = match self.display.hit(x, y) {
-            Some(h) => h,
-            None => return false,
-        };
         let scene = match self.scene.as_ref() {
             Some(s) => s,
             None => return false,
         };
-        // 光标下命中节点的祖先链（含自身，内→外）。
-        let chain = scene.find_ancestors(&hit.4.to_string());
-        // 沿祖先链找最近可滚动容器；编辑器（class 含 gx-editor）不在此处理。
-        let mut container: Option<&SceneNode> = None;
-        for node in &chain {
-            let ov = node
-                .props
-                .get("overflow")
-                .map(|s| s.trim().to_ascii_lowercase());
-            if ov.as_deref() != Some("auto") && ov.as_deref() != Some("scroll") {
-                continue;
-            }
-            if node
-                .props
-                .get("class")
-                .map(|c| c.contains("gx-editor"))
-                .unwrap_or(false)
-            {
-                return false; // 编辑器滚动走 Go 翻译层（EditorScrollLines 信号）
-            }
-            container = Some(node);
-            break;
-        }
-        let Some(container) = container else {
+        // 一次性收集每个 nid 的 (overflow, class) 与父链接，供纯函数判定。
+        let mut meta: std::collections::HashMap<u64, crate::paint::ScrollNodeMeta> =
+            std::collections::HashMap::new();
+        let mut parent: std::collections::HashMap<u64, u64> = std::collections::HashMap::new();
+        collect_scroll_meta(scene, 0, &mut meta, &mut parent);
+        let Some((container_nid, box_y, box_h, max_scroll)) =
+            crate::paint::scroll_geometry_from_boxes(
+                &self.display.node_boxes,
+                &meta,
+                &parent,
+                x,
+                y,
+            )
+        else {
             return false;
         };
-        // 命中框（容器自身盒子，坐标含当前滚动偏移）。
-        let cbox = self
-            .display
-            .hitboxes
-            .iter()
-            .find(|h| h.4 == container.nid)
-            .cloned();
-        let Some(box_rect) = cbox else {
-            return false;
-        };
-        // 内容总高：容器子树内全部命中框的最大底边（含滚动偏移，加回当前值得内容高）。
-        let cur = container
-            .props
-            .get("scroll-top")
+        let cur = scene
+            .find_ancestors(&container_nid.to_string())
+            .into_iter()
+            .next()
+            .and_then(|n| n.props.get("scroll-top"))
             .and_then(|v| v.trim().parse::<f32>().ok())
             .unwrap_or(0.0);
-        let sub_of = |nid: u64| -> bool {
-            scene
-                .find_ancestors(&nid.to_string())
-                .iter()
-                .any(|n| n.nid == container.nid)
-        };
-        let mut max_bottom = box_rect.1 + box_rect.3;
-        for h in &self.display.hitboxes {
-            if sub_of(h.4) && h.1 + h.3 > max_bottom {
-                max_bottom = h.1 + h.3;
-            }
-        }
-        let max_scroll = (max_bottom - box_rect.1 + cur - box_rect.3).max(0.0);
-        let container_nid = container.nid;
-        // 只读借用（chain/scene）到此结束，先取出边界数值再释放，随后安全操作
-        // scroll_flings（可变）与 scene（可变打补丁）。
-        drop(chain);
         drop(scene);
         // 滚动惯性：取或建该容器的物理状态，注入滚轮冲量。时间基准与 animator
         // 共用 anim_origin（秒），保证 tick 与 kick 同一时钟。
         let now_s = self.anim_origin.elapsed().as_secs_f64();
-        let extent = box_rect.3;
         let display = {
             let flings = &mut self.scroll_flings;
             let f = flings
                 .entry(container_nid)
-                .or_insert_with(|| crate::scroll_physics::ScrollFling::new(cur, 0.0, max_scroll, extent, now_s));
-            f.set_bounds(0.0, max_scroll, extent);
+                .or_insert_with(|| crate::scroll_physics::ScrollFling::new(cur, 0.0, max_scroll, box_h, now_s));
+            f.set_bounds(0.0, max_scroll, box_h);
             f.kick(delta_px, now_s);
             f.tick(now_s) // 立即写回显示值（含橡皮筋压缩）
         };
@@ -2701,6 +2753,7 @@ impl Renderer {
         }
         self.frame_dirty = true;
         self.request_redraw();
+        let _ = box_y; // box_y 仅参与内容底边计算；绘制端按 clip 平移。
         true
     }
 
