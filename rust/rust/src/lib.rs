@@ -25,6 +25,7 @@ mod background;
 mod binprotocol;
 mod canvas;
 mod canvas_bitmap;
+mod drag;
 /// 真实字形栅格化 + 字形 Atlas（glyphon 替换 · 阶段 B.2）。
 /// 产出 TexUpload + GlyphPlacement 注入统一绘制序列，不依赖 wgpu/glyphon 主路径。
 mod glyph_atlas;
@@ -888,6 +889,7 @@ fn winit_app_for(backend: &Backend) -> WinitApp {
         passthrough: backend.passthrough.clone(),
         ime_allowed: backend.ime_allowed.clone(),
         ime_cursor: backend.ime_cursor.clone(),
+        drag_machine: drag::DragMachine::new(4.0),
         text_input: text_input::TextInputAdapter::new(),
         win_slot: backend.window.clone(),
         cpu_mode: backend.cpu_mode,
@@ -1007,6 +1009,8 @@ struct WinitApp {
     /// IME 允许标志与候选框锚点（与 Backend 共享）：resumed 创建窗口后应用。
     ime_allowed: Arc<std::sync::atomic::AtomicU8>,
     ime_cursor: Arc<Mutex<(f32, f32, f32, f32)>>,
+    /// 原生拖拽手势状态机：把「按下→移动越阈值→松开」翻译成 HTML5 DnD 事件序列。
+    drag_machine: drag::DragMachine,
     /// 统一文本输入适配器（阶段 3）：IME/键盘事件经它产出语义命令 + 会话信封，
     /// 再转协议事件。仅建模与翻译，不持有权威文本、不实现编辑算法。
     text_input: text_input::TextInputAdapter,
@@ -1493,6 +1497,17 @@ impl winit::application::ApplicationHandler<GxEvent> for WinitApp {
                         w.set_cursor(cursor_icon_for(&shape));
                     }
                 }
+                // 原生拖拽手势：左键按住越过阈值后回投 dragstart，随后每帧 dragover。
+                // 目标节点取当前命中（与 hover 同一命中结果），供业务在 onDragOver 高亮放置位。
+                let drag_target = hit.clone().unwrap_or_default();
+                let sigs = self.drag_machine.pointer_move(x, y, &drag_target);
+                if !sigs.is_empty() {
+                    // 拖拽期间光标切为抓取态，松手后由 active/hover 复位。
+                    if let Some(w) = &self.window {
+                        w.set_cursor(winit::window::CursorIcon::Grabbing);
+                    }
+                    fire_drag_signals(&self.cb, &self.cb_ctx, sigs, x, y);
+                }
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 // 滚轮：统一归一为"行数"（LineDelta 原样；PixelDelta 按行高 20px 折算）。
@@ -1569,6 +1584,9 @@ impl winit::application::ApplicationHandler<GxEvent> for WinitApp {
                     ev.mods = mods;
                     fire(&self.cb, &self.cb_ctx, &ev.to_json());
                 }
+                // 原生拖拽：记录按下起点与命中节点（仅按住时有效；未越过阈值不改变点击语义）。
+                let drag_src = renderer.hit_node_id(x, y).unwrap_or_default();
+                self.drag_machine.pointer_down(x, y, &drag_src);
             }
             WindowEvent::MouseInput {
                 state: ElementState::Released,
@@ -1592,6 +1610,15 @@ impl winit::application::ApplicationHandler<GxEvent> for WinitApp {
                 // 松开：退出 active，回到仅 hover 状态。
                 if renderer.set_active(None) {
                     renderer.request_redraw();
+                }
+                // 原生拖拽结束：越过阈值则回投 drop（命中目标）+ dragend（源），否则仅清理。
+                let drop_target = renderer.hit_node_id(x, y).unwrap_or_default();
+                let sigs = self.drag_machine.pointer_up(x, y, &drop_target);
+                if !sigs.is_empty() {
+                    if let Some(w) = &self.window {
+                        w.set_cursor(cursor_icon_for(""));
+                    }
+                    fire_drag_signals(&self.cb, &self.cb_ctx, sigs, x, y);
                 }
             }
             WindowEvent::CursorLeft { .. } => {
@@ -1869,6 +1896,74 @@ fn fire(cb: &Arc<Mutex<EventCallback>>, ctx: &Arc<Mutex<*mut c_void>>, json: &st
         let c = *ctx.lock().unwrap();
         if let Ok(s) = CString::new(json) {
             f(s.as_ptr(), c);
+        }
+    }
+}
+
+// ---- 原生拖拽 dataTransfer 载荷槽 ----
+// dragstart 回投 Go 后，业务 handler 经 C ABI 把序列化载荷写入此槽；随后的
+// dragover / drop 事件从槽读出并填入 wire 的 data_transfer 字段，形成浏览器式
+// 的「源 setData → 目标 getData」双向会话。桌面应用为单窗口，进程级槽足够；
+// Mutex 保证 Go 回调线程与事件循环线程之间的可见性。
+static DRAG_PAYLOAD: Mutex<String> = Mutex::new(String::new());
+
+/// Go 侧在 onDragStart handler 中调用，写入本次拖拽会话的 dataTransfer 载荷。
+/// 传 NULL / 空串表示清空。
+#[no_mangle]
+pub extern "C" fn gx_drag_set_payload(payload: *const c_char) {ffi_guard!({
+    let s = unsafe { cstr(payload) };
+    *DRAG_PAYLOAD.lock().unwrap() = s;
+})}
+
+/// 读取当前拖拽载荷（诊断/测试/离屏录制往返验证用）。
+/// 返回值是 malloc 分配的 C 串，调用方必须用 gx_drag_payload_free 释放。
+#[no_mangle]
+pub extern "C" fn gx_drag_get_payload() -> *mut c_char {
+    let s = DRAG_PAYLOAD.lock().unwrap().clone();
+    match CString::new(s) {
+        Ok(c) => c.into_raw(),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn gx_drag_payload_free(ptr: *mut c_char) {
+    if !ptr.is_null() {
+        unsafe { drop(CString::from_raw(ptr)); }
+    }
+}
+
+/// 读取当前拖拽载荷（事件循环内部使用）。
+fn drag_payload() -> String {
+    DRAG_PAYLOAD.lock().unwrap().clone()
+}
+
+/// 把状态机产出的 drag 信号回投为协议 wire 事件。
+/// - Start / End：不带载荷（源还没有 / 会话已结束），node=拖拽源。
+/// - Over / Drop：携带当前 dataTransfer 载荷，node=当前命中目标。
+fn fire_drag_signals(
+    cb: &Arc<Mutex<EventCallback>>,
+    ctx: &Arc<Mutex<*mut c_void>>,
+    signals: Vec<drag::DragSignal>,
+    x: f32,
+    y: f32,
+) {
+    for sig in signals {
+        match sig {
+            drag::DragSignal::Start { node } => {
+                fire(cb, ctx, &protocol::InputEvent::drag(&node, "onDragStart", x, y, "").to_json());
+            }
+            drag::DragSignal::End { node } => {
+                fire(cb, ctx, &protocol::InputEvent::drag(&node, "onDragEnd", x, y, "").to_json());
+            }
+            drag::DragSignal::Over { node } => {
+                fire(cb, ctx, &protocol::InputEvent::drag(&node, "onDragOver", x, y, &drag_payload()).to_json());
+            }
+            drag::DragSignal::Drop { node } => {
+                fire(cb, ctx, &protocol::InputEvent::drag(&node, "onDrop", x, y, &drag_payload()).to_json());
+                // drop 已投递：会话结束，清空载荷槽供下一次拖拽。
+                *DRAG_PAYLOAD.lock().unwrap() = String::new();
+            }
         }
     }
 }

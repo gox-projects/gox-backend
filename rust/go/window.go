@@ -162,6 +162,9 @@ func (e inputEvent) reliable() bool {
 		// key_command（阶段 4 的 Escape/Delete/Ctrl+快捷键归一命令）是可靠的一次性语义事件，
 		// 必须先于 ime 写入：若被当高频事件走 mergeSlot，快速连按会互相覆盖导致丢命令。
 		"key_command", "keydown", "keyup", "key", "pointer_down", "pointer_up", "wheel",
+		// dragstart/drop/dragend 是一次性语义事件，绝不能在 dragover 高频流下被
+		// 合并槽覆盖（否则 drop 丢失、目标卡在拖拽态）。drag 事件统一按可靠处理。
+		"drag",
 		// 动画/过渡起止是一次性语义事件：Start 与 End 必须各自送达，若在高频
 		// pointer_move 流下被合并槽覆盖会丢失 End，导致 handler 永久停在"进行中"。
 		"animation", "transition":

@@ -31,6 +31,9 @@ extern int         gx_window_set_vsync(void* handle, int mode);
 extern int         gx_window_set_mouse_passthrough(void* handle, int enabled);
 extern int         gx_window_set_ime_allowed(void* handle, int on);
 extern int         gx_window_set_ime_cursor_area(void* handle, float x, float y, float w, float h);
+extern void        gx_drag_set_payload(const char* payload);
+extern char*       gx_drag_get_payload();
+extern void        gx_drag_payload_free(char* ptr);
 extern int         gx_window_get_vsync(void* handle);
 extern const char* gx_window_version();
 extern char* gx_window_debug_info(void* handle);
@@ -396,6 +399,21 @@ func cClipboardSet(text string) bool {
 	cstr := C.CString(text)
 	defer C.free(unsafe.Pointer(cstr))
 	return int(C.gx_clipboard_set(cstr)) == 0
+}
+
+// cDragSetPayload 写入本次原生拖拽会话的 dataTransfer 载荷（源在 onDragStart 时调用）。
+// 后续 dragover/drop 事件会携带它回投到目标的 onDragOver/onDrop handler。
+func cDragSetPayload(payload string) {
+	cstr := C.CString(payload)
+	defer C.free(unsafe.Pointer(cstr))
+	C.gx_drag_set_payload(cstr)
+}
+
+// cDragGetPayload 读回 backend 当前持有的 dataTransfer 载荷（往返验证用）。
+func cDragGetPayload() string {
+	ptr := C.gx_drag_get_payload()
+	defer C.gx_drag_payload_free(ptr)
+	return C.GoString(ptr)
 }
 
 // ---------- platform 桌面能力 C ABI 包装 ----------
