@@ -2616,7 +2616,10 @@ impl DisplayList {
 
             // overflow 容器：内容未滚动底边 = 子树底边 + scrollTop（还原子树被减去的偏移）。
             // 内容高度 = 未滚动底边 - 容器顶。溢出则生成滚动条几何（alpha 由 render 驱动）。
-            if node.typ == NodeType::Div && st.overflow.scrollable() {
+            // 必须用 shows_scrollbar()（只 auto/scroll）：hidden 虽是滚动容器（脚本可滚），
+            // 但 CSS 规定其不显示滚动条；用 scrollable() 会让 hidden 内容超高时画出
+            // 一根「滚轮滚不动」的死滚动条（实测 vidpeek 右栏双滚动条）。
+            if node.typ == NodeType::Div && st.overflow.shows_scrollbar() {
                 let content_h = (subtree_bottom + st.scroll_top - y).max(h);
                 if let Some(sb) = scrollbar_geometry(x, y, w, h, content_h, st.scroll_top, 0.0) {
                     dl.scrollbars.push(sb);
@@ -3023,6 +3026,51 @@ mod scrollbar_tests {
         };
         let dl = DisplayList::from_scene(&vp, 800.0, 600.0, &mut crate::layout::LayoutCache::new());
         assert!(dl.scrollbars.is_empty(), "未溢出不应有滚动条");
+    }
+
+    #[test]
+    pub(crate) fn hidden_overflow_draws_no_scrollbar() {
+        // 回归测试：overflow:hidden 容器内容严重超高（100 高容器 + 5×100 子项），
+        // 裁剪但不画滚动条。旧代码用 scrollable()（hidden=true）会错误画出一根
+        // 滚轮滚不动的死滚动条，导致 vidpeek 右栏出现双滚动条。
+        use crate::binprotocol::NodeType;
+        let mut kids = Vec::new();
+        for i in 0..5 {
+            kids.push(crate::scene::SceneNode {
+                typ: NodeType::Div,
+                kind: "div".into(),
+                id: format!("item{}", i),
+                nid: 1002,
+                text: String::new(),
+                props: [("height".to_string(), "100".to_string())]
+                    .into_iter()
+                    .collect(),
+                events: vec![],
+                children: vec![],
+            });
+        }
+        let vp = crate::scene::SceneNode {
+            typ: NodeType::Div,
+            kind: "div".into(),
+            id: "vp".into(),
+            text: String::new(),
+            nid: 1003,
+            props: [
+                ("width".to_string(), "100".to_string()),
+                ("height".to_string(), "100".to_string()),
+                ("overflow".to_string(), "hidden".to_string()),
+            ]
+            .into_iter()
+            .collect(),
+            events: vec![],
+            children: kids,
+        };
+        let dl = DisplayList::from_scene(&vp, 800.0, 600.0, &mut crate::layout::LayoutCache::new());
+        assert!(
+            dl.scrollbars.is_empty(),
+            "overflow:hidden 即使内容溢出也不应画滚动条，实际 {} 根",
+            dl.scrollbars.len()
+        );
     }
 
     #[test]

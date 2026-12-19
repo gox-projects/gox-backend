@@ -30,9 +30,19 @@ impl Overflow {
     }
 
     /// 是否为滚动容器：scroll/auto/hidden 允许滚动（hidden 仅脚本滚动），
-    /// clip 与 visible 都不是滚动容器——不生成滚动条、不响应 scroll-top。
+    /// clip 与 visible 都不是滚动容器——不响应 scroll-top。
     pub fn scrollable(self) -> bool {
         matches!(self, Overflow::Scroll | Overflow::Auto | Overflow::Hidden)
+    }
+
+    /// 是否绘制滚动条：只有 scroll/auto 画出可见滚动条。
+    /// CSS 规范里 overflow:hidden 裁剪内容、用户不可滚动、也不显示滚动条
+    /// （仅脚本可通过 scrollTop 滚动）；clip 同样不画。
+    /// 注意与 scrollable() 区分——hidden 是滚动容器（脚本可滚）但绝不画滚动条。
+    /// 绘制端必须用本方法，不能用 scrollable()，否则 hidden 容器内容超高时
+    /// 会画出一根「滚轮却滚不动」的死滚动条（实测 vidpeek 右栏双滚动条）。
+    pub fn shows_scrollbar(self) -> bool {
+        matches!(self, Overflow::Scroll | Overflow::Auto)
     }
 }
 
@@ -1962,6 +1972,12 @@ mod tests {
         assert!(Overflow::Auto.scrollable());
         assert!(Overflow::Scroll.scrollable());
         assert!(!Overflow::Visible.scrollable());
+        // 滚动条绘制条件：hidden 虽是滚动容器（脚本可滚），但绝不画滚动条。
+        assert!(!Overflow::Hidden.shows_scrollbar());
+        assert!(!Overflow::Clip.shows_scrollbar());
+        assert!(!Overflow::Visible.shows_scrollbar());
+        assert!(Overflow::Auto.shows_scrollbar());
+        assert!(Overflow::Scroll.shows_scrollbar());
     }
 
     #[test]
