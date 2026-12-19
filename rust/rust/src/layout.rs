@@ -161,6 +161,11 @@ pub(crate) struct EmitSlot {
     pub(crate) cmds: crate::paint::NodeCmds,
     /// emit 返回值：子树内容底边 Y（供父计算 overflow 内容高度）。
     pub(crate) bottom: f32,
+    /// 产生该段时本节点的绝对坐标。签名不含坐标（滚动时子树内容不变），
+    /// 命中缓存后按 (当前 x,y) - (base_x,base_y) 平移整段图元，
+    /// 使滚动/位移避免全量 emit。
+    pub(crate) base_x: f32,
+    pub(crate) base_y: f32,
 }
 
 /// per-节点绘制指令缓存（BACKEND_ARCHITECTURE_V2 阶段 3 收尾）：
@@ -220,9 +225,11 @@ impl EmitCache {
         sig: u64,
         cmds: crate::paint::NodeCmds,
         bottom: f32,
+        base_x: f32,
+        base_y: f32,
     ) {
         self.live.insert(key);
-        self.map.insert(key, EmitSlot { sig, cmds, bottom });
+        self.map.insert(key, EmitSlot { sig, cmds, bottom, base_x, base_y });
     }
 }
 

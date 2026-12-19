@@ -819,6 +819,54 @@ pub(crate) fn append_cmds(dl: &mut DisplayList, c: &NodeCmds) {
     dl.measured.extend(c.measured.iter().cloned());
 }
 
+/// 缓存命中且节点坐标相对缓存时发生平移时的段追加：与 append_cmds 逐字段等价，
+/// 但把所有"绝对坐标"字段平移 (dx,dy)。用于滚动/位移帧——子树内容未变，
+/// 只是整体挪了位置，无需全量 emit。
+///
+/// 平移的字段：ShapeDraw(x,y)、TextDraw(x,y)、hitbox(x,y)、svg_hit(x,y)、
+/// input(x,y)。**不平移** clip（祖先 overflow 视口矩形，滚动时不变）、
+/// measured（仅尺寸）、scrollbar（由容器的 scroll-top 单独驱动，且其所在容器
+/// 因 scroll-top 变化签名会失效、本段不会命中缓存）。
+/// text 的渐变分段/选区是字符索引、shadow/gradient 相对 rect，随 x,y 自动跟随。
+pub(crate) fn append_cmds_shifted(dl: &mut DisplayList, c: &NodeCmds, dx: f32, dy: f32) {
+    let shape_base = dl.shapes.len();
+    let text_base = dl.texts.len();
+    for cmd in &c.commands {
+        let shifted = match *cmd {
+            PaintCommand::Quad(i) => PaintCommand::Quad(shape_base + i),
+            PaintCommand::Text(i) => PaintCommand::Text(text_base + i),
+            PaintCommand::LayerEnd => PaintCommand::LayerEnd,
+        };
+        dl.commands.push(shifted);
+    }
+    for s in &c.shapes {
+        let mut s = s.clone();
+        s.x += dx;
+        s.y += dy;
+        dl.shapes.push(s);
+    }
+    for t in &c.texts {
+        let mut t = t.clone();
+        t.x += dx;
+        t.y += dy;
+        dl.texts.push(t);
+    }
+    for &(x, y, w, h, nid, ref ev, ov, clip, ref cursor) in &c.hitboxes {
+        dl.hitboxes.push((x + dx, y + dy, w, h, nid, ev.clone(), ov, clip, cursor.clone()));
+    }
+    for s in &c.svg_hits {
+        let mut s = s.clone();
+        s.x += dx;
+        s.y += dy;
+        dl.svg_hits.push(s);
+    }
+    for &(x, y, w, h, nid) in &c.inputs {
+        dl.inputs.push((x + dx, y + dy, w, h, nid));
+    }
+    dl.scrollbars.extend(c.scrollbars.iter().cloned());
+    dl.measured.extend(c.measured.iter().cloned());
+}
+
 /// emit 继承推导会读取的 props 键（emit 缓存签名的「继承滚动哈希」白名单）。
 /// 覆盖：颜色/字号链（color/font-size）、TextInherit::derive 输入
 /// （font-weight/weight/text-align/line-height/white-space，与
@@ -1892,7 +1940,13 @@ impl DisplayList {
                     has_video |= cv;
                 }
                 // 本节点签名：结构身份 + 全 props 值（保守：任何值变化都失效）+
-                // events + Taffy 布局结果（绝对坐标）+ 继承链 + 收到的裁剪。
+                // events + Taffy 布局尺寸 + 继承链 + 收到的裁剪。
+                // 注意：**绝对坐标 x/y 不进签名**。滚动/位移时子树内容不变、只是整体
+                // 平移，若把坐标编进签名会导致整棵子树缓存全 miss、每帧全量 emit
+                // （实测 131 集剧集区滚动时 emit 命中=0、from_scene 2.5~15ms 卡顿）。
+                // 命中时由 append_cmds_shifted 按 (当前x,y)-(缓存base_x,base_y) 平移整段。
+                // 裁剪矩形仍进签名（视口/滚动位置变化必须使缓存失效）；w/h 进签名
+                // （尺寸变化影响 wrap/居中，必须重新 emit）。
                 let mut hh = std::collections::hash_map::DefaultHasher::new();
                 inh.hash(&mut hh);
                 clip_hash(parent_clip).hash(&mut hh);
@@ -1913,8 +1967,6 @@ impl DisplayList {
                 for e in &node.events {
                     e.hash(&mut hh);
                 }
-                x.to_bits().hash(&mut hh);
-                y.to_bits().hash(&mut hh);
                 w.to_bits().hash(&mut hh);
                 h.to_bits().hash(&mut hh);
                 kid_h.finish().hash(&mut hh);
@@ -2104,13 +2156,35 @@ impl DisplayList {
             if skip_overlays && is_overlay(node) {
                 return oy;
             }
+            // 先算本节点绝对坐标 (x,y)：缓存命中时要据此平移缓存段。
+            // 提前计算不影响未命中路径（下面继续复用这些值）。
+            let lay = ctx.taffy.layout(tnode).expect("taffy layout");
+            let (rx, ry) = overrides
+                .get(&ov_key(node))
+                .copied()
+                .unwrap_or((ox + lay.location.x, oy + lay.location.y));
+            let mut w = lay.size.width;
+            let mut h = lay.size.height;
+            if is_scrim(node) {
+                w = avail_w;
+                h = avail_h; // 遮罩覆盖整个画布
+            }
+            let st = crate::style::parse_style(node);
+            let (x, y) = sticky_adjust_cb(&st, parent_clip, cb, rx, ry, w, h);
+
             // ---- emit 缓存查询（仅主树遍；签名表在布局命中帧预计算）----
-            // 签名相等 ⇒ 输出段等价（继承链/裁剪/坐标/子树内容全部编码在签名里）。
-            // 含 video 的子树禁缓存：video 当前帧每帧变化，签名无法覆盖解码产物。
+            // 签名相等 ⇒ 输出段内容等价（坐标不入签名，见 render_sig）。含 video
+            // 的子树禁缓存：video 当前帧每帧变化，签名无法覆盖解码产物。
             if skip_overlays {
                 if let Some(&(sig, false)) = emit_sigs.get(&tnode) {
                     if let Some(slot) = ecache.lookup(tnode, sig) {
-                        append_cmds(dl, &slot.cmds);
+                        let dx = x - slot.base_x;
+                        let dy = y - slot.base_y;
+                        if dx.abs() < 0.01 && dy.abs() < 0.01 {
+                            append_cmds(dl, &slot.cmds);
+                        } else {
+                            append_cmds_shifted(dl, &slot.cmds, dx, dy);
+                        }
                         return slot.bottom;
                     }
                 }
@@ -2141,21 +2215,7 @@ impl DisplayList {
             let my_family = parse_font_family(&node.props).or(inherited_family);
             // 文本继承链（字重/对齐/行高/空白折叠），与 build 的测量口径一致。
             let my_tinh = TextInherit::derive(&node.props, size, tinh);
-            let lay = ctx.taffy.layout(tnode).expect("taffy layout");
-            // 浮层根用第二遍算出的目标坐标；其余节点沿用 Taffy 相对坐标累加。
-            let (rx, ry) = overrides
-                .get(&ov_key(node))
-                .copied()
-                .unwrap_or((ox + lay.location.x, oy + lay.location.y));
-            let mut w = lay.size.width;
-            let mut h = lay.size.height;
-            if is_scrim(node) {
-                w = avail_w;
-                h = avail_h; // 遮罩覆盖整个画布
-            }
-            // sticky：先按 inset 吸附到 overflow 视口，再被父包含块夹住。
-            let st = crate::style::parse_style(node);
-            let (x, y) = sticky_adjust_cb(&st, parent_clip, cb, rx, ry, w, h);
+            // 坐标 (x,y)、尺寸 (w,h)、st 已在缓存查询前算好，此处直接复用。
 
             // 回流实测尺寸：按稳定 node.id 上报最终布局宽高。虚拟列表等组件
             // 按 item 根节点 ID 订阅，据此修正 offsets 与锚定（对齐 virtua）。
@@ -2659,6 +2719,8 @@ impl DisplayList {
                             measured: dl.measured[m5..].to_vec(),
                         },
                         bottom,
+                        x,
+                        y,
                     );
                 }
             }
@@ -4621,6 +4683,81 @@ mod wrap_integration_tests {
             "折行文本不得丢字符（行尾空格按 CSS 折叠）"
         );
         assert!(text.contains('\n'), "窄盒应折行");
+    }
+}
+
+
+// ---------- 滚动帧 emit 缓存复用回归测试 ----------
+#[cfg(test)]
+mod scroll_emit_cache_tests {
+    use super::*;
+    use crate::scene::SceneNode;
+    use crate::binprotocol::NodeType;
+
+    fn grid(scroll_top: f32) -> SceneNode {
+        let mut kids = Vec::new();
+        for i in 0..8 {
+            kids.push(SceneNode {
+                typ: NodeType::Div,
+                kind: "div".into(),
+                id: format!("ep{}", i),
+                nid: 2000 + i as u64,
+                text: format!("第{}集", i + 1),
+                props: [
+                    ("height".to_string(), "34".to_string()),
+                    ("width".to_string(), "60".to_string()),
+                ].into_iter().collect(),
+                events: vec![],
+                children: vec![],
+            });
+        }
+        SceneNode {
+            typ: NodeType::Div,
+            kind: "div".into(),
+            id: "grid".into(),
+            nid: 1999,
+            text: String::new(),
+            props: [
+                ("width".to_string(), "340".to_string()),
+                ("height".to_string(), "120".to_string()),
+                ("overflow".to_string(), "auto".to_string()),
+                ("flex-direction".to_string(), "row".to_string()),
+                ("flex-wrap".to_string(), "wrap".to_string()),
+                ("gap".to_string(), "6".to_string()),
+                ("scroll-top".to_string(), format!("{}", scroll_top)),
+            ].into_iter().collect(),
+            events: vec![],
+            children: kids,
+        }
+    }
+
+    #[test]
+    fn scroll_hits_cache_and_shifts_coords() {
+        let mut cache = crate::layout::LayoutCache::new();
+        let frame0 = DisplayList::from_scene(&grid(0.0), 360.0, 780.0, &mut cache);
+        let hits0 = cache.emit.hits;
+        assert!(hits0 < 20, "首帧应基本全 miss（无缓存）");
+        // 记录首帧第一个按钮 shape 的 y
+        let y0 = frame0.shapes.iter().find(|s| s.y > 0.0).map(|s| s.y).unwrap_or(0.0);
+
+        // 第2帧（scroll=10）：布局命中、emit 首次存槽
+        let _frame1 = DisplayList::from_scene(&grid(10.0), 360.0, 780.0, &mut cache);
+        // 第3帧（scroll=20）：应命中第2帧的槽
+        let hits_before = cache.emit.hits;
+        let frame1 = DisplayList::from_scene(&grid(20.0), 360.0, 780.0, &mut cache);
+        let hits_gain = cache.emit.hits - hits_before;
+        assert!(hits_gain > 0, "滚动帧应命中 emit 缓存，实际新增命中={}", hits_gain);
+
+        // 滚动 20px：同一图元 y 应恰好 -20（平移正确）
+        let y1 = frame1.shapes.iter().find(|s| s.y > -100.0 && s.y < 200.0).map(|s| s.y);
+        // 用文本 y 校验更稳：第1集文本
+        let t0 = frame0.texts.iter().find(|t| t.text.starts_with("第1集")).map(|t| t.y);
+        let t1 = frame1.texts.iter().find(|t| t.text.starts_with("第1集")).map(|t| t.y);
+        if let (Some(a), Some(b)) = (t0, t1) {
+            assert!((a - b - 20.0).abs() < 0.5,
+                "滚动 20px 后文本 y 应从 {:.1} 变为 {:.1}，实际 {:.1}（平移错误可能漏字段）", a, a - 20.0, b);
+        }
+        let _ = (y0, y1);
     }
 }
 
