@@ -55,6 +55,10 @@ pub fn rubber_band(x: f32, extent: f32) -> f32 {
 const FLING_GAIN: f32 = 12.0;
 /// 初速上限，防止连续快速滚轮叠加出失控速度。
 const FLING_MAX_VEL: f32 = 6000.0;
+/// 越界方向专用衰减常数：内容已被拉到边界外时，惯性不能再按正常 tau 拖 2 秒
+/// 才停（否则橡皮筋空白一直饱和、回弹迟迟不触发）。用更短的 tau 让越界冲量
+/// 快速耗尽、尽早进入 smooth 回弹；界内滑行仍用 DEFAULT_FLING_TAU，手感不变。
+const OVERSCROLL_TAU: f32 = 0.05;
 
 /// 单个滚动容器的惯性状态。
 ///
@@ -117,8 +121,13 @@ impl ScrollFling {
             }
         } else {
             // 指数衰减位移：pos += v*tau*(1-e^(-dt/tau))；v 同步衰减。
-            let decay = (-dt / self.pos_tau()).exp();
-            self.pos += self.vel * self.pos_tau() * (1.0 - decay);
+            // 越界方向（继续把内容往边界外推）用短 tau 快速耗尽冲量，让回弹
+            // 尽早触发；界内与回弹方向仍用正常 tau，滚动手感不变。
+            let outward = (self.pos > self.max && self.vel > 0.0)
+                || (self.pos < self.min && self.vel < 0.0);
+            let tau = if outward { OVERSCROLL_TAU } else { self.pos_tau() };
+            let decay = (-dt / tau).exp();
+            self.pos += self.vel * tau * (1.0 - decay);
             self.vel *= decay;
             if self.vel.abs() < FLING_STOP_VEL {
                 self.vel = 0.0;
@@ -212,12 +221,19 @@ mod tests {
         s.kick(600.0, 0.0); // 越界冲量
         let over = s.tick(0.0);
         assert!(over > 100.0, "越界应显示橡皮筋位移: {}", over);
-        // 推进足够久，回弹把位置拉回 max=100。
+        // 越界方向有独立阻尼：惯性快速耗尽、回弹及时触发。
+        // 旧实现越界按正常 tau 拖 2 秒多才回弹，这里要求 2 秒内已贴边静止。
         let mut last = over;
-        for i in 1..=400 {
-            last = s.tick(i as f64 * 0.016);
+        let mut settled_t = -1.0f64;
+        for i in 1..=125 {
+            let t = i as f64 * 0.016;
+            last = s.tick(t);
+            if !s.is_active() {
+                settled_t = t;
+                break;
+            }
         }
-        assert!(!s.is_active(), "回弹后应静止");
+        assert!(settled_t > 0.0 && settled_t <= 2.0, "回弹应在 2s 内完成，实际={:.2}s", settled_t);
         assert!((last - 100.0).abs() < 1.0, "应回弹到 max: {}", last);
     }
 
