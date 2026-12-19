@@ -158,6 +158,49 @@ mod tests_scroll_geometry {
         p.insert(2u64, 1);
         assert!(scroll_geometry_from_boxes(&boxes, &m, &p, 100.0, 100.0).is_none());
     }
+
+    /// 全量帧重建会丢失镜像树上「表现层状态」scroll-top。
+    /// collect_scroll_top 必须递归收集所有非零 scroll-top（按 nid），
+    /// 供 apply_frame 重建后按 nid 恢复。
+    #[test]
+    fn collect_scroll_top_recurses_and_skips_zero() {
+        use crate::binprotocol::NodeType;
+        use crate::scene::SceneNode;
+        let mut scroll_box = HashMap::new();
+        scroll_box.insert("scroll-top".into(), "394.4".into());
+        let root = SceneNode {
+            typ: NodeType::Div, kind: "div".into(), id: "r".into(), nid: 1,
+            text: String::new(), props: HashMap::new(), events: vec![],
+            children: vec![
+                SceneNode {
+                    typ: NodeType::Div, kind: "div".into(), id: "".into(), nid: 263,
+                    text: String::new(), props: scroll_box, events: vec![], children: vec![],
+                },
+                SceneNode {
+                    typ: NodeType::Div, kind: "div".into(), id: "".into(), nid: 300,
+                    text: String::new(),
+                    props: { let mut m = HashMap::new(); m.insert("scroll-top".into(), "0".into()); m },
+                    events: vec![], children: vec![],
+                },
+                SceneNode {
+                    typ: NodeType::Div, kind: "div".into(), id: "".into(), nid: 400,
+                    text: String::new(), props: HashMap::new(), events: vec![],
+                    children: vec![SceneNode {
+                        typ: NodeType::Div, kind: "div".into(), id: "".into(), nid: 401,
+                        text: String::new(),
+                        props: { let mut m = HashMap::new(); m.insert("scroll-top".into(), "88.0".into()); m },
+                        events: vec![], children: vec![],
+                    }],
+                },
+            ],
+        };
+        let mut out = Vec::new();
+        collect_scroll_top(&root, &mut out);
+        assert_eq!(out.len(), 2, "只收集非零 scroll-top，且递归到深层: {:?}", out);
+        assert!(out.contains(&(263, "394.4".into())));
+        assert!(out.contains(&(401, "88.0".into())));
+        assert!(!out.iter().any(|(n, _)| *n == 300), "scroll-top=0 不应收集");
+    }
 }
 
 #[cfg(test)]
@@ -775,7 +818,24 @@ impl Renderer {
         use crate::scene::{DeltaView, SceneNode};
         if let Some(view) = FrameView::parse(bytes) {
             // 全量快照：建镜像树
-            if let Some(root) = SceneNode::from_frame(&view) {
+            if let Some(mut root) = SceneNode::from_frame(&view) {
+                // scroll-top 是渲染端「表现层状态」：Go 树从不声明它，由滚物理逐帧
+                // 打补丁写进镜像树。视频播放/进度更新会间歇触发全量帧（GRX1 快照），
+                // from_frame 重建整棵树会丢掉这个补丁 → 滚动位置瞬间归 0 → 用户看到
+                // 「滚一下就被弹回、再滚像滚不动，滚动条也跟着消失」。
+                // 修复：重建前从旧树按 nid 收集所有非零 scroll-top，重建后按 nid 恢复。
+                // nid 跨帧稳定（GRX3 u64 直传）；换片源导致容器重建时 nid 变了，自然不恢复。
+                let mut saved_scroll: Vec<(u64, String)> = Vec::new();
+                if let Some(old) = self.scene.as_ref() {
+                    collect_scroll_top(old, &mut saved_scroll);
+                }
+                if !saved_scroll.is_empty() {
+                    for (nid, top) in &saved_scroll {
+                        find_by_nid_mut(&mut root, *nid, &mut |n: &mut SceneNode| {
+                            n.props.insert("scroll-top".into(), top.clone());
+                        });
+                    }
+                }
                 self.bg = root
                     .props
                     .get("bg")
@@ -4207,6 +4267,23 @@ mod threeway_tests {
             fails.len(),
             fails.join("\n")
         );
+    }
+}
+
+/// 递归收集树中所有容器当前写回的 scroll-top（按 nid）。
+/// 用于全量帧重建镜像树时保留滚动位置这一「渲染端表现层状态」。
+fn collect_scroll_top(
+    node: &crate::scene::SceneNode,
+    out: &mut Vec<(u64, String)>,
+) {
+    if let Some(top) = node.props.get("scroll-top") {
+        // 只保留非零位置；为 0 的无需恢复（省去无谓写入）。
+        if top.parse::<f32>().map(|v| v.abs() > 0.01).unwrap_or(false) {
+            out.push((node.nid, top.clone()));
+        }
+    }
+    for c in &node.children {
+        collect_scroll_top(c, out);
     }
 }
 
