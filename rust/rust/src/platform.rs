@@ -126,8 +126,41 @@ pub extern "C" fn gx_window_ctl_set_fullscreen(handle: *mut c_void, on: c_int) -
     crate::ffi_guard!(-1, {
         with_active_window(handle, |w| match w {
             Some(w) => {
-                let mode = if on != 0 { Some(Fullscreen::Borderless(None)) } else { None };
-                w.set_fullscreen(mode);
+                // 规避已知问题：winit Fullscreen::Borderless 在 Windows+Vulkan（wgpu 30）
+                // 下切换后 swapchain 持续报 SurfaceError::Validation，每帧 acquire 失败、
+                // 画面冻结在切换前最后一帧（reconfigure 无法自愈）。
+                // 等效实现：无边框窗口铺满显示器（同一套 resize/reconfigure 路径，
+                // 与普通拖拽缩放一致，swapchain 稳定），退出时恢复原尺寸与位置。
+                static FS_RESTORE: OnceLock<Mutex<Option<(i32, i32, u32, u32)>>> = OnceLock::new();
+                let restore = FS_RESTORE.get_or_init(|| Mutex::new(None));
+                if on != 0 {
+                    if let Some(m) = w.current_monitor() {
+                        let p = m.position();
+                        let s = m.size();
+                        if let Ok(q) = w.outer_position() {
+                            // 记 inner 尺寸：退出时 request_inner_size 设置的就是客户区，
+                            // 用 outer 尺寸还原会让窗口比原来大一圈边框。
+                            let size = w.inner_size();
+                            *restore.lock().unwrap() = Some((q.x, q.y, size.width, size.height));
+                        }
+                        w.set_fullscreen(None);
+                        w.set_decorations(false);
+                        w.set_outer_position(winit::dpi::PhysicalPosition::new(p.x, p.y));
+                        let _ = w.request_inner_size(winit::dpi::PhysicalSize::new(s.width, s.height));
+                    } else {
+                        // 拿不到显示器信息时退回 winit 全屏（自愈路径仍生效）。
+                        w.set_fullscreen(Some(Fullscreen::Borderless(None)));
+                    }
+                } else {
+                    w.set_fullscreen(None);
+                    w.set_decorations(true);
+                    if let Some((x, y, sw, sh)) = *restore.lock().unwrap() {
+                        w.set_outer_position(winit::dpi::PhysicalPosition::new(x, y));
+                        let _ = w.request_inner_size(winit::dpi::PhysicalSize::new(sw, sh));
+                    } else {
+                        w.set_maximized(true);
+                    }
+                }
                 0
             }
             None => -1,
