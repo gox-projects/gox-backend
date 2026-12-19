@@ -389,9 +389,12 @@ fn spawn_play(
             let ev = events.clone();
             let nid = node_id.clone();
             let stop_w = stop.clone();
+            // 音画同步：传给 waveOut 线程本轮音频起播的媒体时间（seek 点），
+            // 让它能算出"扬声器正在响哪一刻"并与视频主时钟对齐。
+            let base = *seek_base.read().unwrap();
             std::thread::spawn(move || {
                 let mut src = stdout;
-                if let Err(e) = crate::audio_output_win::play_pcm(&mut src, &stop_w) {
+                if let Err(e) = crate::audio_output_win::play_pcm(&mut src, &stop_w, base) {
                     ev.lock().unwrap().push(AudioEvent {
                         node_id: nid, kind: "audiostate".into(), text: "error".into(),
                     });

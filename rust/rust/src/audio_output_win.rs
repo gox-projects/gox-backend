@@ -72,10 +72,21 @@ const BLOCKS: usize = 6;
 
 /// 阻塞播放：从 `src` 读 s16le PCM 直到 EOF 或 `stop` 置位。
 /// 音量由 ffmpeg 的 volume 滤镜处理（见 audio.rs），这里只负责播放。
+/// `seek_base` 是本轮音频起播的媒体时间（seek 点），用于音画同步对齐。
 /// 返回 Err 表示无法打开音频设备（调用方发 error 事件降级）。
-pub fn play_pcm<R: Read>(src: &mut R, stop: &Arc<RwLock<bool>>) -> Result<(), String> {
+pub fn play_pcm<R: Read>(
+    src: &mut R,
+    stop: &Arc<RwLock<bool>>,
+    seek_base: f64,
+) -> Result<(), String> {
     unsafe {
         let block_bytes = (SAMPLE_RATE * CHANNELS as u32 * BITS as u32 / 8 * BLOCK_MS / 1000) as usize;
+        let bytes_per_sec = (SAMPLE_RATE * CHANNELS as u32 * BITS as u32 / 8) as f64;
+        let block_secs = BLOCK_MS as f64 / 1000.0;
+        // 音画同步：跟踪"扬声器正在响哪一刻"，按视频主时钟插静音/跳采样。
+        let mut sync = crate::playclock::AvSync::new(seek_base, bytes_per_sec);
+        // 静音块（补时）：不读源，全 0 填充，不入队 tracking。
+        let silence_block = vec![0u8; block_bytes];
         let fmt = WAVEFORMATEX {
             w_format_tag: WAVE_FORMAT_PCM,
             n_channels: CHANNELS,
@@ -122,20 +133,78 @@ pub fn play_pcm<R: Read>(src: &mut R, stop: &Arc<RwLock<bool>>) -> Result<(), St
 
         let mut next = 0usize; // 下一块要写入的下标
         let mut eof = false;
+        // 上一轮入队的非静音块字节数：播完后登记到 sync.queued 扣减。
+        // WAVEHDR 复用，入队时把写入字节数记在 dw_user，播完回收时读取。
         loop {
             if *stop.read().unwrap() {
                 break;
+            }
+            // 回收：任何已播完（WHDR_DONE）且带播放字节标记的块，计入已播进度。
+            // 静音块入队时 dw_user=0（不推进媒体时间），跳过它们。
+            for h in headers.iter_mut() {
+                if (h.dw_flags & WHDR_DONE) != 0 && h.dw_user > 0 {
+                    sync.note_done(h.dw_user);
+                    h.dw_user = 0;
+                }
             }
             // 找到一块已播完（WHDR_DONE）或从未使用的缓冲写入。
             let h = &mut headers[next];
             let busy = (h.dw_flags & WHDR_PREPARED) != 0
                 && (h.dw_flags & WHDR_DONE) == 0;
             if busy {
-                // 正在播放：稍等再试，避免忙等占满 CPU。
                 std::thread::sleep(std::time::Duration::from_millis(10));
                 continue;
             }
-            // 读满一块（allow partial at EOF）。
+
+            // 音画同步决策：读视频主时钟，决定本轮是插静音/跳采样/正常。
+            let (silence, skip) = sync.decide(crate::playclock::get(), block_secs);
+
+            // 音频落后画面 → 丢弃若干源块，让声音追上（读源但不入队，时间前进）。
+            if skip > 0 {
+                let mut sink = vec![0u8; block_bytes];
+                let mut skipped = 0usize;
+                for _ in 0..skip {
+                    let mut got = 0usize;
+                    while got < sink.len() {
+                        match src.read(&mut sink[got..]) {
+                            Ok(0) => { eof = true; break; }
+                            Ok(n) => got += n,
+                            Err(_) => { eof = true; break; }
+                        }
+                    }
+                    skipped += got;
+                    if eof { break; }
+                }
+                sync.note_source(skipped);
+                if eof { break; }
+                continue;
+            }
+
+            // 音频超前画面 → 入队静音块，原地等待主时钟追上（不读源、不推进媒体时间）。
+            if silence > 0 {
+                for _ in 0..silence {
+                    // 找空闲块写静音；队满时等待回收。
+                    let done = headers.iter().position(|x| {
+                        (x.dw_flags & WHDR_DONE) != 0 || (x.dw_flags & WHDR_PREPARED) == 0
+                    });
+                    if done.is_none() {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                        continue;
+                    }
+                    let di = done.unwrap();
+                    let dh = &mut headers[di];
+                    blocks[di][..block_bytes].copy_from_slice(&silence_block);
+                    dh.dw_buffer_length = block_bytes as u32;
+                    dh.dw_bytes_recorded = 0;
+                    dh.dw_user = 0; // 静音块不推进媒体时间
+                    dh.dw_flags &= !WHDR_DONE;
+                    waveOutWrite(hwo, dh, std::mem::size_of::<WAVEHDR>() as u32);
+                }
+                // 静音块已入队，下一轮重新走回收/决策。
+                continue;
+            }
+
+            // 正常：读满一块（allow partial at EOF）。
             let mut filled = 0usize;
             let data = blocks[next].as_mut_slice();
             while filled < data.len() {
@@ -148,12 +217,14 @@ pub fn play_pcm<R: Read>(src: &mut R, stop: &Arc<RwLock<bool>>) -> Result<(), St
             if filled == 0 && eof {
                 break;
             }
+            sync.note_source(filled);
+            sync.note_queued(filled);
             h.dw_buffer_length = filled as u32;
             h.dw_bytes_recorded = 0;
+            h.dw_user = filled as usize; // 播完后登记为已播
             h.dw_flags &= !WHDR_DONE;
             waveOutWrite(hwo, h, std::mem::size_of::<WAVEHDR>() as u32);
             next = (next + 1) % BLOCKS;
-            // 全部块都排进队列后，等最老的那块播完（自然节流，防止 PCM 读太快）。
             if eof {
                 break;
             }
