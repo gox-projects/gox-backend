@@ -51,8 +51,21 @@ pub fn rubber_band(x: f32, extent: f32) -> f32 {
 // ---- 单容器滚动惯性状态机（纯逻辑，Renderer 仅做写回） ----
 
 /// 滚轮速度增益：delta_px 转成初速度的系数（px/s per px）。
-/// 一次 40px 的滚轮跳变 → 初速 40*12=480px/s → 惯性滑行约 480*0.33≈158px。
-const FLING_GAIN: f32 = 12.0;
+/// 位移不再直接 pos += delta（瞬间跳变 = 不丝滑），而是完全由速度积分推进：
+/// 一次 40px 滚轮 → 初速 40*15=600px/s → 惯性滑行约 600*0.33≈198px，
+/// 与旧模型「40px 跳变 + 480*0.33≈158px 惯性」总距离相当，但全程平滑无跳变。
+const FLING_GAIN: f32 = 15.0;
+/// 同向连续滚轮的旧速度保留权重。线性累加（vel+=impulse）会让连续滚动速度
+/// 冲到 1200+，pos 迅速撞到越界夹紧上限、display 饱和卡死（"滚下去没反应"）。
+/// 改为 vel = vel*KEEP + impulse：稳态速度有界（≈impulse/(1-KEEP)），
+/// 既保留"越滚越快"的加速感，又不会失控撞死在饱和区。
+const FLING_KEEP: f32 = 0.7;
+/// 高频重复滚轮事件去重窗口（秒）。触摸板/部分鼠标一次物理滚动会连发两个
+/// wheel 事件（实测 xdotool 双发间隔 0.3ms），若不去重会让速度瞬间翻倍。
+/// 窗口内的同向事件视为同一次手势，覆盖速度而非累加。
+/// 取 8ms：覆盖同一次手势的连发（0.3ms），又小于手动快速连滚间隔（≥16ms），
+/// 不会把用户真实的连续滚动误判为重复事件。
+const KICK_DEDUP_S: f64 = 0.008;
 /// 初速上限，防止连续快速滚轮叠加出失控速度。
 const FLING_MAX_VEL: f32 = 6000.0;
 /// 越界方向专用衰减常数：内容已被拉到边界外时，惯性不能再按正常 tau 拖 2 秒
@@ -74,13 +87,15 @@ pub struct ScrollFling {
     max: f32,
     extent: f32,
     last_s: f64,
+    /// 上次滚轮冲量时刻（用于高频重复事件去重）。
+    last_kick_s: f64,
     /// 回弹弹簧：Some((motion, target))，越界回位期间生效。
     rebound: Option<(super::spring::SpringMotion, f32)>,
 }
 
 impl ScrollFling {
     pub fn new(pos: f32, min: f32, max: f32, extent: f32, now_s: f64) -> Self {
-        ScrollFling { pos, vel: 0.0, min, max, extent, last_s: now_s, rebound: None }
+        ScrollFling { pos, vel: 0.0, min, max, extent, last_s: now_s, last_kick_s: f64::NEG_INFINITY, rebound: None }
     }
 
     /// 更新边界/视口（场景帧到达后调用），不改变位置。
@@ -100,26 +115,38 @@ impl ScrollFling {
     /// 抵消一大段不可见的越界位移（表现为"一直滚没反应、滚很久才动一下"）。
     const OVERSCROLL_CLAMP: f32 = 1.0;
 
-    /// 滚轮冲量：delta_px（px，向下为正）立即改 pos，并叠加到惯性速度。
+    /// 滚轮冲量：delta_px（px，向下为正）转成惯性速度，位移完全由 advance 的
+    /// 速度积分推进——不再 pos += delta，消除滚轮瞬间的 40px 跳变（连滚时
+    /// 表现为"一卡一卡/不丝滑"）。
     pub fn kick(&mut self, delta_px: f32, now_s: f64) {
         // 先把上一帧到现在的惯性推进到"当下"，保证速度连续。
         self.advance(now_s);
         let impulse = delta_px * FLING_GAIN;
-        // 反向滚：旧惯性方向与新冲量相反时，不能用累加——连续同向滚到底会把 vel
-        // 顶到 1200+，反向一次 -40 只减 480 仍为正，表现为"反向滚没反应/还往下冲"。
-        // 直接以本次冲量作为新速度，让反向第一下就跟手、且不会冲出一大屏。
-        if self.vel != 0.0 && impulse != 0.0 && impulse.is_sign_negative() != self.vel.is_sign_negative() {
+        let dt_kick = now_s - self.last_kick_s;
+        // 高频重复事件去重：触摸板/部分鼠标一次物理滚动会连发两个 wheel 事件
+        // （实测 xdotool 双发间隔 0.3ms），窗口内同向事件视为同一次手势，
+        // 覆盖速度而不是累加，避免速度瞬间翻倍。
+        let dedup = dt_kick < KICK_DEDUP_S
+            && impulse.is_sign_negative() == self.vel.is_sign_negative();
+        // 反向：旧速度与新冲量反向时直接以本次冲量为新速度，保证第一下就跟手。
+        // 去重：同一次手势的重复事件也覆盖。
+        // 其余同向滚动：软累加 vel = vel*KEEP + impulse，稳态有界不再撞死饱和区。
+        if dedup
+            || (self.vel != 0.0 && impulse != 0.0
+                && impulse.is_sign_negative() != self.vel.is_sign_negative())
+        {
             self.vel = impulse;
         } else {
-            self.vel = (self.vel + impulse).clamp(-FLING_MAX_VEL, FLING_MAX_VEL);
+            self.vel = (self.vel * FLING_KEEP + impulse).clamp(-FLING_MAX_VEL, FLING_MAX_VEL);
         }
-        self.pos += delta_px;
-        // 反向滚且处于越界区：把不可见的深越界位移一次性收回，让橡皮筋显示值
-        // 立即跟着回移（否则 pos 停在饱和区，反向要滚好几下画面才动）。
-        if self.pos > self.max && delta_px < 0.0 {
+        self.last_kick_s = now_s;
+        // 反向滚且处于越界区：把不可见的深越界位移一次性收回一部分。
+        // 越界区的 pos 已被 rubber_band 压缩到饱和，收回它不产生视觉跳变，
+        // 反而让内容更快回到视口（否则反向要抵消一大段隐藏位移，表现为"反向没反应"）。
+        if self.pos > self.max && impulse < 0.0 {
             let over = self.pos - self.max;
             self.pos = self.max + over * 0.2;
-        } else if self.pos < self.min && delta_px > 0.0 {
+        } else if self.pos < self.min && impulse > 0.0 {
             let over = self.min - self.pos;
             self.pos = self.min - over * 0.2;
         }
@@ -207,6 +234,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn duplicate_wheel_events_do_not_double_velocity() {
+        // 真机实测：一次物理滚动会连发两个 wheel 事件（间隔 0.3ms）。旧模型
+        // vel 线性累加 → 480→960 翻倍，pos 瞬间跳 40px，连滚时冲到越界饱和
+        // 卡死。新模型：同一次手势的去重窗口内，速度覆盖而非累加。
+        let mut s = ScrollFling::new(0.0, 0.0, 2000.0, 600.0, 0.0);
+        s.kick(40.0, 0.0);
+        assert!((s.vel - 600.0).abs() < 1.0, "首次冲量 600: {}", s.vel);
+        s.kick(40.0, 0.0003); // 同一手势的第二发（0.3ms 后）
+        assert!((s.vel - 600.0).abs() < 1.0, "重复事件不应翻倍，仍为 600: {}", s.vel);
+        // 位移靠速度积分，kick 当帧不瞬间跳 40px。
+        assert!(s.pos < 5.0, "kick 不应瞬间跳变 pos: {}", s.pos);
+    }
+
+    #[test]
+    fn soft_accumulate_velocity_stays_bounded() {
+        // 用户手动快速连滚（间隔 16ms > 去重窗口）：软累加 vel=vel*KEEP+impulse
+        // 稳态有界，不会像线性累加那样冲到 6000 上限、pos 撞死越界饱和区。
+        let mut s = ScrollFling::new(0.0, 0.0, 2000.0, 600.0, 0.0);
+        let mut t = 0.0f64;
+        let mut peak_vel = 0.0f32;
+        for _ in 0..40 {
+            s.kick(40.0, t);
+            s.tick(t);
+            peak_vel = peak_vel.max(s.vel.abs());
+            t += 0.016;
+        }
+        // 稳态速度 ≈ impulse/(1-KEEP) = 900/0.3 = 3000，但 advance 衰减后更低；
+        // 关键是远小于 FLING_MAX_VEL=6000，且 pos 不长期停在 clamp 饱和区。
+        assert!(peak_vel < 4000.0, "软累加速度应有界，实际峰值 {}", peak_vel);
+        let cap = 2000.0;
+        assert!(s.pos <= cap + 600.0, "pos 不应撞死越界饱和区: {}", s.pos);
+    }
+
+    #[test]
     fn fling_monotonic_and_stops() {
         let m = FlingMotion::new(0.0, 1000.0, 0.33, 0.0);
         let (p, v, settled) = m.sample(3.0);
@@ -249,15 +310,19 @@ mod tests {
     #[test]
     fn fling_state_rubber_band_and_rebound() {
         // 内容很短（max=100），大力上滚越过下边界 → 应橡皮筋压缩后回弹到界内。
+        // 新模型位移由速度积分推进（不再 kick 当帧跳变），先推进几帧让越界显现。
         let mut s = ScrollFling::new(50.0, 0.0, 100.0, 600.0, 0.0);
         s.kick(600.0, 0.0); // 越界冲量
-        let over = s.tick(0.0);
+        let mut over = 0.0f32;
+        for i in 1..=8 {
+            over = s.tick(i as f64 * 0.016);
+        }
         assert!(over > 100.0, "越界应显示橡皮筋位移: {}", over);
         // 越界方向有独立阻尼：惯性快速耗尽、回弹及时触发。
         // 旧实现越界按正常 tau 拖 2 秒多才回弹，这里要求 2 秒内已贴边静止。
         let mut last = over;
         let mut settled_t = -1.0f64;
-        for i in 1..=125 {
+        for i in 9..=125 {
             let t = i as f64 * 0.016;
             last = s.tick(t);
             if !s.is_active() {
@@ -282,10 +347,15 @@ mod tests {
         }
         let cap = 100.0 + ScrollFling::OVERSCROLL_CLAMP * 200.0;
         assert!(s.pos <= cap + 0.5, "越界 pos 必须被夹紧到 {:.0}，实际 {:.1}", cap, s.pos);
-        // 反向一次冲量后，pos 应从 clamp 上限明显下降（不再需要先抵消一大段）。
+        // 反向一次冲量后，速度应立刻反向（跟手），随后几帧 pos 明显回移。
         let before = s.pos;
         s.kick(-40.0, t);
-        assert!(s.pos < before - 30.0, "反向一次应立即使 pos 明显回移: {:.1}->{:.1}", before, s.pos);
+        assert!(s.vel < 0.0, "反向冲量应立即使速度反向: {}", s.vel);
+        let mut back = before;
+        for i in 1..=6 {
+            back = s.tick(t + i as f64 * 0.016);
+        }
+        assert!(back < before - 20.0, "反向后几帧内 pos 应明显回移: {:.1}->{:.1}", before, back);
     }
 
     #[test]
@@ -302,13 +372,16 @@ mod tests {
             t += 0.016;
         }
         let deep = s.tick(t);
-        eprintln!("[DBG] deep pos={:.1} vel={:.1} display={:.1}", s.pos, s.vel, deep);
         s.kick(-40.0, t);
-        let back = s.tick(t);
-        eprintln!("[DBG] after reverse pos={:.1} vel={:.1} display={:.1}", s.pos, s.vel, back);
+        assert!(s.vel < 0.0, "反向冲量应立即使速度反向: {}", s.vel);
+        // 新模型位移由速度积分推进：反向后几帧内显示应明显回移。
+        let mut back = deep;
+        for i in 1..=8 {
+            back = s.tick(t + i as f64 * 0.016);
+        }
         assert!(
             back < deep - 10.0,
-            "反向滚应立即使显示回移: {:.1} -> {:.1}", deep, back
+            "反向滚后几帧内显示应回移: {:.1} -> {:.1}", deep, back
         );
         assert!(
             back <= 712.0 + 60.0,
