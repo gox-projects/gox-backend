@@ -2858,6 +2858,14 @@ impl Renderer {
                 });
             }
         }
+        // 关键：滚动偏移是烘焙进 DisplayList 的（paint.rs emit 的 child_oy = y -
+        // scroll_top），prepare 的 need_rebuild 不含滚动位置变化。滚轮当下由
+        // scroll_container_at 置 frame_dirty 只重建第一帧；惯性/回弹的后续帧若
+        // 不置脏，need_rebuild=false 会沿用旧 DisplayList → 画面冻结，表现为
+        // "滚一下就不动了 / 滚动条消失"。播放时 Go 每帧发帧 apply_frame 置脏
+        // 恰好掩盖，没播放时暴露。置脏后走 emit 纯滚动帧缓存路径（content_sig
+        // 排除 scroll-top、命中后用 append_cmds_shifted 平移复用），成本可控。
+        self.frame_dirty = true;
         self.scroll_flings.retain(|_, f| f.is_active());
         true
     }
@@ -4795,6 +4803,30 @@ mod frame_text_tests {
             "折行文本两行都应可见：red rows={:?} bands={}",
             rows,
             bands
+        );
+    }
+
+    /// 回归：没播放时滚动"滚一下就不动 / 滚动条消失"。
+    /// 根因——tick_scroll 推进惯性、写回 scroll-top 后没有置 frame_dirty，
+    /// prepare 的 need_rebuild 不含滚动位置变化，惯性帧沿用旧 DisplayList，
+    /// 画面冻结在滚轮当下那一帧。播放时 Go 每帧发帧 apply_frame 置脏恰好掩盖，
+    /// 没播放时暴露。此测试锁定契约：只要惯性推进产生可见变化，必须置脏。
+    #[test]
+    fn tick_scroll_marks_frame_dirty_while_fling_active() {
+        let Some(mut r) = make_renderer() else { return };
+        // 造一个仍在进行中的惯性：max=1000，初速 480px/s（一次 40px 滚轮）。
+        let now = r.anim_origin.elapsed().as_secs_f64();
+        let mut fling = crate::scroll_physics::ScrollFling::new(0.0, 0.0, 1000.0, 260.0, now);
+        fling.kick(40.0, now);
+        assert!(fling.is_active(), "前置条件：惯性应处于活跃态");
+        r.scroll_flings.insert(777, fling);
+        // 模拟静止场景：无新帧、无动画、滚动条 alpha 稳定 → frame_dirty 必须是
+        // 本帧滚动位置变化的唯一重建触发源。
+        r.frame_dirty = false;
+        assert!(r.tick_scroll(), "活跃惯性帧应推进");
+        assert!(
+            r.frame_dirty,
+            "惯性推进必须置 frame_dirty，否则 need_rebuild=false 沿用旧帧，画面冻结"
         );
     }
 }
