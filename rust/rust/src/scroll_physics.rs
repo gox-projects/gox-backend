@@ -94,11 +94,19 @@ impl ScrollFling {
         self.vel.abs() >= FLING_STOP_VEL || self.rebound.is_some()
     }
 
+    /// 越界位置硬上限：相对视口高 extent 的倍数。
+    /// 橡皮筋显示值在越界约 extent 时已接近饱和（rubber_band(extent)≈0.35·extent），
+    /// 再往外的 pos 只会被压缩成几乎相同的显示值，却会拖慢回弹、让反向滚要先
+    /// 抵消一大段不可见的越界位移（表现为"一直滚没反应、滚很久才动一下"）。
+    const OVERSCROLL_CLAMP: f32 = 1.0;
+
     /// 滚轮冲量：delta_px（px，向下为正）立即改 pos，并叠加到惯性速度。
     pub fn kick(&mut self, delta_px: f32, now_s: f64) {
         // 先把上一帧到现在的惯性推进到"当下"，保证速度连续。
         self.advance(now_s);
         self.pos += delta_px;
+        // 越界方向限制累积：连续滚轮时不能让 pos 无限远离边界。
+        self.pos = self.clamp_overscroll(self.pos);
         self.vel = (self.vel + delta_px * FLING_GAIN).clamp(-FLING_MAX_VEL, FLING_MAX_VEL);
         self.rebound = None; // 用户再次滚动，取消回弹（速度连续）。
         self.last_s = now_s;
@@ -132,6 +140,8 @@ impl ScrollFling {
             if self.vel.abs() < FLING_STOP_VEL {
                 self.vel = 0.0;
             }
+            // 惯性也可能把 pos 推到越界深处，同样夹紧（回弹分支目标是界内，无需）。
+            self.pos = self.clamp_overscroll(self.pos);
         }
         self.last_s = now_s;
     }
@@ -140,6 +150,12 @@ impl ScrollFling {
 
     fn clamp_to_bounds(&self, p: f32) -> f32 {
         p.max(self.min).min(self.max)
+    }
+
+    /// 把越界位置限制在边界 ±extent 内（显示值在此已饱和，再远无收益且拖慢回弹/反向）。
+    fn clamp_overscroll(&self, p: f32) -> f32 {
+        let over = self.extent * Self::OVERSCROLL_CLAMP;
+        p.min(self.max + over).max(self.min - over)
     }
 
     /// 每帧推进并返回当前应写回 scroll-top 的显示值（含橡皮筋压缩）。
@@ -235,6 +251,25 @@ mod tests {
         }
         assert!(settled_t > 0.0 && settled_t <= 2.0, "回弹应在 2s 内完成，实际={:.2}s", settled_t);
         assert!((last - 100.0).abs() < 1.0, "应回弹到 max: {}", last);
+    }
+
+    #[test]
+    fn continuous_kick_overscroll_stays_clamped_and_reverses_promptly() {
+        // 复现"到底后继续滚、再反向滚很久没反应"：连续同向滚轮不能让 pos
+        // 无限累积到越界深处（旧实现 pos 冲到 1200+，反向要抵消一大段不可见位移）。
+        let mut s = ScrollFling::new(0.0, 0.0, 100.0, 200.0, 0.0);
+        let mut t = 0.0f64;
+        for _ in 0..30 {
+            s.kick(40.0, t);
+            s.tick(t);
+            t += 0.016;
+        }
+        let cap = 100.0 + ScrollFling::OVERSCROLL_CLAMP * 200.0;
+        assert!(s.pos <= cap + 0.5, "越界 pos 必须被夹紧到 {:.0}，实际 {:.1}", cap, s.pos);
+        // 反向一次冲量后，pos 应从 clamp 上限明显下降（不再需要先抵消一大段）。
+        let before = s.pos;
+        s.kick(-40.0, t);
+        assert!(s.pos < before - 30.0, "反向一次应立即使 pos 明显回移: {:.1}->{:.1}", before, s.pos);
     }
 
     #[test]
