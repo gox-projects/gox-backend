@@ -934,6 +934,25 @@ pub extern "C" fn gx_window_pump(handle: *mut c_void) -> c_int {
         let status = el.pump_app_events(Some(std::time::Duration::ZERO), &mut app);
         match status {
             winit::platform::pump_events::PumpStatus::Continue => {
+                // pump 模式重绘链修复：RedrawRequested 处理期间发出的
+                // request_redraw 会在本次 pump 的重绘标记清理阶段被清掉，下一轮
+                // pump 无人兑现——重绘链断裂，播放/动画被量化到事件驱动节奏
+                // （实测视频帧间隔被 videotime 事件的 250ms 量化，等效 4fps，
+                // 用户看到「播一秒冻一秒」）。这里在每次 pump 返回前对仍需连续
+                // 重绘的窗口补发一次请求，保证下一轮 pump 必然兑现一帧；
+                // 静止场景 needs_continuous_redraw=false，不产生空转。
+                let need_continuous = app
+                    .state
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .map(|r| r.needs_continuous_redraw())
+                    .unwrap_or(false);
+                if need_continuous {
+                    if let Some(w) = app.win_slot.lock().unwrap().as_ref() {
+                        w.request_redraw();
+                    }
+                }
                 *app_slot = Some(app);
                 1
             }

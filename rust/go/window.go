@@ -16,6 +16,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unsafe"
 
@@ -569,6 +570,14 @@ func (w *Window) Run() error { return nil }
 // Poll 实现 app.HostedWindow：非阻塞泵一轮 winit 事件，随后消费回调线程
 // 投递的事件并派发。错误/panic 由 Host 归因熔断本窗口。
 func (w *Window) Poll() error {
+	pollT0 := time.Now()
+	defer func() {
+		if pollDebug {
+			if d := time.Since(pollT0); d > 100*time.Millisecond {
+				fmt.Printf("[poll-slow] Poll 耗时 %.0fms\n", d.Seconds()*1000)
+			}
+		}
+	}()
 	// P0 UAF 修复：租约覆盖 cWindowPoll 全程，Close 的 destroy 必须等本轮 pump 完成。
 	handle, ok := w.leaseHandle()
 	if !ok {
@@ -577,7 +586,13 @@ func (w *Window) Poll() error {
 		}
 		return fmt.Errorf("rustbackend: window not opened")
 	}
+	tPump0 := time.Now()
 	rc := cWindowPoll(handle)
+	if pollDebug {
+		if d := time.Since(tPump0); d > 100*time.Millisecond {
+			fmt.Printf("[poll-slow] cWindowPoll 耗时 %.0fms\n", d.Seconds()*1000)
+		}
+	}
 	w.releaseLease()
 	if rc == 2 {
 		return fmt.Errorf("rustbackend: gx_window_pump 内部错误（panic）")
@@ -598,8 +613,31 @@ func (w *Window) Poll() error {
 	// E2E 快照钩子、输入触发的 Signal 写入）永久滞留，表现为输入断流。
 	w.drainPosts()
 	w.pollFrameClock()
+	// GX_POLL_DEBUG=1：泵频诊断——每 2s 打印泵速率，区分「宿主泵不动」
+	// 还是「泵快但 RedrawRequested 没兑现」。
+	if pollDebug {
+		pollCount.Add(1)
+		pollLast.mu.Lock()
+		d := time.Since(pollLast.PrintAt)
+		if d >= 2*time.Second {
+			n := pollCount.Swap(0)
+			pollLast.PrintAt = time.Now()
+			pollLast.mu.Unlock()
+			fmt.Printf("[poll-debug] %.1f/s (%d 次/%.1fs)\n", float64(n)/d.Seconds(), n, d.Seconds())
+		} else {
+			pollLast.mu.Unlock()
+		}
+	}
 	return nil
 }
+
+// 泵频诊断状态（GX_POLL_DEBUG=1 启用）。
+var pollDebug = os.Getenv("GX_POLL_DEBUG") != ""
+var pollCount atomic.Int64
+var pollLast = struct {
+	mu      sync.Mutex
+	PrintAt time.Time
+}{}
 
 // ShouldClose 实现 app.HostedWindow：pump 返回 Exit（用户点了关闭按钮 /
 // gx_window_close 请求退出）或窗口已关闭时为 true，Host 据此 CloseWindow。
