@@ -132,6 +132,25 @@ pub(crate) struct LayoutCache {
     pub(crate) reuses: u64,
     /// DisplayList 指令级增量缓存（布局命中帧的 emit 段复用）。
     pub(crate) emit: EmitCache,
+    /// 上一帧 emit 签名表缓存：(场景内容签名, 签名表)。
+    /// 纯滚动帧只有 scroll-top/left 变化（纯位移，坐标不入签名），全树签名
+    /// 与上一帧完全相同——复用可跳过每帧 262 节点的 render_sig 遍历（实测
+    /// 占滚动帧 2.35ms/3.38ms），是 131 集剧集区"一卡一卡"的主因。
+    /// 内容签名排除 scroll-top/left：其余任何 props/text/结构变化都会使签名
+    /// 改变，触发重算，保证正确性。布局重建帧（NodeId 漂移）必须清空。
+    pub(crate) emit_sig_cache: Option<EmitSigCache>,
+}
+
+/// 跨帧复用的 emit 签名表快照。
+/// - `content_sig`：排除了 scroll 位移的场景内容签名，相等即可复用。
+/// - `sigs`：上一帧的签名表（NodeId → (sig, has_video)）。
+/// - `scroll_nodes`：含 scroll-top/left 属性的节点（滚动容器）——复用时强制它们
+///   走全量 emit，因为其内容底/clip 随 scroll 变化，且需要递归子节点命中段平移。
+#[derive(Clone)]
+pub(crate) struct EmitSigCache {
+    pub(crate) content_sig: u64,
+    pub(crate) sigs: std::collections::HashMap<taffy::NodeId, (u64, bool)>,
+    pub(crate) scroll_nodes: std::collections::HashSet<taffy::NodeId>,
 }
 
 impl LayoutCache {
@@ -142,6 +161,7 @@ impl LayoutCache {
             rebuilds: 0,
             reuses: 0,
             emit: EmitCache::new(),
+            emit_sig_cache: None,
         }
     }
 

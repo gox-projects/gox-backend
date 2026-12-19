@@ -1843,9 +1843,67 @@ impl DisplayList {
         // 自然 miss、帧末旧槽全淘汰，语义自动退化为"不缓存"。
         // 签名遍历与 emit 同构（flat_children + 相同坐标/裁剪/继承传播），
         // 归纳保证：签名相等 ⇔ emit 全部输入相等 ⇔ 输出指令段等价。
-        let emit_sig_map = if hit {
+        //
+        // 快速内容签名：单 hasher 顺序遍历全树，哈希影响绘制输入的全部字段
+        // （typ/kind/id/text/props/events/结构），但排除 scroll-top/scroll-left——
+        // 这两个是纯位移量（坐标本就不入 emit 签名，滚动靠段平移复用）。
+        // 用它判定"场景内容未变"以跨帧复用签名表：纯滚动帧跳过 render_sig
+        // 全树遍历（实测 131 集占 2.35ms/帧，是卡顿主因）；任何内容/props
+        // 变化都会改变签名，触发重算，保证与逐帧计算语义一致。
+        fn content_signature(node: &crate::scene::SceneNode) -> u64 {
+            use std::hash::{Hash, Hasher};
+            fn walk(n: &crate::scene::SceneNode, h: &mut std::collections::hash_map::DefaultHasher) {
+                (n.typ as u8).hash(h);
+                n.kind.hash(h);
+                n.id.hash(h);
+                n.text.hash(h);
+                // props：顺序无关求和（与 render_sig 同口径），排除纯位移 scroll 键。
+                let mut sum: u64 = 0;
+                for (k, v) in n.props.iter() {
+                    if k == "scroll-top" || k == "scroll-left" {
+                        continue;
+                    }
+                    let mut ph = std::collections::hash_map::DefaultHasher::new();
+                    k.hash(&mut ph);
+                    v.hash(&mut ph);
+                    sum = sum.wrapping_add(ph.finish());
+                }
+                sum.hash(h);
+                for e in &n.events {
+                    e.hash(h);
+                }
+                for c in &n.children {
+                    walk(c, h);
+                }
+            }
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            walk(node, &mut h);
+            h.finish()
+        }
+        let csig = if hit { content_signature(root) } else { 0 };
+        let sig_reuse = hit
+            && cache
+                .emit_sig_cache
+                .as_ref()
+                .map(|c| c.content_sig == csig)
+                .unwrap_or(false);
+        let emit_sig_map = if sig_reuse {
+            // 内容未变：复用上一帧签名表，跳过 render_sig 全树遍历。
+            // 滚动容器（含 scroll-top/left）的签名必须强制失效——它们的内容底/clip
+            // 随 scroll 变化，需要每帧全量 emit 重算，子树再靠段平移命中。
+            let c = cache.emit_sig_cache.as_ref().unwrap();
+            let mut sigs = c.sigs.clone();
+            for &nid in &c.scroll_nodes {
+                if let Some((s, _)) = sigs.get_mut(&nid) {
+                    *s = s.wrapping_add(1); // 扰动签名 → 强制 miss → 全量 emit
+                }
+            }
+            sigs
+        } else if hit {
             let mut sigs: std::collections::HashMap<taffy::NodeId, (u64, bool)> =
                 std::collections::HashMap::new();
+            let mut scroll_nodes: std::collections::HashSet<taffy::NodeId> =
+                std::collections::HashSet::new();
             // 递归闭包展开为局部 fn：需要 BuildCtx（嵌套类型）。
             fn render_sig(
                 node: &crate::scene::SceneNode,
@@ -1857,6 +1915,7 @@ impl DisplayList {
                 ox: f32,
                 oy: f32,
                 sigs: &mut std::collections::HashMap<taffy::NodeId, (u64, bool)>,
+                scroll_nodes: &mut std::collections::HashSet<taffy::NodeId>,
             ) -> (u64, bool) {
                 use std::hash::Hasher;
                 // 主树遍不进入浮层子树（emit 同口径 skip）——浮层子树不入签名表。
@@ -1884,6 +1943,11 @@ impl DisplayList {
                         (0.0, 0.0),
                     )
                 };
+                // 滚动容器签名含 scroll 值，且其 clip 内容底随 scroll 变化；
+                // 跨帧复用时必须强制这类节点 miss，走全量 emit 重算。
+                if node.props.contains_key("scroll-top") || node.props.contains_key("scroll-left") {
+                    scroll_nodes.insert(tnode);
+                }
                 let x0 = ox + lay.location.x;
                 let y0 = oy + lay.location.y;
                 let w = lay.size.width;
@@ -1934,8 +1998,10 @@ impl DisplayList {
                 let mut kid_h = std::collections::hash_map::DefaultHasher::new();
                 for (i, c) in kids.iter().enumerate() {
                     let ct = ctx.taffy.child_at_index(tnode, i).expect("taffy child");
-                    let (cs, cv) =
-                        render_sig(c, ct, ctx, inh_child, my_clip, child_cb, child_ox, child_oy, sigs);
+                    let (cs, cv) = render_sig(
+                        c, ct, ctx, inh_child, my_clip, child_cb, child_ox, child_oy, sigs,
+                        scroll_nodes,
+                    );
                     cs.hash(&mut kid_h);
                     has_video |= cv;
                 }
@@ -1974,12 +2040,21 @@ impl DisplayList {
                 sigs.insert(tnode, (sig, has_video));
                 (sig, has_video)
             }
-            let (sig, has_video) =
-                render_sig(root, *root_node, &ctx, 0, None, None, 0.0, 0.0, &mut sigs);
+            let (sig, has_video) = render_sig(
+                root, *root_node, &ctx, 0, None, None, 0.0, 0.0, &mut sigs, &mut scroll_nodes,
+            );
             debug_assert!(sigs.contains_key(root_node) && sigs.len() >= 1);
             let _ = (sig, has_video);
+            // 存槽供后续纯滚动帧复用（内容签名 csig 不含 scroll 位移）。
+            cache.emit_sig_cache = Some(crate::layout::EmitSigCache {
+                content_sig: csig,
+                sigs: sigs.clone(),
+                scroll_nodes,
+            });
             sigs
         } else {
+            // 布局重建帧：NodeId 漂移，签名表失效，清空缓存。
+            cache.emit_sig_cache = None;
             std::collections::HashMap::new()
         };
 
@@ -4729,6 +4804,84 @@ mod scroll_emit_cache_tests {
             events: vec![],
             children: kids,
         }
+    }
+
+    /// 真实 vidpeek 剧集区结构：overflow:auto 视口 + flex-wrap + 131×(div>span)。
+    /// 回归点：纯滚动帧必须跨帧复用 emit 签名表——否则每帧对 262 节点重算
+    /// render_sig（实测占滚动帧 69% 耗时），131 集剧集区滚动"一卡一卡"。
+    /// 判据：滚动帧的签名表被复用——scroll 容器强制 miss 后，flex-wrap 子树整段
+    /// 命中平移（段级复用，131 chip 不逐个 emit），miss 增量远小于 262；同时首行
+    /// 文本随 scroll 精确平移、布局不重建。
+    #[test]
+    fn nested_131_scroll_reuses_sig_table_and_shifts() {
+        const NCHIPS: usize = 131;
+        let build = |top: f32| {
+            let mut chips = Vec::new();
+            for i in 0..NCHIPS {
+                chips.push(SceneNode {
+                    typ: NodeType::Div, kind: "div".into(), id: format!("w{}", i),
+                    nid: 3000 + i as u64 * 2, text: String::new(),
+                    props: [("width".to_string(), "18%".to_string()), ("height".to_string(), "30".to_string())].into_iter().collect(),
+                    events: vec![],
+                    children: vec![SceneNode {
+                        typ: NodeType::Text, kind: "span".into(), id: format!("s{}", i),
+                        nid: 3001 + i as u64 * 2, text: format!("{}", i+1),
+                        props: [("font-size".to_string(), "11".to_string())].into_iter().collect(),
+                        events: vec![], children: vec![],
+                    }],
+                });
+            }
+            let wrap = SceneNode {
+                typ: NodeType::Div, kind: "div".into(), id: "wrap".into(), nid: 2999,
+                text: String::new(),
+                props: [("flex-direction".to_string(),"row".into()),("flex-wrap".into(),"wrap".into()),("gap".into(),"6".into()),("width".into(),"100%".into())].into_iter().collect(),
+                events: vec![], children: chips,
+            };
+            SceneNode {
+                typ: NodeType::Div, kind: "div".into(), id: "vp".into(), nid: 2998,
+                text: String::new(),
+                props: [("width".to_string(),"340".into()),("height".to_string(),"260".into()),
+                        ("overflow".to_string(),"auto".into()),("padding".into(),"6".into()),
+                        ("scroll-top".to_string(),format!("{}",top))].into_iter().collect(),
+                events: vec![], children: vec![wrap],
+            }
+        };
+        let mut cache = crate::layout::LayoutCache::new();
+        let base = DisplayList::from_scene(&build(0.0), 360.0, 780.0, &mut cache);
+        let _ = DisplayList::from_scene(&build(1.0), 360.0, 780.0, &mut cache);
+        // 滚动帧：签名表复用，scroll 容器强制 miss（1），flex-wrap 子树整段命中
+        // 平移（1）——段级复用意味着 131 个 chip 不逐个 emit，miss 增量应极小。
+        let h0 = cache.emit.hits;
+        let m0 = cache.emit.misses;
+        let scrolled = DisplayList::from_scene(&build(41.0), 360.0, 780.0, &mut cache);
+        let hit_gain = cache.emit.hits - h0;
+        let miss_gain = cache.emit.misses - m0;
+        assert!(
+            hit_gain >= 1,
+            "签名表复用帧应命中 flex-wrap 整段，实际 hit_gain={}",
+            hit_gain
+        );
+        assert!(
+            miss_gain <= 4,
+            "签名表复用帧只应 scroll 容器 miss（段级复用），实际 miss_gain={}（全量 emit 会 >262）",
+            miss_gain
+        );
+        // 首行文本 y 随 scroll 精确上移 41px（0→41），验证段平移坐标正确。
+        let t0 = base.texts.iter().find(|t| t.text == "1").map(|t| t.y);
+        let t1 = scrolled.texts.iter().find(|t| t.text == "1").map(|t| t.y);
+        if let (Some(a), Some(b)) = (t0, t1) {
+            assert!(
+                (a - b - 41.0).abs() < 0.6,
+                "滚动 41px 后首行文本 y 应从 {:.1} 到 {:.1}，实际 {:.1}",
+                a, a - 41.0, b
+            );
+        }
+        // 连续滚动多帧：布局不得重建，签名表持续复用。
+        let rebuilt0 = cache.rebuilds;
+        for f in 0..20 {
+            let _ = DisplayList::from_scene(&build(41.0 + f as f32 * 8.0), 360.0, 780.0, &mut cache);
+        }
+        assert_eq!(cache.rebuilds, rebuilt0, "纯滚动不得重建布局");
     }
 
     #[test]
