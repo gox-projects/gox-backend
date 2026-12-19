@@ -2226,6 +2226,7 @@ impl DisplayList {
             tinh: TextInherit,
             emit_sigs: &std::collections::HashMap<taffy::NodeId, (u64, bool)>,
             ecache: &mut crate::layout::EmitCache,
+            cull: bool,
         ) -> f32 {
             // 主树遍历时跳过浮层子树（它们由后续的遮罩/浮层遍单独绘制，保证层级）。
             if skip_overlays && is_overlay(node) {
@@ -2389,7 +2390,11 @@ impl DisplayList {
                     crate::style::align_offset(my_tinh.align, w, tw)
                 };
                 let block_h = line_h * lines.len() as f32;
-                if !clip_rejects(my_clip, x, y, size * 4.0, block_h.max(size * 1.35)) {
+                // cull=false（滚动容器子树）：不做 emit 期剔除，图元完整入段缓存，
+                // 靠 GPU 绘制端 clip 裁剪。否则可见文本子集随 scroll 变化，而 chip
+                // 签名不含 scroll → 跨 scroll 命中旧段 → 内容错位/空白（实测滚到底
+                // 反向滚剧集网格全空）。
+                if !cull || !clip_rejects(my_clip, x, y, size * 4.0, block_h.max(size * 1.35)) {
                     // 统一渐变文字：按 ch 边界把文本切成着色分段，glyphon 逐 span 上色。
                     // 折行后基于新文本生成 spans，保证分段与 buffer 字符一一对应。
                     let mut spans = my_gradient
@@ -2743,6 +2748,9 @@ impl DisplayList {
                     my_tinh,
                     emit_sigs,
                     &mut *ecache,
+                    // 进入 overflow 裁剪容器后，子树图元需完整入缓存段（不随 scroll
+                    // 变化被剔除），否则跨 scroll 命中旧段导致内容错位/空白。
+                    cull && !(node.typ == NodeType::Div && st.overflow.clips_any()),
                 );
                 if child_bottom > subtree_bottom {
                     subtree_bottom = child_bottom;
@@ -2833,6 +2841,7 @@ impl DisplayList {
             TextInherit::default(),
             &emit_sig_map,
             &mut cache.emit,
+            true,
         );
         // 层 0 结束：主树（无浮层时的完整画面）。
         dl.shape_layer_ends.push(dl.shapes.len());
@@ -2861,6 +2870,7 @@ impl DisplayList {
                 TextInherit::default(),
                 &emit_sig_map,
                 &mut cache.emit,
+                true,
             );
         }
         // 层 1 结束：scrim（全屏遮罩，拦截外部点击）。
@@ -2891,6 +2901,7 @@ impl DisplayList {
                     TextInherit::default(),
                     &emit_sig_map,
                     &mut cache.emit,
+                    true,
                 );
             }
         }
@@ -4882,6 +4893,67 @@ mod scroll_emit_cache_tests {
             let _ = DisplayList::from_scene(&build(41.0 + f as f32 * 8.0), 360.0, 780.0, &mut cache);
         }
         assert_eq!(cache.rebuilds, rebuilt0, "纯滚动不得重建布局");
+    }
+
+    /// 回归：滚到底越界饱和（scroll-top 远超 max）后回弹到 max，再反向滚——
+    /// 剧集内容不得整屏空白。真实窗口观测：滚到底后 emit 缓存槽在越界态
+    /// (scroll-top≈804, max=712) 建立，回弹到 712 再反向到 672 时内容空白。
+    /// 判据：视口 [0,260] 内应有相当数量的剧集文本。
+    #[test]
+    fn overscroll_then_reverse_keeps_content_visible() {
+        const NCHIPS: usize = 131;
+        let build = |top: f32| {
+            let mut chips = Vec::new();
+            for i in 0..NCHIPS {
+                chips.push(SceneNode {
+                    typ: NodeType::Div, kind: "div".into(), id: format!("w{}", i),
+                    nid: 3000 + i as u64 * 2, text: String::new(),
+                    props: [("width".to_string(), "18%".to_string()), ("height".to_string(), "30".to_string())].into_iter().collect(),
+                    events: vec![],
+                    children: vec![SceneNode {
+                        typ: NodeType::Text, kind: "span".into(), id: format!("s{}", i),
+                        nid: 3001 + i as u64 * 2, text: format!("{}", i+1),
+                        props: [("font-size".to_string(), "11".to_string())].into_iter().collect(),
+                        events: vec![], children: vec![],
+                    }],
+                });
+            }
+            let wrap = SceneNode {
+                typ: NodeType::Div, kind: "div".into(), id: "wrap".into(), nid: 2999,
+                text: String::new(),
+                props: [("flex-direction".to_string(),"row".into()),("flex-wrap".into(),"wrap".into()),("gap".into(),"6".into()),("width".into(),"100%".into())].into_iter().collect(),
+                events: vec![], children: chips,
+            };
+            SceneNode {
+                typ: NodeType::Div, kind: "div".into(), id: "vp".into(), nid: 2998,
+                text: String::new(),
+                props: [("width".to_string(),"340".into()),("height".to_string(),"260".into()),
+                        ("overflow".to_string(),"auto".into()),("padding".into(),"6".into()),
+                        ("scroll-top".to_string(),format!("{}",top))].into_iter().collect(),
+                events: vec![], children: vec![wrap],
+            }
+        };
+        let visible = |dl: &DisplayList| -> usize {
+            dl.texts.iter().filter(|t| {
+                let n = t.text.parse::<u32>().ok();
+                n.is_some() && t.y >= -2.0 && t.y <= 260.0
+            }).count()
+        };
+        let mut cache = crate::layout::LayoutCache::new();
+        let _ = DisplayList::from_scene(&build(0.0), 360.0, 780.0, &mut cache);
+        // 逐帧滚到底（含越界饱和 804）
+        for top in [40.0, 100.0, 200.0, 400.0, 650.0, 712.0, 780.0, 804.0, 804.0, 804.0] {
+            let _ = DisplayList::from_scene(&build(top), 360.0, 780.0, &mut cache);
+        }
+        // 回弹到 max
+        let rebound = DisplayList::from_scene(&build(712.0), 360.0, 780.0, &mut cache);
+        let n_rebound = visible(&rebound);
+        // 反向滚
+        let rev = DisplayList::from_scene(&build(672.0), 360.0, 780.0, &mut cache);
+        let n_rev = visible(&rev);
+        eprintln!("[DBG] visible texts: rebound(712)={} reverse(672)={}", n_rebound, n_rev);
+        assert!(n_rebound > 3, "回弹到底视口内应有多集文本，实际 {}", n_rebound);
+        assert!(n_rev > 3, "反向滚后视口内应有多集文本（不得空白），实际 {}", n_rev);
     }
 
     #[test]

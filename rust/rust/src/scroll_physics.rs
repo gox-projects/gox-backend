@@ -104,10 +104,26 @@ impl ScrollFling {
     pub fn kick(&mut self, delta_px: f32, now_s: f64) {
         // 先把上一帧到现在的惯性推进到"当下"，保证速度连续。
         self.advance(now_s);
+        let impulse = delta_px * FLING_GAIN;
+        // 反向滚：旧惯性方向与新冲量相反时，不能用累加——连续同向滚到底会把 vel
+        // 顶到 1200+，反向一次 -40 只减 480 仍为正，表现为"反向滚没反应/还往下冲"。
+        // 直接以本次冲量作为新速度，让反向第一下就跟手、且不会冲出一大屏。
+        if self.vel != 0.0 && impulse != 0.0 && impulse.is_sign_negative() != self.vel.is_sign_negative() {
+            self.vel = impulse;
+        } else {
+            self.vel = (self.vel + impulse).clamp(-FLING_MAX_VEL, FLING_MAX_VEL);
+        }
         self.pos += delta_px;
-        // 越界方向限制累积：连续滚轮时不能让 pos 无限远离边界。
+        // 反向滚且处于越界区：把不可见的深越界位移一次性收回，让橡皮筋显示值
+        // 立即跟着回移（否则 pos 停在饱和区，反向要滚好几下画面才动）。
+        if self.pos > self.max && delta_px < 0.0 {
+            let over = self.pos - self.max;
+            self.pos = self.max + over * 0.2;
+        } else if self.pos < self.min && delta_px > 0.0 {
+            let over = self.min - self.pos;
+            self.pos = self.min - over * 0.2;
+        }
         self.pos = self.clamp_overscroll(self.pos);
-        self.vel = (self.vel + delta_px * FLING_GAIN).clamp(-FLING_MAX_VEL, FLING_MAX_VEL);
         self.rebound = None; // 用户再次滚动，取消回弹（速度连续）。
         self.last_s = now_s;
     }
@@ -270,6 +286,34 @@ mod tests {
         let before = s.pos;
         s.kick(-40.0, t);
         assert!(s.pos < before - 30.0, "反向一次应立即使 pos 明显回移: {:.1}->{:.1}", before, s.pos);
+    }
+
+    #[test]
+    fn reverse_from_deep_overscroll_returns_promptly() {
+        // 复现用户反馈："滚一下马上滚动条就不见了，然后像有 bug"。
+        // 真实窗口观测：滚到底后反向滚，scroll-top 写回值长期停在深越界区
+        // （rubber 饱和、内容被上移出视口 → 剧集区空白），滚动条随之淡出。
+        // 反向滚轮必须能快速消耗不可见的越界位移，让内容回到视口。
+        let mut s = ScrollFling::new(712.0, 0.0, 712.0, 260.0, 0.0);
+        let mut t = 0.0f64;
+        for _ in 0..12 {
+            s.kick(40.0, t);
+            s.tick(t);
+            t += 0.016;
+        }
+        let deep = s.tick(t);
+        eprintln!("[DBG] deep pos={:.1} vel={:.1} display={:.1}", s.pos, s.vel, deep);
+        s.kick(-40.0, t);
+        let back = s.tick(t);
+        eprintln!("[DBG] after reverse pos={:.1} vel={:.1} display={:.1}", s.pos, s.vel, back);
+        assert!(
+            back < deep - 10.0,
+            "反向滚应立即使显示回移: {:.1} -> {:.1}", deep, back
+        );
+        assert!(
+            back <= 712.0 + 60.0,
+            "反向滚后不应长期停在深越界空白: {:.1}", back
+        );
     }
 
     #[test]
