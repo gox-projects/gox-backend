@@ -22,16 +22,18 @@ impl FlingMotion {
         FlingMotion { from, v0, tau, start_s }
     }
 
-    /// 返回 (位置, 速度, 是否已静止)。静止后固定在渐近终点。
+    /// 返回 (位置, 速度, 是否已静止)。速度低于阈值时报告静止，但位置仍取
+    /// 当前解析值而非直接跳到渐近终点——后者会造成 v_stop*tau 的可见跳变。
+    /// 与 gox-core/runtime/scene/scroll_physics.go 逐行对齐。
     pub fn sample(&self, now_s: f64) -> (f32, f32, bool) {
         let mut t = now_s - self.start_s;
         if t < 0.0 { t = 0.0; }
         let decay = (-t / self.tau as f64).exp() as f32;
         let v = self.v0 * decay;
-        if v.abs() < FLING_STOP_VEL {
-            return (self.from + self.v0 * self.tau, 0.0, true);
-        }
         let pos = self.from + self.v0 * self.tau * (1.0 - decay);
+        if v.abs() < FLING_STOP_VEL {
+            return (pos, 0.0, true);
+        }
         (pos, v, false)
     }
 }
@@ -45,7 +47,8 @@ pub fn rubber_band(x: f32, extent: f32) -> f32 {
     if x <= 0.0 { return 0.0; }
     let extent = if extent <= 0.0 { 1.0 } else { extent };
     let c = RUBBER_CONSTANT * extent;
-    (c * x) / (c + x)
+    // 等价变形 c/(1+c/x)：x 极大时 c*x 会溢出成 Inf，此式稳定收敛到 c。
+    c / (1.0 + c / x)
 }
 
 // ---- 单容器滚动惯性状态机（纯逻辑，Renderer 仅做写回） ----
@@ -114,6 +117,13 @@ impl ScrollFling {
     /// 再往外的 pos 只会被压缩成几乎相同的显示值，却会拖慢回弹、让反向滚要先
     /// 抵消一大段不可见的越界位移（表现为"一直滚没反应、滚很久才动一下"）。
     const OVERSCROLL_CLAMP: f32 = 1.0;
+
+    /// 只读观测：当前内部物理位置（未叠加橡皮筋压缩）。供真实场景回放/诊断使用。
+    pub fn pos(&self) -> f32 { self.pos }
+    /// 只读观测：当前速度（px/s）。
+    pub fn velocity(&self) -> f32 { self.vel }
+    /// 只读观测：是否处于越界回弹态。
+    pub fn is_rebounding(&self) -> bool { self.rebound.is_some() }
 
     /// 滚轮冲量：delta_px（px，向下为正）转成惯性速度，位移完全由 advance 的
     /// 速度积分推进——不再 pos += delta，消除滚轮瞬间的 40px 跳变（连滚时
@@ -272,7 +282,10 @@ mod tests {
         let m = FlingMotion::new(0.0, 1000.0, 0.33, 0.0);
         let (p, v, settled) = m.sample(3.0);
         assert!(settled);
-        assert!((p - 330.0).abs() < 1e-3, "渐近终点 {}", p);
+        // 连续逼近：静止位置略低于渐近终点，残差 ≤ FLING_STOP_VEL*tau。
+        let asymptote = 1000.0 * 0.33;
+        assert!(p <= asymptote + 1e-3 && asymptote - p <= FLING_STOP_VEL * 0.33 + 1e-3,
+            "静止位置超出渐近终点残差范围: {}", p);
         assert_eq!(v, 0.0);
     }
 
@@ -332,6 +345,46 @@ mod tests {
         }
         assert!(settled_t > 0.0 && settled_t <= 2.0, "回弹应在 2s 内完成，实际={:.2}s", settled_t);
         assert!((last - 100.0).abs() < 1.0, "应回弹到 max: {}", last);
+    }
+
+    /// 停止瞬间位置连续性：相邻帧位移不得超过速度隐含的步长。
+    /// 与 gox-core TestFlingStopPositionContinuity 对拍。
+    #[test]
+    fn fling_stop_position_continuity() {
+        let m = FlingMotion::new(0.0, 1000.0, DEFAULT_FLING_TAU, 0.0);
+        let dt = 1.0 / 60.0;
+        let (mut prev_p, mut prev_v) = (0.0f32, 1000.0f32);
+        for i in 1..=600 {
+            let now = i as f64 * dt;
+            let (p, v, settled) = m.sample(now);
+            let jump = (p - prev_p).abs();
+            let max_step = prev_v.abs() * dt as f32 * 1.2 + 0.01;
+            assert!(jump <= max_step,
+                "停止瞬间位置跳变: frame={i} prev={prev_p} p={p} jump={jump} max={max_step} vel={v} settled={settled}");
+            prev_p = p;
+            prev_v = v;
+            if settled { break; }
+        }
+    }
+
+    /// 极小初速不得在起点跳到渐近终点。
+    #[test]
+    fn fling_tiny_initial_velocity_no_jump() {
+        let m = FlingMotion::new(10.0, 5.0, DEFAULT_FLING_TAU, 0.0);
+        let (p, v, settled) = m.sample(0.0);
+        assert!((p - 10.0).abs() < 1e-6, "极小初速起点跳变: {p}");
+        assert!(settled && v == 0.0);
+    }
+
+    /// 橡皮筋极大输入不得溢出成 Inf，应饱和到 c。
+    #[test]
+    fn rubber_band_extreme_input_finite() {
+        let c = RUBBER_CONSTANT * 600.0;
+        for x in [1e30f32, 1e38] {
+            let got = rubber_band(x, 600.0);
+            assert!(got.is_finite(), "x={x} 非有限: {got}");
+            assert!(got <= c + 1e-3, "x={x} 超过饱和上限: {got}");
+        }
     }
 
     #[test]
