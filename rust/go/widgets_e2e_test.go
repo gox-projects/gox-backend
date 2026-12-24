@@ -5,6 +5,7 @@ package rustbackend
 // 证明"同一套 GX 组件库在 Rust 后端可用"，而不只是 Skia 后端。
 
 import (
+	Signal "github.com/robertpanvip/gox-core/runtime/signal"
 	"strings"
 	"testing"
 
@@ -43,9 +44,7 @@ func countAllNodes(n *scene.Node) int {
 
 func TestWidgetsSceneAcrossRustMirror(t *testing.T) {
 	// 用公共组件库构建一棵混合场景：容器 + 卡片 + 交互组件 + img + canvas。
-	root := widgets.Col(scene.Props{
-		"width": "400", "gap": "8",
-		"children": func() any {
+	root := widgets.Col(widgets.FlexProps{Width:Signal.New("400"),Gap:Signal.New("8"),Children:func() any {
 			return []any{
 				widgets.Card(widgets.CardProps{
 					Title: signal.New("统计"), Tone: signal.New("cyan"),
@@ -58,17 +57,13 @@ func TestWidgetsSceneAcrossRustMirror(t *testing.T) {
 					Label: signal.New("提交"), Variant: signal.New("primary"),
 					Width: signal.New(""), Height: signal.New(""), Icon: signal.New(""),
 				}),
-				widgets.Img(scene.Props{"src": "data:image/png;base64,AAAA", "width": "100", "height": "60", "object-fit": "cover"}),
-				widgets.Canvas(scene.Props{
-					"width": "200", "height": "80",
-					"ops": []canvas.Op{
+				widgets.Img(widgets.ImgProps{Src:"data:image/png;base64,AAAA",Width:"100",Height:"60",ObjectFit:"cover",}),
+				widgets.Canvas(widgets.CanvasProps{Width:"200",Height:"80",Ops:[]canvas.Op{
 						{Kind: canvas.OpRect, X: 0, Y: 0, W: 200, H: 80, Fill: "#0b1020"},
 						{Kind: canvas.OpPath, D: "M0 70 L100 20 L200 50", Stroke: "#2dd4bf", StrokeWidth: 2},
-					},
-				}),
+					},}),
 			}
-		},
-	}).Root()
+		},Align:Signal.New(""),AlignItems:Signal.New(""),Justify:Signal.New(""),}).Root()
 
 	// 先断言 Go 侧场景树结构正确（组件库本身产出预期节点）。
 	if countNodeKind(root, "img") != 1 {

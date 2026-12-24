@@ -3,6 +3,7 @@
 package main
 
 import (
+	Signal "github.com/robertpanvip/gox-core/runtime/signal"
 	"fmt"
 
 	rb "github.com/gox-projects/gox-backend/rust/go"
@@ -46,38 +47,24 @@ func main() {
 	// 接入层装配：gx.use(Backend) → Use(接口值) + 逐窗 Render。
 	handle := gxapp.Use(rb.NewBackend())
 	app, err := handle.Render(func() any {
-		return widgets.Col(scene.Props{
-			"width": "640", "height": "480", "padding": "24", "gap": "16",
-			"bg": widgets.ThemeBg, "align": "center",
-			"children": func() any {
+		return widgets.Col(widgets.FlexProps{Width:Signal.New("640"),Height:"480",Padding:"24",Gap:Signal.New("16"),Bg:widgets.ThemeBg,Align:Signal.New("center"),Children:func() any {
 				return []any{
 					textNode("Popover / Select 浮层验证", widgets.ThemeAccent, "20"),
 					// 触发按钮 + 浮层
-					widgets.Popover(scene.Props{
-						"state":     state,
-						"placement": "bottom-start",
-						"offset":    "8",
-						"width":     "180",
-						"trigger": func() any {
+					widgets.Popover(widgets.PopoverProps{State:state,Placement:Signal.New("bottom-start"),Offset:Signal.New("8"),Width:Signal.New("180"),Trigger:func() any {
 							return widgets.Button(widgets.ButtonProps{Label: signal.New("选择项 ▾"), Variant: signal.New("primary")})
-						},
-						"content": func() any {
-							return widgets.Col(scene.Props{
-								"gap": "2",
-								"children": func() any {
+						},Content:func() any {
+							return widgets.Col(widgets.FlexProps{Gap:Signal.New("2"),Children:func() any {
 									return []any{
 										menuItem("选项一 · Alpha"),
 										menuItem("选项二 · Beta"),
 										menuItem("选项三 · Gamma"),
 									}
-								},
-							})
-						},
-					}),
+								},Align:Signal.New(""),AlignItems:Signal.New(""),Justify:Signal.New(""),Width:Signal.New(""),})
+						},Open:Signal.New(false),NoScrim:Signal.New(false),}),
 					textNode("上方内容层，用于验证浮层盖在其之上", widgets.ThemeMuted, "13"),
 				}
-			},
-		})
+			},AlignItems:Signal.New(""),Justify:Signal.New(""),})
 	}, gxapp.WindowConfig{Title: "Overlay Demo", Width: 640, Height: 480})
 	if err != nil {
 		panic(err)

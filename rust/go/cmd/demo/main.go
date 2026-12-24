@@ -4,6 +4,7 @@
 package main
 
 import (
+	Signal "github.com/robertpanvip/gox-core/runtime/signal"
 	"fmt"
 	"time"
 
@@ -67,17 +68,12 @@ func main() {
 	// 全部外观来自预制组件库；业务只描述语义。Rust 后端理解同一套属性
 	// （含 align-items/justify-content 与样式继承），无需改一行组件代码。
 	app.Render(func() any {
-		return widgets.Col(scene.Props{
-			"width": "760", "gap": "14", "padding": "20",
-			"align": "center", // 交叉轴居中 → 卡片行/输入框/文字全部水平居中
-			"children": func() any {
+		return widgets.Col(widgets.FlexProps{Width:Signal.New("760"),Gap:Signal.New("14"),Padding:"20",Align:Signal.New("center"),Children:func() any {
 				return []any{
 					// 标题
 					textNode("PULSE · 脉冲看板", "#e2e8f0", "26"),
 					// 三张卡片（预制 Card）
-					widgets.Row(scene.Props{
-						"gap": "14",
-						"children": func() any {
+					widgets.Row(widgets.FlexProps{Gap:Signal.New("14"),Children:func() any {
 							return []any{
 								widgets.Card(widgets.CardProps{
 									Title: signal.New("请求量"), Tone: signal.New("cyan"), Width: signal.New("208"),
@@ -92,43 +88,35 @@ func main() {
 									Children: textNode("99.98%", "#fb923c", "28"),
 								}),
 							}
-						},
-					}),
+						},Align:Signal.New(""),AlignItems:Signal.New(""),Justify:Signal.New(""),Width:Signal.New(""),}),
 					// 进度条（预制 Progress，signal 驱动）
 					widgets.Progress(widgets.ProgressProps{
 						Value: signal.Computed(func() int { return load() }), Tone: signal.New("cyan"),
 						Width: signal.New("360"), Label: signal.New("系统负载"),
 					}),
 					// 徽章行（预制 Badge）
-					widgets.Row(scene.Props{
-						"gap": "10",
-						"children": func() any {
+					widgets.Row(widgets.FlexProps{Gap:Signal.New("10"),Children:func() any {
 							return []any{
 								widgets.Badge(widgets.BadgeProps{Label: signal.New("LIVE"), Tone: signal.New("green"), Dot: signal.New(true)}),
 								widgets.Badge(widgets.BadgeProps{Label: signal.New("RUST BACKEND"), Tone: signal.New("cyan")}),
 								widgets.Badge(widgets.BadgeProps{Label: signal.New("GRX2 增量"), Tone: signal.New("purple")}),
 							}
-						},
-					}),
+						},Align:Signal.New(""),AlignItems:Signal.New(""),Justify:Signal.New(""),Width:Signal.New(""),}),
 					// 分隔线（预制 Divider）
 					widgets.Divider(widgets.DividerProps{Width: signal.New("360")}),
 					// canvas 原语：用预制 Canvas 组件画一张折线图（Rust 端 tiny-skia / Skia 端原生绘制）
-					widgets.Canvas(scene.Props{
-						"width": "360", "height": "70", "bg": "#0b1020", "border-radius": "8",
-						"ops": func() []canvas.Op {
+					widgets.Canvas(widgets.CanvasProps{Width:"360",Height:"70",Bg:"#0b1020",BorderRadius:"8",Ops:func() []canvas.Op {
 							return []canvas.Op{
 								{Kind: canvas.OpLine, X1: 0, Y1: 60, X2: 360, Y2: 60, Stroke: "#334155", StrokeWidth: 1},
 								{Kind: canvas.OpLine, X1: 0, Y1: 30, X2: 360, Y2: 30, Stroke: "#334155", StrokeWidth: 1},
 								{Kind: canvas.OpPath, D: "M0 55 L60 40 L120 48 L180 20 L240 35 L300 12 L360 25", Stroke: "#2dd4bf", StrokeWidth: 2},
 								{Kind: canvas.OpCircle, CX: 300, CY: 12, R: 4, Fill: "#fb923c"},
 							}
-						},
-					}),
+						},}),
 					// 交互组件验证（预制 Slider / Switch / Segmented）
-					widgets.Slider(scene.Props{"value": func() float64 { return float64(load()) }, "min": 0, "max": 100, "width": "360",
-						"onChange": widgets.BindNumber(func(v float64) { load(int(v)) })}),
-					widgets.Switch(scene.Props{"label": "启用实时刷新", "checked": true}),
-					widgets.Segmented(scene.Props{"options": []string{"CPU", "MEM", "NET"}, "value": "CPU"}),
+					widgets.Slider(widgets.SliderProps{Value:Signal.Computed(func() float64 { return float64(load()) }),Min:0,Max:100,Width:"360",OnChange:widgets.BindNumber(func(v float64) { load(int(v)) }),Tone:Signal.New(""),Label:Signal.New(""),}),
+					widgets.Switch(widgets.SwitchProps{Label:Signal.New("启用实时刷新"),Checked:Signal.New(true),Tone:Signal.New(""),}),
+					widgets.Segmented(widgets.SegmentedProps{Options:[]string{"CPU", "MEM", "NET"},Value:Signal.New("CPU"),Tone:Signal.New(""),Width:Signal.New(""),}),
 					// 输入框（预制 Input，稳定 id + 受控 value）
 					widgets.Input(widgets.InputProps{
 						Id: signal.New("demo-input"), Value: name,
@@ -136,34 +124,19 @@ func main() {
 						OnInput: widgets.BindInput(func(s string) { name(s) }),
 					}),
 					// 新增组件验证：Tooltip / TimePicker / FilePicker / Table 均走同一套 GX 场景树。
-					widgets.Tooltip(scene.Props{
-						"trigger": func() any {
+					widgets.Tooltip(widgets.TooltipProps{Trigger:func() any {
 							return widgets.Button(widgets.ButtonProps{Label: signal.New("悬停我"), Variant: signal.New("secondary")})
-						},
-						"content":   func() any { return textNode("这是 Tooltip 提示", "#ffffff", "12") },
-						"placement": "top",
-					}),
-					widgets.TimePicker(scene.Props{
-						"value":    func() any { return "09:30" },
-						"onChange": widgets.BindValue(func(string) {}),
-					}),
-					widgets.FilePicker(scene.Props{
-						"label":  "选择文件…",
-						"onPick": widgets.BindPick(func([]string) {}),
-					}),
-					widgets.Table(scene.Props{
-						"columns": []widgets.TableColumn{
+						},Content:func() any { return textNode("这是 Tooltip 提示", "#ffffff", "12") },Placement:Signal.New("top"),Open:Signal.New(false),Offset:Signal.New(""),Width:Signal.New(""),}),
+					widgets.TimePicker(widgets.TimePickerProps{Value:func() any { return "09:30" },OnChange:widgets.BindValue(func(string) {}),Width:Signal.New(""),Tone:Signal.New(""),Placeholder:Signal.New(""),}),
+					widgets.FilePicker(widgets.FilePickerProps{Label:Signal.New("选择文件…"),OnPick:widgets.BindPick(func([]string) {}),Width:Signal.New(""),Tone:Signal.New(""),}),
+					widgets.Table(widgets.TableProps{Columns:[]widgets.TableColumn{
 							{Key: "k", Title: "键", Width: "120", Sortable: true},
 							{Key: "v", Title: "值", Width: "120"},
-						},
-						"rows":       func() any { return []any{[]string{"A", "1"}, []string{"B", "2"}} },
-						"row-height": 32, "viewport-height": 72,
-					}),
+						},Rows:func() any { return []any{[]string{"A", "1"}, []string{"B", "2"}} },RowHeight:32,ViewportHeight:72,Width:Signal.New(""),}),
 					// 底部说明
 					textNode("IME: 点击输入框后，中文组合串/上屏字经回调写回 signal", "#2dd4bf", "13"),
 				}
-			},
-		})
+			},AlignItems:Signal.New(""),Justify:Signal.New(""),})
 	})
 
 	// rustbackend 专属扩展（BindApp 增量流 / SetDispatcher 输入映射）按能力

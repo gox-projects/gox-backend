@@ -12,6 +12,7 @@
 package main
 
 import (
+	Signal "github.com/robertpanvip/gox-core/runtime/signal"
 	"encoding/base64"
 	"fmt"
 
@@ -75,10 +76,7 @@ func main() {
 	// img 节点带 onClick handler：从 SyntheticEvent.Data 读出 pathId 并回显。
 	// 视觉图与 ID 图共用同一 src，object-fit=fill 保证点击坐标与像素一一对应。
 	app.Render(func() any {
-		return widgets.Col(scene.Props{
-			"width": "520", "gap": "12", "padding": "18", "align": "center",
-			"bg": "#0b0b12",
-			"children": func() any {
+		return widgets.Col(widgets.FlexProps{Width:Signal.New("520"),Gap:Signal.New("12"),Padding:"18",Align:Signal.New("center"),Bg:"#0b0b12",Children:func() any {
 				return []any{
 					textNode("点击色块 / 环线 / SVG 文字，下面回显被点中的 id", "#94a3b8", "14"),
 					scene.Render(scene.Template{Ops: []scene.Op{
@@ -101,8 +99,7 @@ func main() {
 					}),
 					textNode(func() any { return picked() }, "#5eead4", "18"),
 				}
-			},
-		})
+			},AlignItems:Signal.New(""),Justify:Signal.New(""),})
 	})
 
 	win := handle.WindowOf(app).(*rb.Window)

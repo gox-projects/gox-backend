@@ -5,6 +5,7 @@ package skia
 // 后端按这些绝对坐标绘制（放大不失真、零位图）。
 
 import (
+	Signal "github.com/robertpanvip/gox-core/runtime/signal"
 	"fmt"
 	"testing"
 
@@ -16,7 +17,7 @@ import (
 )
 
 func TestIconVectorDraw(t *testing.T) {
-	inst := widgets.Icon(scene.Props{"name": "house", "size": 24, "color": "#0a84ff"})
+	inst := widgets.Icon(widgets.IconProps{Name:Signal.New("house"),Size:24,Color:Signal.New("#0a84ff"),Src:Signal.New(""),Tone:Signal.New(""),})
 	n := findKindSkia(inst.Root(), "canvas")
 	if n == nil {
 		t.Fatal("Icon 应产出 canvas 节点")
