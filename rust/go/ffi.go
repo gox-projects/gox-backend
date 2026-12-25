@@ -8,13 +8,13 @@ package rustbackend
 // Linux 托盘/菜单（muda + tray-icon）依赖 GTK3；winit 本身也依赖 GTK3，
 // 这里显式声明链接（桌面应用的既有运行时依赖，非新增）。
 #cgo linux,!android pkg-config: gtk+-3.0
-#cgo linux,!android LDFLAGS: -L${SRCDIR}/../rust/target/release -lgxbackend_rust -lpthread -ldl -lm
-#cgo darwin,!android LDFLAGS: -L${SRCDIR}/../rust/target/release -lgxbackend_rust -lpthread -lm
+#cgo linux,!android LDFLAGS: -L${SRCDIR}/../rust/target/release -lgxbackend_rust -lX11 -lXtst -lpthread -ldl -lm
+#cgo darwin,!android LDFLAGS: -L${SRCDIR}/../rust/target/release -lgxbackend_rust -lpthread -lm -framework CoreGraphics -framework CoreFoundation
 // -lwinmm：Windows 音频改用 waveOut（src/audio_output_win.rs）播放 ffmpeg
 // 解码出的 s16le PCM；新版 ffmpeg 已移除 wasapi 输出设备，故直连系统 winmm。
 // -limm32/-ldwmapi/-lntdll：gnu target 编译的 Rust std 引用了 Imm/Dwm/Nt 系列系统符号，
 // 需显式链接（msvc target 下由 CRT 隐含带入，gnu target 必须显式声明）。
-#cgo windows LDFLAGS: -L${SRCDIR}/../rust/target/release -lgxbackend_rust -lpthread -lm -lwinmm -limm32 -ldwmapi -lntdll
+#cgo windows LDFLAGS: -L${SRCDIR}/../rust/target/release -lgxbackend_rust -lpthread -lm -lwinmm -limm32 -ldwmapi -lntdll -luser32 -lgdi32
 #cgo android LDFLAGS: -lgxbackend_rust -ldl -lm -llog -landroid
 #cgo android,arm64 LDFLAGS: -L${SRCDIR}/../../rust/rust/target/aarch64-linux-android/release
 #cgo android,amd64 LDFLAGS: -L${SRCDIR}/../../rust/rust/target/x86_64-linux-android/release
@@ -82,6 +82,19 @@ extern void gx_tray_destroy();
 extern int  gx_menu_set_app(const char* menu_json);
 extern int  gx_menu_popup(void* handle, const char* menu_json, int x, int y);
 extern int  gx_platform_pump();
+// ---- 屏幕/窗口捕获（PixPin 类能力的采集地基）----
+extern int         gx_capture_screen_count();
+extern char*       gx_capture_screen_list();
+extern char*       gx_window_list();
+extern void        gx_capture_string_free(char* ptr);
+extern int         gx_capture_screen_rgba(int screen_index, int x, int y, int w, int h, unsigned char** out, int* out_w, int* out_h);
+extern int         gx_capture_window_rgba(unsigned long long window_id, unsigned char** out, int* out_w, int* out_h);
+extern void        gx_capture_buffer_free(unsigned char* ptr, int len);
+// ---- 取色 / 滤镜 / 几何标注 ----
+extern char*       gx_color_at(const unsigned char* rgba, int w, int h, int x, int y, int fmt);
+extern int         gx_color_parse(const char* text, int* out_r, int* out_g, int* out_b);
+extern int         gx_filter_apply(unsigned char* rgba, int w, int h, int kind, int x, int y, int rw, int rh, float param);
+extern int         gx_annotate_draw(unsigned char* rgba, int w, int h, const char* shapes_json);
 extern int         gx_measure_text_advances(const char* family, int size, float* narrow, float* wide);
 extern uint64_t    gx_bench_frame(const uint8_t* buf, int len, float width, float height, int iters);
 extern uint64_t    gx_bench_frame_cached(const uint8_t* buf, int len, float width, float height, int iters);
@@ -111,6 +124,10 @@ extern void gx_native_event_free(char* ptr);
 // 定义在 bridge.c：把 Go 导出回调注册给 Rust。
 extern void install_event_cb(void* handle, void* ctx);
 extern void install_platform_event_cb(unsigned long long ctx);
+extern void install_global_input_event_cb(unsigned long long ctx);
+extern int  gx_global_input_start();
+extern void gx_global_input_stop();
+extern int  gx_global_input_pump();
 */
 import "C"
 
@@ -533,6 +550,20 @@ func goPlatformEventBridge(jsonPtr *C.char, ctx unsafe.Pointer) {
 
 // installPlatformEventCbOnce 把 Go 的平台事件回调注册给 Rust（在 ffi.go 调用 C）。
 func installPlatformEventCbOnce() { C.install_platform_event_cb(0) }
+
+//export goGlobalInputBridge
+func goGlobalInputBridge(jsonPtr *C.char, ctx unsafe.Pointer) {
+	defer func() {
+		if r := recover(); r != nil {
+			if hook := bridgePanicHook; hook != nil {
+				hook("cgo-global-input", r, debug.Stack())
+			}
+		}
+	}()
+	dispatchGlobalInputEvent(C.GoString(jsonPtr))
+}
+
+func installGlobalInputEventCbOnce() { C.install_global_input_event_cb(0) }
 
 // cMeasureTextAdvances 调 Rust 编辑器字符 advance 实测（gx_measure_text_advances）。
 // 返回 narrow（ASCII 样本平均 advance）与 wide（CJK 样本平均 advance）；

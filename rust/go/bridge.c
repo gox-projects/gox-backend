@@ -25,3 +25,12 @@ extern void gx_platform_set_event_cb(gx_platform_event_cb cb, unsigned long long
 void install_platform_event_cb(unsigned long long ctx) {
     gx_platform_set_event_cb((gx_platform_event_cb)goPlatformEventBridge, ctx);
 }
+
+/* ---- 全局鼠标/键盘输入流（框选 / 取色放大镜 / Win+拖动贴图）---- */
+typedef void (*gx_global_input_cb)(const char* json, void* ctx);
+extern void goGlobalInputBridge(char* json, void* ctx);
+extern void gx_global_input_set_event_cb(gx_global_input_cb cb, unsigned long long ctx);
+
+void install_global_input_event_cb(unsigned long long ctx) {
+    gx_global_input_set_event_cb((gx_global_input_cb)goGlobalInputBridge, ctx);
+}

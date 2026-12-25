@@ -99,6 +99,21 @@ Rust 静态库构建后需剥离 LLVM bitcode section（Go 1.24+ 的 cgo 安全�
 bash scripts/threeway-parity.sh
 ```
 
+## 截屏 / 标注 / 识别能力（PixPin 类应用底座）
+
+在「把 GX 场景渲染成窗口」之外，后端补齐了「采集桌面已有像素与全局输入 → 编辑 → 识别 → 录制」的完整能力链，供截图、贴图、长截图、OCR、录屏类应用消费。**Go API 统一在 `rust/go` 包**（`import rb "github.com/gox-projects/gox-backend/rust/go"`）：
+
+| 能力 | Go API | Rust C ABI / 平台实现 |
+|---|---|---|
+| 屏幕/窗口抓屏 | `CaptureScreens()` `ListWindows()` `CaptureScreenRect(x,y,w,h)` `CaptureWindow(id)` `EncodeCapturePNG(img)` | `gx_capture_screen_rgba` / `gx_capture_window_rgba` / `gx_window_list`；Win32 BitBlt+PrintWindow、macOS CoreGraphics、Linux X11 |
+| 取色 / 滤镜 / 标注 | `ColorAt(img,x,y,fmt)` `ParseColor(s)` `ApplyFilter(img,rect,kind,param)` `DrawAnnotations(img,json)` | `gx_color_at` / `gx_filter_apply`（马赛克/模糊/聚光灯）/ `gx_annotate_draw`（矩形/椭圆/线/箭头/画笔）；纯 Rust 三端一致 |
+| 全局鼠标/键盘流 | `SetGlobalInputHandler(fn)` `StartGlobalInput()` `PumpGlobalInput()` `StopGlobalInput()` | `gx_global_input_*`；Win32 WH_MOUSE_LL/WH_KEYBOARD_LL、macOS CGEventTap、Linux XRecord(Xtst) |
+| 二维码识别 | `DetectBarcodes(img)` `RenderQRCode(s,size)` | 纯 Go gozxing，支持一图多码 |
+| 离线 OCR | `RecognizeText(img, lang)` | 平台原生：Linux tesseract CLI / macOS Vision / Windows Media.Ocr WinRT，均返回词级 bbox 与置信度 |
+| 录屏编码 | `NewScreenRecorder(cfg)` `Start/Stop` `EncodeFrames(frames,cfg)` | Go 编排 ffmpeg：MP4 / GIF / WebP，支持区域与帧率 |
+
+平台权限：macOS 抓屏需 TCC「屏幕录制」授权、全局输入需「辅助功能」授权；Linux 需 X11（抓屏用 libX11，全局输入用 libXtst）与 `tesseract`（OCR）；Windows 无需额外授权。所有新增 C ABI 均经 `ffi_guard!` 兜底 panic，堆缓冲配 `*_free` 释放；`gx_global_input_pump` 与 `gx_platform_pump` 一样由宿主主循环轮询驱动，回调在 pump 线程派发。
+
 ## 子模块文档
 
 - [Rust 后端协议](rust/PROTOCOL.md) · [Rust 后端基准](rust/BENCHMARK.md)

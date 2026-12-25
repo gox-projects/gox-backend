@@ -111,6 +111,8 @@ wgpu = { version = "30", default-features = false, features = ["dx12", "vulkan",
 
 [target.'cfg(target_os = "linux")'.dependencies]
 wgpu = { version = "30", default-features = false, features = ["vulkan", "gles", "wgsl"] }
+# Linux 桌面抓屏与窗口枚举（X11）：只在 linux target 激活，仅 FFI 声明不拉额外运行时。
+x11 = { version = "2.21", default-features = false, features = ["xrecord"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 wgpu = { version = "30", default-features = false, features = ["vulkan", "gles", "wgsl"] }

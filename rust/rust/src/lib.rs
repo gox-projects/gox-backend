@@ -25,6 +25,12 @@ mod background;
 mod binprotocol;
 mod canvas;
 mod canvas_bitmap;
+/// 屏幕/窗口捕获与窗口枚举（PixPin 类能力的采集地基）。
+mod capture;
+/// 取色、标注绘制与图像滤镜（PixPin 类截图编辑的纯 Rust 后端能力）。
+mod pixpin_filters;
+/// 全局鼠标/键盘输入事件流（框选、取色放大镜、Win+拖动贴图、动作录制）。
+mod global_input;
 mod drag;
 /// 真实字形栅格化 + 字形 Atlas（glyphon 替换 · 阶段 B.2）。
 /// 产出 TexUpload + GlyphPlacement 注入统一绘制序列，不依赖 wgpu/glyphon 主路径。
