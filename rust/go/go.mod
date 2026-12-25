@@ -2,7 +2,7 @@ module github.com/gox-projects/gox-backend/rust/go
 
 go 1.27
 
-require github.com/robertpanvip/gox-core v0.6.12
+require github.com/robertpanvip/gox-core v0.6.15
 
 require github.com/rivo/uniseg v0.4.7 // indirect
 
