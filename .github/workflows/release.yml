@@ -46,7 +46,12 @@ jobs:
             platform: windows-x86_64
             target: x86_64-pc-windows-gnu
             android: false
-          - os: macos-latest
+          # macOS arm64 静态库改用 Intel runner 交叉编译：
+          # 公共 macos-latest（arm64）池高峰期常排队满 15 分钟被取消（0 步执行、
+          # runner 未分配），而 macos-15-intel 池容量宽松；Xcode SDK 原生通用，
+          # dtolnay/rust-toolchain 装好 aarch64-apple-darwin target 即可产出 arm64
+          # Mach-O 静态库（仅编译不运行二进制，无需 arm64 宿主）。
+          - os: macos-15-intel
             platform: macos-aarch64
             target: aarch64-apple-darwin
             android: false
@@ -148,6 +153,21 @@ jobs:
           if "$OBJDUMP" -h "$LIBDIR/libgxbackend_rust.a" 2>/dev/null | grep -qE '\.llvmbc|\.llvmcmd'; then
             echo "ERROR: 主库仍带 LTO section" >&2; exit 1
           fi
+
+      # Intel host 交叉编译 arm64 时，若 clang/cc 的 -arch 未生效会静默产出
+      # x86_64 静态库（Go 侧链接到 arm64 二进制才暴露）。打包前用 lipo 校验架构。
+      - name: 校验 macOS 产物架构（仅 macos-aarch64）
+        if: matrix.platform == 'macos-aarch64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          LIB="rust/rust/target/${{ matrix.target }}/release/libgxbackend_rust.a"
+          echo "=== lipo -info $LIB ==="
+          lipo -info "$LIB"
+          lipo -info "$LIB" | grep -q 'arm64' || {
+            echo "ERROR: 期望 arm64 静态库，实际架构不符" >&2
+            exit 1
+          }
 
       # 产物按各自 target 的 release 目录打包，tar 自带相对路径。
       # 消费方解包到 gox-backend 检出目录顶层即可，#cgo 路径零改动。
