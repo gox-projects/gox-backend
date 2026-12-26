@@ -57,7 +57,9 @@ type binNode struct {
 type binProp struct{ keyOff, valOff uint32 }
 type binEvent struct{ nodeIndex, nameOff uint32 }
 
-// strPool 字符串池：去重 + u16 长度前缀。
+// strPool 字符串池：去重 + 长度前缀。
+// 长度编码：len < 0xFFFF 直接 u16；否则写哨兵 0xFFFF + u32 真长度（向后兼容旧帧）。
+// 场景属性可能携带大 data URI（编辑器截图动辄 100KB+），u16 会回绕截断。
 type strPool struct {
 	buf   []byte
 	index map[string]uint32
@@ -72,9 +74,16 @@ func (p *strPool) add(s string) uint32 {
 		return off
 	}
 	off := uint32(len(p.buf))
-	var lenBuf [2]byte
-	binary.LittleEndian.PutUint16(lenBuf[:], uint16(len(s)))
-	p.buf = append(p.buf, lenBuf[:]...)
+	if len(s) < 0xFFFF {
+		var lenBuf [2]byte
+		binary.LittleEndian.PutUint16(lenBuf[:], uint16(len(s)))
+		p.buf = append(p.buf, lenBuf[:]...)
+	} else {
+		var lenBuf [6]byte
+		binary.LittleEndian.PutUint16(lenBuf[:2], 0xFFFF)
+		binary.LittleEndian.PutUint32(lenBuf[2:], uint32(len(s)))
+		p.buf = append(p.buf, lenBuf[:]...)
+	}
 	p.buf = append(p.buf, s...)
 	p.index[s] = off
 	return off

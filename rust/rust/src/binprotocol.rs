@@ -142,8 +142,17 @@ impl<'a> FrameView<'a> {
     #[inline]
     fn pool_str(&self, off: u32) -> &'a str {
         let o = self.pool_off + off as usize;
-        let len = u16at(self.buf, o) as usize;
-        let s = match self.buf.get(o + 2..o + 2 + len) {
+        // 长度编码与 Go strPool.add 对齐：< 0xFFFF 为 u16；0xFFFF 为哨兵，
+        // 后跟 u32 真长度（大 data URI 场景，u16 会回绕截断）。
+        let (hdr, len) = match self.buf.get(o..o + 2) {
+            Some(s) if u16at(self.buf, o) == 0xFFFF => (6usize, {
+                let b = self.buf.get(o + 2..o + 6).unwrap_or(&[]);
+                u32::from_le_bytes([b.first().copied().unwrap_or(0), b.get(1).copied().unwrap_or(0), b.get(2).copied().unwrap_or(0), b.get(3).copied().unwrap_or(0)]) as usize
+            }),
+            Some(_) => (2usize, u16at(self.buf, o) as usize),
+            None => return "",
+        };
+        let s = match self.buf.get(o + hdr..o + hdr + len) {
             Some(s) => s,
             None => return "",
         };

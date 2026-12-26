@@ -12,6 +12,10 @@ use std::sync::Mutex;
 pub type DecodedImage = tiny_skia::Pixmap;
 
 static CACHE: Mutex<Option<HashMap<String, Option<DecodedImage>>>> = Mutex::new(None);
+/// 缓存上限：编辑器实时预览每帧一个新 data URI，无上限会线性吃内存。
+/// 淘汰按插入顺序（近似 LRU：刚插入的不会被立刻淘汰）。
+const CACHE_MAX: usize = 16;
+static CACHE_ORDER: Mutex<Option<Vec<String>>> = Mutex::new(None);
 
 /// 按 src 取图片。None 表示解码失败或没有该图（调用方安全跳过绘制）。
 /// 缓存也记录失败（值为 None），避免每帧重试坏图。
@@ -37,7 +41,24 @@ pub fn load_with_dpr(src: &str, dpr: f32) -> Option<DecodedImage> {
         return hit.clone();
     }
     let decoded = decode(src);
+    if map.len() >= CACHE_MAX && !map.contains_key(src) {
+        // 淘汰最早插入的条目（预览帧流式产生，最旧的不会再被引用）。
+        if let Some(order) = CACHE_ORDER.lock().ok().as_deref_mut().and_then(|o| o.as_mut()) {
+            while !order.is_empty() {
+                let old = order.remove(0);
+                if map.remove(&old).is_some() {
+                    break;
+                }
+            }
+        }
+    }
     map.insert(src.to_string(), decoded.clone());
+    if let Some(order) = CACHE_ORDER.lock().ok().as_deref_mut().and_then(|o| o.as_mut()) {
+        order.push(src.to_string());
+        if order.len() > CACHE_MAX * 2 {
+            order.drain(..CACHE_MAX);
+        }
+    }
     decoded
 }
 
