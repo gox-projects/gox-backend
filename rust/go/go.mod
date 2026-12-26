@@ -4,7 +4,7 @@ go 1.27
 
 require (
 	github.com/makiuchi-d/gozxing v0.1.1
-	github.com/robertpanvip/gox-core v0.6.15
+	github.com/robertpanvip/gox-core v0.6.17
 )
 
 require (
