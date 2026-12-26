@@ -9,6 +9,8 @@ extern void        gx_capture_string_free(char* ptr);
 extern int         gx_color_parse(const char* text, int* out_r, int* out_g, int* out_b);
 extern int         gx_filter_apply(unsigned char* rgba, int w, int h, int kind, int x, int y, int rw, int rh, float param);
 extern int         gx_annotate_draw(unsigned char* rgba, int w, int h, const char* shapes_json);
+extern int         gx_annotate_text_draw(unsigned char* rgba, int w, int h, int x, int y, const char* text, float font_size, const char* color, const char* bg);
+extern int         gx_annotate_badge_draw(unsigned char* rgba, int w, int h, int cx, int cy, float radius, int num, const char* color, const char* text_color);
 */
 import "C"
 
@@ -99,6 +101,47 @@ func DrawAnnotations(img *image.RGBA, shapesJSON string) error {
 	defer C.free(unsafe.Pointer(cs))
 	if C.gx_annotate_draw((*C.uchar)(unsafe.Pointer(&p[0])), C.int(w), C.int(h), cs) != 0 {
 		return errors.New("gx_annotate_draw 失败")
+	}
+	return nil
+}
+
+// DrawTextAnnot 在 img 上绘制一行文字标注（x/y 为文字左上角；bg 非空垫背景色块）。
+// 走 resvg 系统字体栅格化，中文/Emoji 皆可用。
+func DrawTextAnnot(img *image.RGBA, x, y int, text string, size float64, colorHex, bg string) error {
+	if img == nil {
+		return errors.New("nil image")
+	}
+	w, h := img.Bounds().Dx(), img.Bounds().Dy()
+	p := tightPixels(img)
+	defer releaseTight(p, img)
+	cs := C.CString(text)
+	defer C.free(unsafe.Pointer(cs))
+	cc := C.CString(colorHex)
+	defer C.free(unsafe.Pointer(cc))
+	cb := C.CString(bg)
+	defer C.free(unsafe.Pointer(cb))
+	if C.gx_annotate_text_draw((*C.uchar)(unsafe.Pointer(&p[0])), C.int(w), C.int(h),
+		C.int(x), C.int(y), cs, C.float(size), cc, cb) != 0 {
+		return errors.New("gx_annotate_text_draw 失败")
+	}
+	return nil
+}
+
+// DrawBadgeAnnot 在 img 上绘制序号徽章（填充圆 + 居中数字）。
+func DrawBadgeAnnot(img *image.RGBA, cx, cy, radius float64, num int, colorHex, textColor string) error {
+	if img == nil {
+		return errors.New("nil image")
+	}
+	w, h := img.Bounds().Dx(), img.Bounds().Dy()
+	p := tightPixels(img)
+	defer releaseTight(p, img)
+	cc := C.CString(colorHex)
+	defer C.free(unsafe.Pointer(cc))
+	ct := C.CString(textColor)
+	defer C.free(unsafe.Pointer(ct))
+	if C.gx_annotate_badge_draw((*C.uchar)(unsafe.Pointer(&p[0])), C.int(w), C.int(h),
+		C.int(cx), C.int(cy), C.float(radius), C.int(num), cc, ct) != 0 {
+		return errors.New("gx_annotate_badge_draw 失败")
 	}
 	return nil
 }

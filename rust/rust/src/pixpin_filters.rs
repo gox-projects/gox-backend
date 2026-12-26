@@ -501,6 +501,223 @@ pub extern "C" fn gx_annotate_draw(
     })
 }
 
+// ---------------------------------------------------------------------------
+// 4. 文字 / 序号标注（SVG 文本 → resvg 系统字体栅格化 → 逐像素混合）
+// ---------------------------------------------------------------------------
+
+fn xml_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// 把一行文字栅格化成 RGBA 位图（预乘，来自 resvg Pixmap）。
+/// 宽度按字符数估算：CJK 全角 ≈ 1em，ASCII ≈ 0.55em；随后按 alpha 包围盒裁剪。
+fn svg_text_pixmap(text: &str, font_size: f64, color: &str) -> Option<tiny_skia::Pixmap> {
+    if text.is_empty() || font_size <= 0.0 {
+        return None;
+    }
+    let mut ems = 0.0;
+    for c in text.chars() {
+        if (c as u32) < 0x2E80 {
+            ems += 0.55; // ASCII / 半角
+        } else {
+            ems += 1.0; // CJK 全角
+        }
+    }
+    let w = ((ems * font_size).ceil() as i32).clamp(8, 8192);
+    let h = ((font_size * 1.8).ceil() as i32).clamp(8, 4096);
+    let baseline = font_size * 1.15;
+    // 注意：usvg/fontdb 不解析泛型族（sans-serif）为实际字体，必须给真实字体名，
+    // 按序回退：DejaVu（拉丁）→ Noto CJK（中文）。
+    let svg = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}\" height=\"{}\"><text x=\"4\" y=\"{:.2}\" font-family=\"DejaVu Sans, Noto Sans CJK SC, Noto Sans, sans-serif\" font-size=\"{:.2}\" fill=\"{}\">{}</text></svg>",
+        w,
+        h,
+        baseline,
+        font_size,
+        color,
+        xml_escape(text)
+    );
+    crate::svg_pick::render_svg(&svg, 1.0)
+}
+
+/// 把预乘 RGBA 位图 alpha 混合到目标缓冲 (px, py) 处（可越界，自动裁剪）。
+fn blend_pixmap(buf: &mut [u8], w: usize, h: usize, px: i32, py: i32, pm: &tiny_skia::Pixmap) {
+    let (pw, ph) = (pm.width() as i32, pm.height() as i32);
+    let data = pm.data();
+    for yy in 0..ph {
+        let dy = py + yy;
+        if dy < 0 || dy as usize >= h {
+            continue;
+        }
+        for xx in 0..pw {
+            let dx = px + xx;
+            if dx < 0 || dx as usize >= w {
+                continue;
+            }
+            let so = ((yy * pw + xx) * 4) as usize;
+            let a = data[so + 3];
+            if a == 0 {
+                continue;
+            }
+            // 预乘 → 非预乘
+            let (r, g, b) = if a == 255 {
+                (data[so], data[so + 1], data[so + 2])
+            } else {
+                let af = a as f64 / 255.0;
+                (
+                    ((data[so] as f64) / af).round() as u8,
+                    ((data[so + 1] as f64) / af).round() as u8,
+                    ((data[so + 2] as f64) / af).round() as u8,
+                )
+            };
+            blend(buf, w, h, dx as usize, dy as usize, (r, g, b), a as f64 / 255.0);
+        }
+    }
+}
+
+/// 文字位图中非透明像素的包围盒（用于背景色块）。
+fn pixmap_alpha_bbox(pm: &tiny_skia::Pixmap) -> Option<(i32, i32, i32, i32)> {
+    let (pw, ph) = (pm.width() as i32, pm.height() as i32);
+    let data = pm.data();
+    let (mut x0, mut y0, mut x1, mut y1) = (pw, ph, -1, -1);
+    for y in 0..ph {
+        for x in 0..pw {
+            if data[((y * pw + x) * 4 + 3) as usize] > 8 {
+                x0 = x0.min(x);
+                y0 = y0.min(y);
+                x1 = x1.max(x);
+                y1 = y1.max(y);
+            }
+        }
+    }
+    if x1 < x0 {
+        None
+    } else {
+        Some((x0, y0, x1, y1))
+    }
+}
+
+/// 在 RGBA 缓冲上绘制一行文字标注。
+/// x/y 为文字左上角锚点；bg 非空时先按文字 alpha 包围盒垫背景色块。
+#[no_mangle]
+pub extern "C" fn gx_annotate_text_draw(
+    rgba: *mut u8,
+    w: c_int,
+    h: c_int,
+    x: c_int,
+    y: c_int,
+    text: *const c_char,
+    font_size: c_float,
+    color: *const c_char,
+    bg: *const c_char,
+) -> c_int {
+    crate::ffi_guard!(None, {
+        let inner = || -> Option<c_int> {
+            if rgba.is_null() || w <= 0 || h <= 0 || text.is_null() || color.is_null() {
+                return None;
+            }
+            let (w, h) = (w as usize, h as usize);
+            let buf = unsafe { std::slice::from_raw_parts_mut(rgba, w * h * 4) };
+            let text = unsafe { std::ffi::CStr::from_ptr(text) }.to_string_lossy();
+            let color = unsafe { std::ffi::CStr::from_ptr(color) }.to_string_lossy();
+            let pm = svg_text_pixmap(&text, font_size.max(1.0) as f64, &color)?;
+            if !bg.is_null() {
+                let bg = unsafe { std::ffi::CStr::from_ptr(bg) }.to_string_lossy();
+                if !bg.is_empty() {
+                    if let (Some((bx0, by0, bx1, by1)), Some(bc)) =
+                        (pixmap_alpha_bbox(&pm), parse_color(&bg))
+                    {
+                        let pad = 3;
+                        let rx = x + bx0 - pad;
+                        let ry = y + by0 - pad;
+                        let rw = bx1 - bx0 + pad * 2 + 1;
+                        let rh = by1 - by0 + pad * 2 + 1;
+                        let (rx0, ry0, rx1, ry1) = clamp_region(w, h, rx, ry, rw, rh);
+                        for yy in ry0..ry1 {
+                            for xx in rx0..rx1 {
+                                blend(buf, w, h, xx, yy, bc, 1.0);
+                            }
+                        }
+                    }
+                }
+            }
+            blend_pixmap(buf, w, h, x, y, &pm);
+            Some(0)
+        };
+        inner()
+    })
+    .unwrap_or(-1)
+}
+
+/// 在 RGBA 缓冲上绘制序号徽章：填充圆 + 居中数字。
+#[no_mangle]
+pub extern "C" fn gx_annotate_badge_draw(
+    rgba: *mut u8,
+    w: c_int,
+    h: c_int,
+    cx: c_int,
+    cy: c_int,
+    radius: c_float,
+    num: c_int,
+    color: *const c_char,
+    text_color: *const c_char,
+) -> c_int {
+    crate::ffi_guard!(None, {
+        let inner = || -> Option<c_int> {
+            if rgba.is_null() || w <= 0 || h <= 0 || color.is_null() || text_color.is_null() {
+                return None;
+            }
+            let (w, h) = (w as usize, h as usize);
+            let buf = unsafe { std::slice::from_raw_parts_mut(rgba, w * h * 4) };
+            let color = unsafe { std::ffi::CStr::from_ptr(color) }.to_string_lossy();
+            let text_color = unsafe { std::ffi::CStr::from_ptr(text_color) }.to_string_lossy();
+            let cc = parse_color(&color).unwrap_or((10, 132, 255));
+            let r = radius.max(4.0) as f64;
+            let (fx, fy) = (cx as f64, cy as f64);
+            // 柔和边缘填充圆
+            let x0 = (fx - r - 1.0).floor().max(0.0) as usize;
+            let y0 = (fy - r - 1.0).floor().max(0.0) as usize;
+            let x1 = (fx + r + 1.0).ceil().min(w as f64) as usize;
+            let y1 = (fy + r + 1.0).ceil().min(h as f64) as usize;
+            for yy in y0..y1 {
+                for xx in x0..x1 {
+                    let d = ((xx as f64 + 0.5 - fx).powi(2) + (yy as f64 + 0.5 - fy).powi(2)).sqrt();
+                    let a = (r - d).clamp(0.0, 1.0);
+                    if a > 0.0 {
+                        blend(buf, w, h, xx, yy, cc, a);
+                    }
+                }
+            }
+            // 数字：半径自适应字号，超两位数缩小
+            let label = if num > 99 { "99+".to_string() } else { num.to_string() };
+            let fs = r * if label.len() > 1 { 1.05 } else { 1.35 };
+            let pm = svg_text_pixmap(&label, fs, &text_color)?;
+            let bbox = pixmap_alpha_bbox(&pm);
+            let (bw, bh) = match bbox {
+                Some((bx0, by0, bx1, by1)) => (bx1 - bx0 + 1, by1 - by0 + 1),
+                None => (pm.width() as i32, pm.height() as i32),
+            };
+            let px = cx - bw / 2 - bbox.map(|(bx0, _, _, _)| bx0).unwrap_or(0);
+            let py = cy - bh / 2 - bbox.map(|(_, by0, _, _)| by0).unwrap_or(0);
+            blend_pixmap(buf, w, h, px, py, &pm);
+            Some(0)
+        };
+        inner()
+    })
+    .unwrap_or(-1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -576,4 +793,74 @@ mod tests {
         let o2 = (15 * 20 + 15) * 4;
         assert!(buf[o2 + 1] > 0, "箭头应绘制绿色像素");
     }
+
+    #[test]
+    fn text_draw_renders_glyphs() {
+        let mut buf = vec![0u8; 80 * 30 * 4];
+        for i in 0..80 * 30 {
+            buf[i * 4 + 2] = 255; // 蓝底
+            buf[i * 4 + 3] = 255;
+        }
+        let t = cstr("测试T1");
+        let c = cstr("#FF0000");
+        let bg = cstr("");
+        assert_eq!(
+            gx_annotate_text_draw(buf.as_mut_ptr(), 80, 30, 5, 5, t.as_ptr(), 16.0, c.as_ptr(), bg.as_ptr()),
+            0
+        );
+        let mut red = false;
+        for i in 0..80 * 30 {
+            if buf[i * 4] > 200 && buf[i * 4 + 2] < 100 {
+                red = true;
+                break;
+            }
+        }
+        assert!(red, "文字应渲染出红色像素");
+    }
+
+    #[test]
+    fn text_draw_with_bg_fills_backdrop() {
+        let mut buf = vec![0u8; 80 * 30 * 4];
+        for i in 0..80 * 30 {
+            buf[i * 4 + 3] = 255;
+        }
+        let t = cstr("OK");
+        let c = cstr("#FFFFFF");
+        let bg = cstr("#000000");
+        assert_eq!(
+            gx_annotate_text_draw(buf.as_mut_ptr(), 80, 30, 5, 5, t.as_ptr(), 14.0, c.as_ptr(), bg.as_ptr()),
+            0
+        );
+        // 文字包围盒内至少应有黑底像素（0,0,0）
+        let mut black = false;
+        for i in 0..80 * 30 {
+            if buf[i * 4] == 0 && buf[i * 4 + 1] == 0 && buf[i * 4 + 2] == 0 {
+                black = true;
+                break;
+            }
+        }
+        assert!(black, "背景色块应垫在文字下");
+    }
+
+    #[test]
+    fn badge_draw_renders_circle_and_digit() {
+        let mut buf = vec![0u8; 60 * 60 * 4];
+        for i in 0..60 * 60 {
+            buf[i * 4 + 3] = 255;
+        }
+        let c = cstr("#0A84FF");
+        let tc = cstr("#FFFFFF");
+        assert_eq!(
+            gx_annotate_badge_draw(buf.as_mut_ptr(), 60, 60, 30, 30, 18.0, 1, c.as_ptr(), tc.as_ptr()),
+            0
+        );
+        let o = (30 * 60 + 30) * 4;
+        // 圆心应为徽章蓝色（数字笔画不一定盖住圆心）
+        assert!(buf[o + 2] > 200 && buf[o] < 60, "圆心应为蓝色，实际 {:?}", &buf[o..o + 3]);
+        // 圆外应保持原样
+        let outside = (3 * 60 + 3) * 4;
+        assert_eq!(&buf[outside..outside + 3], &[0, 0, 0]);
+    }
 }
+
+

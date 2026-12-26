@@ -96,6 +96,8 @@ extern char*       gx_color_at(const unsigned char* rgba, int w, int h, int x, i
 extern int         gx_color_parse(const char* text, int* out_r, int* out_g, int* out_b);
 extern int         gx_filter_apply(unsigned char* rgba, int w, int h, int kind, int x, int y, int rw, int rh, float param);
 extern int         gx_annotate_draw(unsigned char* rgba, int w, int h, const char* shapes_json);
+extern int         gx_annotate_text_draw(unsigned char* rgba, int w, int h, int x, int y, const char* text, float font_size, const char* color, const char* bg);
+extern int         gx_annotate_badge_draw(unsigned char* rgba, int w, int h, int cx, int cy, float radius, int num, const char* color, const char* text_color);
 extern int         gx_measure_text_advances(const char* family, int size, float* narrow, float* wide);
 extern uint64_t    gx_bench_frame(const uint8_t* buf, int len, float width, float height, int iters);
 extern uint64_t    gx_bench_frame_cached(const uint8_t* buf, int len, float width, float height, int iters);
