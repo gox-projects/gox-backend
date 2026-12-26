@@ -1,6 +1,12 @@
 package rustbackend
 
 // Linux OCR：调用本地 tesseract（TSV 输出含单词级 bbox 与置信度）。
+//
+// 识别前做轻量预处理（最近邻 2x 放大，保留锐利笔画），并把 PNG 经 stdin 直接喂给
+// tesseract，避免临时文件与磁盘 IO；配合 preserve_interword_spaces=1 减少混排粘连。
+// 注意：不做双线性模糊与对比度拉伸——实测两者都会糊掉小字笔画导致识别率骤降。
+// 先跑 --psm 6（规整块），置信度不足时再跑 --psm 11（稀疏文本）取更优结果。
+// 放大后的 bbox 会按比例缩回原图坐标，保证上层几何命中/打码口径不变。
 
 import (
 	"bytes"
@@ -8,10 +14,14 @@ import (
 	"errors"
 	"image"
 	"image/png"
-	"os"
 	"os/exec"
 	"strconv"
 	"strings"
+)
+
+const (
+	ocrUpscale      = 2    // 放大倍数：小字识别率显著提升，代价可控
+	ocrMaxDimension = 4096 // 放大后单边上限，避免超大图拖慢
 )
 
 func platformOCR(img image.Image, lang string) (OCRResult, error) {
@@ -19,20 +29,31 @@ func platformOCR(img image.Image, lang string) (OCRResult, error) {
 	if err != nil {
 		return OCRResult{}, errors.New("未安装 tesseract，无法进行本地 OCR")
 	}
-	f, err := os.CreateTemp("", "gxocr-*.png")
+	pre, scale := preprocessOCRImage(img)
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, pre); err != nil {
+		return OCRResult{}, err
+	}
+	// 先试 psm 6（单块规整文本），质量不足时回退 psm 11（稀疏文本）。
+	res, err := runTesseractTSV(bin, buf.Bytes(), lang, "6")
 	if err != nil {
 		return OCRResult{}, err
 	}
-	path := f.Name()
-	defer os.Remove(path)
-	if err := png.Encode(f, img); err != nil {
-		f.Close()
-		return OCRResult{}, err
+	if ocrScore(res) < 60 {
+		if alt, err2 := runTesseractTSV(bin, buf.Bytes(), lang, "11"); err2 == nil && ocrScore(alt) > ocrScore(res) {
+			res = alt
+		}
 	}
-	if err := f.Close(); err != nil {
-		return OCRResult{}, err
-	}
-	cmd := exec.Command(bin, path, "stdout", "-l", lang, "--psm", "6", "tsv")
+	scaleOCRResult(&res, scale)
+	return res, nil
+}
+
+// runTesseractTSV 通过 stdin 传 PNG、stdout 收 TSV，不产生临时文件。
+// preserve_interword_spaces=1 让英文词间距保留，减少混排粘连。
+func runTesseractTSV(bin string, pngData []byte, lang, psm string) (OCRResult, error) {
+	cmd := exec.Command(bin, "stdin", "stdout", "-l", lang, "--psm", psm,
+		"-c", "preserve_interword_spaces=1", "tsv")
+	cmd.Stdin = bytes.NewReader(pngData)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -40,6 +61,87 @@ func platformOCR(img image.Image, lang string) (OCRResult, error) {
 		return OCRResult{}, errors.New("tesseract 失败: " + strings.TrimSpace(stderr.String()) + ": " + err.Error())
 	}
 	return parseTesseractTSV(stdout.String()), nil
+}
+
+// ocrScore 用「平均置信度 + 有效词数」粗评识别质量，用于 psm 选择。
+func ocrScore(res OCRResult) float64 {
+	if len(res.Words) == 0 {
+		return 0
+	}
+	var sum float64
+	for _, w := range res.Words {
+		sum += w.Confidence
+	}
+	return sum/float64(len(res.Words)) + float64(len(res.Words))
+}
+
+// preprocessOCRImage 做最近邻 2x 放大（保留锐利笔画，不做插值模糊/灰度拉伸）。
+// 返回处理后的图与放大倍数；bbox 需按 1/scale 缩回。
+func preprocessOCRImage(img image.Image) (*image.RGBA, float64) {
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	scale := float64(ocrUpscale)
+	if float64(w)*scale > ocrMaxDimension || float64(h)*scale > ocrMaxDimension {
+		scale = ocrMaxDimension / float64(maxInt(w, h))
+	}
+	if scale < 1 {
+		scale = 1
+	}
+	nw, nh := maxInt(1, int(float64(w)*scale+0.5)), maxInt(1, int(float64(h)*scale+0.5))
+	out := image.NewRGBA(image.Rect(0, 0, nw, nh))
+	for y := 0; y < nh; y++ {
+		sy := int(float64(y) / scale)
+		if sy >= h {
+			sy = h - 1
+		}
+		for x := 0; x < nw; x++ {
+			sx := int(float64(x) / scale)
+			if sx >= w {
+				sx = w - 1
+			}
+			r, g, bl, a := img.At(b.Min.X+sx, b.Min.Y+sy).RGBA()
+			off := (y*nw + x) * 4
+			out.Pix[off], out.Pix[off+1], out.Pix[off+2], out.Pix[off+3] =
+				uint8(r>>8), uint8(g>>8), uint8(bl>>8), uint8(a>>8)
+		}
+	}
+	return out, scale
+}
+
+func scaleOCRResult(res *OCRResult, scale float64) {
+	if scale <= 1 {
+		return
+	}
+	div := func(v int) int { return int(float64(v) / scale + 0.5) }
+	for i := range res.Words {
+		sc := &res.Words[i].Box
+		sc.X, sc.Y = div(sc.X), div(sc.Y)
+		sc.Width, sc.Height = maxInt(1, div(sc.Width)), maxInt(1, div(sc.Height))
+	}
+	for i := range res.Lines {
+		sc := &res.Lines[i].Box
+		sc.X, sc.Y = div(sc.X), div(sc.Y)
+		sc.Width, sc.Height = maxInt(1, div(sc.Width)), maxInt(1, div(sc.Height))
+		for j := range res.Lines[i].Words {
+			wc := &res.Lines[i].Words[j].Box
+			wc.X, wc.Y = div(wc.X), div(wc.Y)
+			wc.Width, wc.Height = maxInt(1, div(wc.Width)), maxInt(1, div(wc.Height))
+		}
+	}
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
 }
 
 func parseTesseractTSV(tsv string) OCRResult {
