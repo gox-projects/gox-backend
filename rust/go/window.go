@@ -36,7 +36,7 @@ import (
 // 主构建为 nil（永远走 wgpu）；带 build tag gox_cpui 的 cpui_backend.go 在包
 // 初始化时注入 CPUI 实现。这样主构建的 cgo prolog 不引用 gx_window_new_cpui，
 // 链接无 cpui feature 的静态库时不会 undefined reference（远端 CI 修复的约束）。
-var cpuWindowNew func(width, height int, title string, decorated int, transparent, alwaysOnTop bool, opacity float32) unsafe.Pointer
+var cpuWindowNew func(width, height int, title string, decorated int, transparent, alwaysOnTop bool, opacity float32, visible bool) unsafe.Pointer
 
 type Window struct {
 	dumpSeq int
@@ -418,10 +418,10 @@ func (w *Window) Open(cfg app.WindowConfig) error {
 	// 主构建不触碰该符号——静态库默认无 cpui feature 时也能干净链接。
 	if w.cpuMode && cpuWindowNew != nil {
 		handle = cpuWindowNew(cfg.Width, cfg.Height, cfg.Title,
-			decoratedC(cfg.Decorated), cfg.Transparent, cfg.AlwaysOnTop, cfg.Opacity)
+			decoratedC(cfg.Decorated), cfg.Transparent, cfg.AlwaysOnTop, cfg.Opacity, !cfg.Hidden)
 	} else {
 		handle = cWindowNewEx(cfg.Width, cfg.Height, cfg.Title,
-			decoratedC(cfg.Decorated), cfg.Transparent, cfg.AlwaysOnTop, cfg.Opacity)
+			decoratedC(cfg.Decorated), cfg.Transparent, cfg.AlwaysOnTop, cfg.Opacity, !cfg.Hidden)
 	}
 	if handle == nil {
 		return fmt.Errorf("rustbackend: gx_window_new failed")
@@ -816,6 +816,23 @@ func (w *Window) SetIMEAllowed(on bool) {
 	}
 	defer w.releaseLease()
 	_ = cWindowSetIMEAllowed(handle, on)
+}
+
+// SetVisible 显示/隐藏窗口（不销毁）：surface 与事件循环保持存活。
+// 预热待命窗口（截图/贴图类工具）在触发时用它立即上屏，零建窗成本。
+//
+// 实现走 w.Post 排到事件泵线程执行：winit 的 X11 后端从非事件循环线程
+// 调 set_visible 会在 XMapRaised 撞 BadMatch panic（X11 窗口操作必须
+// 与事件循环同线程）。零值 Window（测试）安全 no-op。
+func (w *Window) SetVisible(on bool) {
+	w.Post(func() {
+		handle, ok := w.leaseHandle()
+		if !ok {
+			return
+		}
+		defer w.releaseLease()
+		_ = cWindowSetVisible(handle, on)
+	})
 }
 
 // SetIMECursorArea 下发 IME 候选框锚点（P1-3）：caret 的物理像素矩形

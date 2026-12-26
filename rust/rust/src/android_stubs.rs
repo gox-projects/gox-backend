@@ -31,6 +31,7 @@ pub extern "C" fn gx_window_new_ex(
     _transparent: c_int,
     _always_on_top: c_int,
     _opacity: f32,
+    _visible: c_int,
 ) -> *mut c_void {
     stub_warn!("gx_window_new_ex");
     std::ptr::null_mut()

@@ -24,7 +24,8 @@ package rustbackend
 typedef void (*gx_event_cb)(const char* json, void* ctx);
 
 extern void*       gx_window_new(int width, int height, const char* title);
-extern void*       gx_window_new_ex(int width, int height, const char* title, int decorated, int transparent, int always_on_top, float opacity);
+extern void*       gx_window_new_ex(int width, int height, const char* title, int decorated, int transparent, int always_on_top, float opacity, int visible);
+extern int         gx_window_ctl_set_visible(void* handle, int on);
 extern int         gx_window_draw(void* handle, const uint8_t* buf, int len);
 extern int         gx_window_take_fullsync(void* handle);
 extern void        gx_window_set_event_cb(void* handle, gx_event_cb cb, void* ctx);
@@ -216,16 +217,22 @@ func cWindowNew(width, height int, title string) unsafe.Pointer {
 }
 
 // cWindowNewEx 携带外观配置创建窗口。decorated: -1=默认/0=无边框/1=有边框；
-// transparent/alwaysOnTop 为 0 或 1；opacity<=0 或 >1 表示不设置。
-func cWindowNewEx(width, height int, title string, decorated int, transparent, alwaysOnTop bool, opacity float32) unsafe.Pointer {
+// transparent/alwaysOnTop 为 0 或 1；opacity<=0 或 >1 表示不设置；
+// visible=false 以隐藏状态创建（预热待命窗口），后续经 cWindowSetVisible 显示。
+func cWindowNewEx(width, height int, title string, decorated int, transparent, alwaysOnTop bool, opacity float32, visible bool) unsafe.Pointer {
 	ct := C.CString(title)
 	defer C.free(unsafe.Pointer(ct))
 	return C.gx_window_new_ex(
 		C.int(width), C.int(height), ct,
 		C.int(decorated),
 		cBool(transparent), cBool(alwaysOnTop),
-		C.float(opacity),
+		C.float(opacity), cBool(visible),
 	)
+}
+
+// cWindowSetVisible 显示/隐藏窗口（不销毁，surface 与事件循环保持存活）。
+func cWindowSetVisible(handle unsafe.Pointer, on bool) int {
+	return int(C.gx_window_ctl_set_visible(handle, cBool(on)))
 }
 
 func cBool(v bool) C.int {

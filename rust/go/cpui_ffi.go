@@ -17,7 +17,7 @@ package rustbackend
 extern int gx_offscreen_render_scene_cpu(const uint8_t* buf, int len, int w, int h, float dpr, uint8_t* out, int cap);
 // CPUI 窗口：同 gx_window_new_ex 签名，末端走 CPUI 光栅 + softbuffer 上屏（无 wgpu surface）。
 // 仅在静态库 --features cpui 构建时导出。
-extern void* gx_window_new_cpui(int width, int height, const char* title, int decorated, int transparent, int always_on_top, float opacity);
+extern void* gx_window_new_cpui(int width, int height, const char* title, int decorated, int transparent, int always_on_top, float opacity, int visible);
 */
 import "C"
 
@@ -30,14 +30,14 @@ func init() {
 
 // cWindowNewCPUEx 创建 CPUI 后端窗口（CPUI 光栅 + softbuffer 上屏，无 wgpu surface）。
 // 参数语义与 cWindowNewEx 完全一致，仅底层 C ABI 不同。
-func cWindowNewCPUEx(width, height int, title string, decorated int, transparent, alwaysOnTop bool, opacity float32) unsafe.Pointer {
+func cWindowNewCPUEx(width, height int, title string, decorated int, transparent, alwaysOnTop bool, opacity float32, visible bool) unsafe.Pointer {
 	ct := C.CString(title)
 	defer C.free(unsafe.Pointer(ct))
 	return C.gx_window_new_cpui(
 		C.int(width), C.int(height), ct,
 		C.int(decorated),
 		cBool(transparent), cBool(alwaysOnTop),
-		C.float(opacity),
+		C.float(opacity), cBool(visible),
 	)
 }
 

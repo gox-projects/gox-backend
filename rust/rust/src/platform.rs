@@ -69,6 +69,18 @@ pub extern "C" fn gx_window_ctl_set_position(handle: *mut c_void, x: c_int, y: c
     })
 }
 
+/// 显示/隐藏窗口（不销毁）：预热待命窗口的显示开关。
+/// 隐藏窗口仍持有 surface 与事件循环，再次显示零初始化成本。
+#[no_mangle]
+pub extern "C" fn gx_window_ctl_set_visible(handle: *mut c_void, on: c_int) -> c_int {
+    crate::ffi_guard!(-1, {
+        with_active_window(handle, |w| match w {
+            Some(w) => { w.set_visible(on != 0); 0 }
+            None => -1,
+        })
+    })
+}
+
 /// 写出边界：out 至少 4 个 c_int，依次为 x/y/width/height（逻辑像素）。
 #[no_mangle]
 pub extern "C" fn gx_window_ctl_get_bounds(handle: *mut c_void, out: *mut c_int) -> c_int {

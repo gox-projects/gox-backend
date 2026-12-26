@@ -595,6 +595,9 @@ struct WindowStyle {
     transparent: bool,
     always_on_top: bool,
     opacity: f32,
+    /// 初始可见性：预热常驻窗口（截图贴图类工具的待命子进程）以隐藏状态创建，
+    /// 触发时经 gx_window_ctl_set_visible 显示，消除每次冷启动的建窗/初始化延迟。
+    visible: bool,
 }
 
 impl Default for WindowStyle {
@@ -604,6 +607,7 @@ impl Default for WindowStyle {
             transparent: false,
             always_on_top: false,
             opacity: 0.0,
+            visible: true,
         }
     }
 }
@@ -672,7 +676,7 @@ pub(crate) fn with_active_window<R>(handle: *mut c_void, f: impl FnOnce(Option<&
 #[cfg(not(target_os = "android"))]
 #[no_mangle]
 pub extern "C" fn gx_window_new(width: c_int, height: c_int, title: *const c_char) -> *mut c_void {ffi_guard!(std::ptr::null_mut(), {
-    gx_window_new_ex(width, height, title, -1, 0, 0, 0.0)
+    gx_window_new_ex(width, height, title, -1, 0, 0, 0.0, 1)
 })}
 
 unsafe fn cstr(s: *const c_char) -> String {
@@ -694,6 +698,7 @@ fn new_backend_impl(
     transparent: c_int,
     always_on_top: c_int,
     opacity: f32,
+    visible: c_int,
 ) -> *mut c_void {
     let title_str = unsafe { cstr(title) };
     // 事件循环在创建时建立（P4 目标态：gx_window_new 创建、gx_window_pump 泵），
@@ -720,6 +725,7 @@ fn new_backend_impl(
             transparent: transparent != 0,
             always_on_top: always_on_top != 0,
             opacity,
+            visible: visible != 0,
         },
         el: Mutex::new(Some(el)),
         app: Mutex::new(None),
@@ -736,8 +742,9 @@ fn new_backend_impl(
     Arc::into_raw(Arc::new(backend)) as *mut c_void
 }
 
-/// 扩展版窗口创建：携带无边框/透明/置顶/不透明度配置。
-/// 各布尔参数为 0/1；decorated 为 -1(默认)/0/1；opacity<=0 或 >1 表示不设置。
+/// 扩展版窗口创建：携带无边框/透明/置顶/不透明度/初始可见性配置。
+/// 布尔参数为 0/1；decorated 为 -1(默认)/0/1；opacity<=0 或 >1 表示不设置；
+/// visible=0 以隐藏状态创建（预热待命窗口），之后经 gx_window_ctl_set_visible 显示。
 #[cfg(not(target_os = "android"))]
 #[no_mangle]
 pub extern "C" fn gx_window_new_ex(
@@ -748,8 +755,9 @@ pub extern "C" fn gx_window_new_ex(
     transparent: c_int,
     always_on_top: c_int,
     opacity: f32,
+    visible: c_int,
 ) -> *mut c_void {ffi_guard!(std::ptr::null_mut(), {
-    new_backend_impl(false, width, height, title, decorated, transparent, always_on_top, opacity)
+    new_backend_impl(false, width, height, title, decorated, transparent, always_on_top, opacity, visible)
 })}
 
 /// CPUI 窗口创建：与 gx_window_new_ex 同签名，但渲染走 CPUI + softbuffer 纯 CPU 上屏。
@@ -765,8 +773,9 @@ pub extern "C" fn gx_window_new_cpui(
     transparent: c_int,
     always_on_top: c_int,
     opacity: f32,
+    visible: c_int,
 ) -> *mut c_void {ffi_guard!(std::ptr::null_mut(), {
-    new_backend_impl(true, width, height, title, decorated, transparent, always_on_top, opacity)
+    new_backend_impl(true, width, height, title, decorated, transparent, always_on_top, opacity, visible)
 })}
 
 /// 传入二进制帧。一次 memcpy 入 FIFO 队列，并唤醒事件循环请求重绘。
@@ -1088,6 +1097,11 @@ impl winit::application::ApplicationHandler<GxEvent> for WinitApp {
         }
         if self.style.always_on_top {
             attrs = attrs.with_window_level(winit::window::WindowLevel::AlwaysOnTop);
+        }
+        // 预热待命窗口：以隐藏状态创建（resumed 即建窗但不映射到屏幕），
+        // 触发时经 gx_window_ctl_set_visible(true) 显示。
+        if !self.style.visible {
+            attrs = attrs.with_visible(false);
         }
         let window = Arc::new(el.create_window(attrs).expect("create window"));
         // Windows：任务栏/标题栏图标。winit 的窗口类硬编码 IDI_APPLICATION，
