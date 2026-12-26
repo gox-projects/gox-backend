@@ -97,7 +97,7 @@ func parseTesseractTSV(tsv string) OCRResult {
 		if ln.Text == "" {
 			ln.Text = text
 		} else {
-			ln.Text += " " + text
+			ln.Text = joinOCRLineWords(ln.Text, text)
 		}
 		ln.Words = append(ln.Words, word)
 		ln.Box = unionRect(ln.Box, word.Box)
@@ -118,6 +118,24 @@ func parseTesseractTSV(tsv string) OCRResult {
 		res.Lines = append(res.Lines, *lines[k])
 	}
 	return res
+}
+
+// joinOCRLineWords 拼接同一行的相邻词：中文单字之间不加空格，其余按空格分隔。
+func joinOCRLineWords(prev, next string) string {
+	if prev == "" {
+		return next
+	}
+	if isCJKWord(prev) && isCJKWord(next) {
+		return prev + next
+	}
+	return prev + " " + next
+}
+
+func isCJKWord(s string) bool {
+	for _, r := range s {
+		return r >= 0x4E00 && r <= 0x9FFF
+	}
+	return false
 }
 
 func unionRect(a, b CaptureRect) CaptureRect {
