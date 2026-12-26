@@ -674,7 +674,10 @@ impl Renderer {
                             )
                         })
                     })
-                    .unwrap_or_else(|| caps.formats[0]);
+                    // 软渲染环境（Xvfb/llvmpipe 等）caps.formats 可能为空——
+                    // 盲目索引会 panic。回退到 wgpu 桌面最通用的 Rgba8Unorm，
+                    // configure 失败时由后续 get_current_texture 报错而非越界崩溃。
+                    .unwrap_or(TextureFormat::Rgba8Unorm);
                 // alpha：优先 Opaque（不透明背景，与旧口径一致），否则设备支持的第一个
                 // （Android Vulkan 常为 Inherit）。
                 let alpha_mode = [
@@ -686,7 +689,7 @@ impl Renderer {
                 .iter()
                 .copied()
                 .find(|m| caps.alpha_modes.contains(m))
-                .unwrap_or_else(|| caps.alpha_modes[0]);
+                .unwrap_or(CompositeAlphaMode::Auto);
                 // present：优先 Fifo（通用、无撕裂），否则设备支持的第一个。
                 let present_mode = [
                     PresentMode::Fifo,
@@ -698,7 +701,7 @@ impl Renderer {
                 .iter()
                 .copied()
                 .find(|m| caps.present_modes.contains(m))
-                .unwrap_or_else(|| caps.present_modes[0]);
+                .unwrap_or(PresentMode::Fifo);
                 (fmt, alpha_mode, present_mode, caps.present_modes.clone())
             })
             .unwrap_or((
