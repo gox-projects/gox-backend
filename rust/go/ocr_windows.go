@@ -25,7 +25,7 @@ $ErrorActionPreference = 'Stop'
 
 $asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
     $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and
-    $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
+    $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation` + "`" + `1'
 })[0]
 function Await($op, $resultType) {
     $asTask = $asTaskGeneric.MakeGenericMethod($resultType)
