@@ -600,7 +600,9 @@ impl Renderer {
         // "Surface does not support the adapter's queue family"）。先在原生
         // 后端（Vulkan/Metal/DX12）里挑 adapter，一个都没有才退 GL。
         // GX_GPU_BACKEND=gl 强制 GL 时 instance 已限定 GL，此处自然退到 GL。
-        let adapter = match pollster::block_on(instance.enumerate_adapters(Backends::NATIVE))
+        // wgpu 30 已移除 Backends::NATIVE；这里显式取原生后端（不含 BROWSER_WEBGPU/GL）。
+        let native_backends = Backends::VULKAN | Backends::METAL | Backends::DX12;
+        let adapter = match pollster::block_on(instance.enumerate_adapters(native_backends))
             .into_iter()
             .next()
         {
