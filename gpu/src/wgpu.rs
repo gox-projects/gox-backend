@@ -23,13 +23,40 @@ use std::collections::HashMap;
 /// 诊断/兜底。历史注记：wgpu 25 的 Dx12 绑定堆路径曾有 naga HLSL 翻译
 /// panic（gfx-rs/wgpu#7638，GTX 1050 Ti 实测必现），升级 wgpu 30 后已根治，
 /// 2026-12-07 实测 vulkan/dx12/gl 三后端离屏渲染全部通过。
+/// 设备描述统一构造：memory_hints 用 MemoryUsage（省内存优先）。
+///
+/// 背景：wgpu 默认 Performance 倾向用大块 sub-allocated 显存块换性能，
+/// 常驻工具类进程（工具条/贴图/编辑器每个都是一个独立进程）里这会
+/// 显著抬高 RSS。MemoryUsage 让分配器用小块直分配，实测对渲染吞吐
+/// 无感知影响（UI 场景每帧图元量小），真实 GPU 机器上每进程可省
+/// 数 MB 常驻；llvmpipe 软渲染下中性。
+pub fn gx_device_descriptor() -> wgpu::DeviceDescriptor<'static> {
+    wgpu::DeviceDescriptor {
+        memory_hints: wgpu::MemoryHints::MemoryUsage,
+        ..Default::default()
+    }
+}
+
 pub fn gx_gpu_backend_env_override() -> wgpu::InstanceDescriptor {
     let desc = wgpu::InstanceDescriptor::new_without_display_handle();
     match std::env::var("GX_GPU_BACKEND").as_deref() {
         Ok("vulkan") => wgpu::InstanceDescriptor { backends: wgpu::Backends::VULKAN, ..desc },
         Ok("gl") => wgpu::InstanceDescriptor { backends: wgpu::Backends::GL, ..desc },
         Ok("dx12") => wgpu::InstanceDescriptor { backends: wgpu::Backends::DX12, ..desc },
-        _ => desc,
+        Ok("metal") => wgpu::InstanceDescriptor { backends: wgpu::Backends::METAL, ..desc },
+        _ => {
+            // 平台默认收紧：避免 wgpu Backends::all() 在 Windows 额外加载
+            // Vulkan ICD、在 macOS 额外加载 GL/ANGLE（每个都是独立映射的
+            // 驱动库，直接抬高每进程常驻 RSS）。Linux 保留 VULKAN|GL：
+            // 无 GPU/精简环境常靠 GL 兜底。
+            #[cfg(target_os = "windows")]
+            let backends = wgpu::Backends::DX12 | wgpu::Backends::VULKAN;
+            #[cfg(target_os = "macos")]
+            let backends = wgpu::Backends::METAL;
+            #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+            let backends = wgpu::Backends::VULKAN | wgpu::Backends::GL;
+            wgpu::InstanceDescriptor { backends, ..desc }
+        }
     }
 }
 
@@ -654,7 +681,7 @@ impl Standalone {
             ..Default::default()
         }))
         .map_err(|e| format!("request_adapter: {e}"))?;
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+        let (device, queue) = pollster::block_on(adapter.request_device(&gx_device_descriptor()))
             .map_err(|e| format!("request_device: {e}"))?;
         let caps = surface.get_capabilities(&adapter);
         let format = caps
@@ -764,7 +791,7 @@ impl Offscreen {
         let instance = wgpu::Instance::new(gx_gpu_backend_env_override());
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
             .map_err(|e| format!("request_adapter(no surface): {e}"))?;
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+        let (device, queue) = pollster::block_on(adapter.request_device(&gx_device_descriptor()))
             .map_err(|e| format!("request_device: {e}"))?;
         let gpu = QuadGpu::new(device.clone(), queue, format);
         let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -1264,7 +1291,7 @@ mod tests {
             eprintln!("[gx_gpu test] no GPU adapter, skip offscreen test");
             return None;
         };
-        let Ok((device, queue)) = adapter.request_device(&wgpu::DeviceDescriptor::default()).await else {
+        let Ok((device, queue)) = adapter.request_device(&gx_device_descriptor()).await else {
             return None;
         };
         Some((device, queue))

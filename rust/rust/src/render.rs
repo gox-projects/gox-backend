@@ -11,8 +11,9 @@ use glyphon::{
 use glyphon::cosmic_text::Align;
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 use wgpu::{
-    Backends, CompositeAlphaMode, DeviceDescriptor, Instance, InstanceDescriptor, MultisampleState,
-    PresentMode, RequestAdapterOptions, SurfaceConfiguration, TextureFormat, TextureUsages,
+    Backends, CompositeAlphaMode, DeviceDescriptor, Instance, InstanceDescriptor, MemoryHints,
+    MultisampleState, PresentMode, RequestAdapterOptions, SurfaceConfiguration, TextureFormat,
+    TextureUsages,
 };
 
 /// 单行文字基线对齐 web/CSS 的上移校准（按字号的线性系数）。
@@ -594,10 +595,21 @@ impl Renderer {
             ..instance_desc
         };
         let instance = Instance::new(instance_desc);
-        let adapter = instance
-            .request_adapter(&RequestAdapterOptions::default())
-            .await
-            .expect("request_adapter");
+        // GL 垫底：wgpu 默认 request_adapter 在混合后端环境可能选中 GL，
+        // 而 GL 对 X11/Wayland surface 兼容面最差（llvmpipe GL 直接 panic
+        // "Surface does not support the adapter's queue family"）。先在原生
+        // 后端（Vulkan/Metal/DX12）里挑 adapter，一个都没有才退 GL。
+        // GX_GPU_BACKEND=gl 强制 GL 时 instance 已限定 GL，此处自然退到 GL。
+        let adapter = match pollster::block_on(instance.enumerate_adapters(Backends::NATIVE))
+            .into_iter()
+            .next()
+        {
+            Some(a) => a,
+            None => instance
+                .request_adapter(&RequestAdapterOptions::default())
+                .await
+                .expect("request_adapter"),
+        };
         boot_mark("adapter", t);
         eprintln!(
             "[rust-backend] adapter: {} ({:?})",
@@ -609,7 +621,10 @@ impl Renderer {
         // =0，而默认要求 65535），用 DeviceDescriptor::default() 会直接失败。
         // 先用默认 limits（保真正常设备行为），失败则退到设备实际支持的 limits 重试。
         let t = std::time::Instant::now();
-        let (device, queue) = match adapter.request_device(&DeviceDescriptor::default()).await {
+        let (device, queue) = match adapter.request_device(&DeviceDescriptor {
+            memory_hints: MemoryHints::MemoryUsage,
+            ..Default::default()
+        }).await {
             Ok(pair) => pair,
             Err(default_err) => {
                 eprintln!(
@@ -619,6 +634,7 @@ impl Renderer {
                 adapter
                     .request_device(&DeviceDescriptor {
                         required_limits: adapter.limits(),
+                        memory_hints: MemoryHints::MemoryUsage,
                         ..DeviceDescriptor::default()
                     })
                     .await

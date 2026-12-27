@@ -220,7 +220,10 @@ impl State {
             .expect("request_adapter");
         eprintln!("[adapter] {} / {:?}", adapter.get_info().name, adapter.get_info().backend);
         let (device, queue) = adapter
-            .request_device(&DeviceDescriptor::default())
+            .request_device(&DeviceDescriptor {
+                memory_hints: wgpu::MemoryHints::MemoryUsage,
+                ..Default::default()
+            })
             .await
             .expect("request_device");
 
