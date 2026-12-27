@@ -228,7 +228,11 @@ jobs:
           set -e
           if [[ "$GITHUB_REF" == refs/tags/rust-v* ]]; then
             TAG="${GITHUB_REF#refs/tags/}"
-            gh release create "$TAG" dist/* --title "$TAG" --notes "gxbackend_rust 多平台预编译静态库（${TAG}）：桌面三平台 + Android arm64/x86_64" --repo "$GITHUB_REPOSITORY"
+            # 幂等：release 已存在（如发布失败后重跑）时改用 edit，避免
+            # create 撞名报错中断后续 rust-prebuilt 滚动更新（rust-v0.6.5 踩坑）
+            gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+              && gh release edit "$TAG" dist/* --title "$TAG" --repo "$GITHUB_REPOSITORY" \
+              || gh release create "$TAG" dist/* --title "$TAG" --notes "gxbackend_rust 多平台预编译静态库（${TAG}）：桌面三平台 + Android arm64/x86_64" --repo "$GITHUB_REPOSITORY"
           fi
           # 无论 tag 还是手动触发，都滚动更新 rust-prebuilt：
           # vidpeek 等消费方的发布 CI 从 rust-prebuilt 下载静态库，若 tag 发布
