@@ -8,12 +8,14 @@ package rustbackend
 extern int  gx_global_input_start();
 extern void gx_global_input_stop();
 extern int  gx_global_input_pump();
+extern void gx_global_input_watch_keys(const int* keys, int n);
 */
 import "C"
 
 import (
 	"encoding/json"
 	"sync"
+	"unsafe"
 )
 
 // GlobalInputEvent 为全局输入事件（JSON 与 Rust 侧对齐）。
@@ -69,6 +71,18 @@ func StopGlobalInput() { C.gx_global_input_stop() }
 
 // PumpGlobalInput 泵一轮事件（宿主主循环调用，回调在本线程派发）。
 func PumpGlobalInput() { C.gx_global_input_pump() }
+
+// WatchGlobalInputKeys 限时键位监视（Windows）：功能活跃期（录制空格暂停、
+// 长截图 Enter/Escape、框选取消、键鼠可视化）设置要监视的 VK 列表，pump
+// 轮询其按下/抬起并派发 key 事件；空列表清空。替代常驻 WH_KEYBOARD_LL
+// 键盘钩子（键录特征，杀软银狐家族误报来源）。其他平台为空实现。
+func WatchGlobalInputKeys(vks []int32) {
+	if len(vks) == 0 {
+		C.gx_global_input_watch_keys(nil, 0)
+		return
+	}
+	C.gx_global_input_watch_keys((*C.int)(unsafe.Pointer(&vks[0])), C.int(len(vks)))
+}
 
 type globalInputError string
 

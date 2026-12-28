@@ -101,6 +101,22 @@ pub extern "C" fn gx_global_input_stop() {
     })
 }
 
+/// 限时键位监视（Windows）：宿主在功能活跃期（录制空格暂停、长截图
+/// Enter/Escape、框选取消、键鼠可视化）设置要监视的 VK 列表，pump 轮询
+/// 其按下/抬起并派发 key 事件；n=0 清空。替代常驻 WH_KEYBOARD_LL 键盘钩子
+/// （键录特征，杀软银狐家族误报来源）。
+#[no_mangle]
+pub extern "C" fn gx_global_input_watch_keys(keys: *const c_int, n: c_int) {
+    crate::ffi_guard!({
+        if n <= 0 || keys.is_null() {
+            backend::watch_set(&[]);
+        } else {
+            let slice = unsafe { std::slice::from_raw_parts(keys, n as usize) };
+            backend::watch_set(slice);
+        }
+    })
+}
+
 /// 非阻塞泵一轮：先让平台层收取本机事件，再派发队列中的 JSON 到回调。
 #[no_mangle]
 pub extern "C" fn gx_global_input_pump() -> c_int {

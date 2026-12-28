@@ -1,6 +1,14 @@
-//! Windows 全局输入捕获：WH_MOUSE_LL / WH_KEYBOARD_LL。
+//! Windows 全局输入捕获：WH_MOUSE_LL（仅鼠标）+ 热键 + 限时键位监视。
 //!
-//! 低层钩子回调只做入队；pump() 通过 PeekMessage 驱动钩子投递。
+//! 键盘不装 LL 钩子（WH_KEYBOARD_LL 是键盘记录器的定义式特征，会被杀软
+//! 家族判定引擎按键录画像处理——360 SilverFox 系误报的直接来源）：
+//! - 全局热键（F1-F8）走 gx_hotkey_*（global_hotkey → RegisterHotKey，
+//!   正规的应用热键注册，非监控原语）；
+//! - 功能活跃期的少量键（录制空格暂停、长截图 Enter/Escape、框选取消）
+//!   经 gx_global_input_watch_keys 限时监视：GetAsyncKeyState 只在宿主
+//!   明确开启期间轮询指定键，结束即清，非常驻、无全局吞键。
+//!
+//! 低层鼠标钩子回调只做入队；pump() 通过 PeekMessage 驱动投递与 watch 轮询。
 //!
 //! 轮询 fallback（GX_GLOBAL_INPUT_POLL=1）：Wine / RDP 会话等环境下 LL 钩子
 //! 收不到系统级硬件事件（Wine 只把自身窗口的输入喂给钩子链）。此时改用
@@ -38,14 +46,6 @@ struct MSLLHOOKSTRUCT {
     extra: usize,
 }
 #[repr(C)]
-struct KBDLLHOOKSTRUCT {
-    vk_code: u32,
-    scan_code: u32,
-    flags: u32,
-    time: u32,
-    extra: usize,
-}
-#[repr(C)]
 struct MSG {
     hwnd: *mut c_void,
     message: u32,
@@ -56,7 +56,6 @@ struct MSG {
     l_private: u32,
 }
 
-const WH_KEYBOARD_LL: c_int = 13;
 const WH_MOUSE_LL: c_int = 14;
 const PM_REMOVE: u32 = 1;
 const WM_MOUSEMOVE: usize = 0x0200;
@@ -67,12 +66,8 @@ const WM_RBUTTONUP: usize = 0x0205;
 const WM_MBUTTONDOWN: usize = 0x0207;
 const WM_MBUTTONUP: usize = 0x0208;
 const WM_MOUSEWHEEL: usize = 0x020A;
-const WM_KEYDOWN: usize = 0x0100;
-const WM_KEYUP: usize = 0x0101;
-const WM_SYSKEYDOWN: usize = 0x0104;
-const WM_SYSKEYUP: usize = 0x0105;
 
-static HOOKS: Mutex<(usize, usize)> = Mutex::new((0, 0));
+static MOUSE_HOOK: Mutex<usize> = Mutex::new(0);
 
 extern "system" fn mouse_proc(code: c_int, w_param: usize, l_param: isize) -> isize {
     if code >= 0 {
@@ -96,25 +91,7 @@ extern "system" fn mouse_proc(code: c_int, w_param: usize, l_param: isize) -> is
         };
         if let Some(json) = json { enqueue(json); }
     }
-    let h = HOOKS.lock().ok().map(|s| s.0).unwrap_or(0) as *mut c_void;
-    unsafe { CallNextHookEx(h, code, w_param, l_param) }
-}
-
-extern "system" fn keyboard_proc(code: c_int, w_param: usize, l_param: isize) -> isize {
-    if code >= 0 {
-        let k = unsafe { &*(l_param as *const KBDLLHOOKSTRUCT) };
-        let kind = match w_param {
-            WM_KEYDOWN | WM_SYSKEYDOWN => "key_down",
-            WM_KEYUP | WM_SYSKEYUP => "key_up",
-            _ => "",
-        };
-        if !kind.is_empty() {
-            // key 名对齐 Linux keysym 风格（"F1"/"Escape"/"Space"…），
-            // 宿主端 windows.gx 的热键分支按名字匹配，两平台行为一致。
-            enqueue(format!(r#"{{"type":"{}","code":{},"key":"{}","time":{}}}"#, kind, k.scan_code, vk_name(k.vk_code as c_int), super::millis()));
-        }
-    }
-    let h = HOOKS.lock().ok().map(|s| s.1).unwrap_or(0) as *mut c_void;
+    let h = MOUSE_HOOK.lock().ok().map(|s| *s).unwrap_or(0) as *mut c_void;
     unsafe { CallNextHookEx(h, code, w_param, l_param) }
 }
 
@@ -124,32 +101,31 @@ pub(crate) fn start() -> bool {
         POLL_MODE.store(true, Ordering::Relaxed);
         return true;
     }
-    let mut hooks = match HOOKS.lock() { Ok(h) => h, Err(_) => return false };
-    if hooks.0 != 0 { return true; }
+    let mut hook = match MOUSE_HOOK.lock() { Ok(h) => h, Err(_) => return false };
+    if *hook != 0 { return true; }
     let mod_handle = unsafe { GetModuleHandleW(std::ptr::null()) };
     let mouse = unsafe { SetWindowsHookExW(WH_MOUSE_LL, mouse_proc as usize, mod_handle, 0) };
-    let key = unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, keyboard_proc as usize, mod_handle, 0) };
-    if mouse.is_null() || key.is_null() {
-        if !mouse.is_null() { unsafe { UnhookWindowsHookEx(mouse) }; }
-        if !key.is_null() { unsafe { UnhookWindowsHookEx(key) }; }
+    if mouse.is_null() {
         return false;
     }
-    *hooks = (mouse as usize, key as usize);
+    *hook = mouse as usize;
     true
 }
 
 pub(crate) fn stop() {
-    let mut hooks = match HOOKS.lock() { Ok(h) => h, Err(_) => return };
-    unsafe {
-        if hooks.0 != 0 { UnhookWindowsHookEx(hooks.0 as *mut c_void); }
-        if hooks.1 != 0 { UnhookWindowsHookEx(hooks.1 as *mut c_void); }
+    let mut hook = match MOUSE_HOOK.lock() { Ok(h) => h, Err(_) => return };
+    if *hook != 0 {
+        unsafe { UnhookWindowsHookEx(*hook as *mut c_void); }
     }
-    *hooks = (0, 0);
+    *hook = 0;
 }
 
 pub(crate) fn pump() {
     if POLL_MODE.load(Ordering::Relaxed) {
         poll_tick();
+        // 轮询模式（Wine）下限时键位监视同样生效（POLL 表之外的键，如键鼠
+        // 可视化浮窗的扩展键表）
+        watch_tick();
         return;
     }
     let mut msg: MSG = unsafe { std::mem::zeroed() };
@@ -157,6 +133,46 @@ pub(crate) fn pump() {
         unsafe {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
+        }
+    }
+    // 限时键位监视（宿主 gx_global_input_watch_keys 开启期间才轮询）
+    watch_tick();
+}
+
+// ---- 限时键位监视 ----
+
+/// 宿主明确开启的监视键列表（VK 码）。空 = 无监视（常态）。
+static WATCH: Mutex<Vec<c_int>> = Mutex::new(Vec::new());
+/// 监视键的按下状态（与 WATCH 一一对应）。
+static WATCH_STATE: Mutex<Vec<bool>> = Mutex::new(Vec::new());
+
+pub(crate) fn watch_set(keys: &[c_int]) {
+    if let (Ok(mut w), Ok(mut s)) = (WATCH.lock(), WATCH_STATE.lock()) {
+        *w = keys.to_vec();
+        *s = vec![false; keys.len()];
+    }
+}
+
+/// 一轮监视：仅轮询宿主指定的键，上升/下降沿发 key 事件。
+/// 无鼠标部分——鼠标走 LL 钩子；无键盘钩子。
+fn watch_tick() {
+    let keys = match WATCH.lock() { Ok(w) => w.clone(), Err(_) => return };
+    if keys.is_empty() {
+        return;
+    }
+    let now = super::millis();
+    if let Ok(mut state) = WATCH_STATE.lock() {
+        for (i, &vk) in keys.iter().enumerate() {
+            let down = unsafe { GetAsyncKeyState(vk) } & 0x8000u16 as i16 != 0;
+            if i >= state.len() {
+                break;
+            }
+            if down && !state[i] {
+                enqueue(format!(r#"{{"type":"key_down","code":{},"key":"{}","time":{}}}"#, vk, vk_name(vk), now));
+            } else if !down && state[i] {
+                enqueue(format!(r#"{{"type":"key_up","code":{},"key":"{}","time":{}}}"#, vk, vk_name(vk), now));
+            }
+            state[i] = down;
         }
     }
 }
@@ -197,6 +213,19 @@ fn vk_name(vk: c_int) -> &'static str {
             0x26 => "Up",
             0x27 => "Right",
             _ => "Down",
+        },
+        // 字母 / 数字：键鼠可视化浮窗显示用
+        0x41..=0x5A => match vk {
+            0x41 => "A", 0x42 => "B", 0x43 => "C", 0x44 => "D", 0x45 => "E",
+            0x46 => "F", 0x47 => "G", 0x48 => "H", 0x49 => "I", 0x4A => "J",
+            0x4B => "K", 0x4C => "L", 0x4D => "M", 0x4E => "N", 0x4F => "O",
+            0x50 => "P", 0x51 => "Q", 0x52 => "R", 0x53 => "S", 0x54 => "T",
+            0x55 => "U", 0x56 => "V", 0x57 => "W", 0x58 => "X", 0x59 => "Y",
+            _ => "Z",
+        },
+        0x30..=0x39 => match vk {
+            0x30 => "0", 0x31 => "1", 0x32 => "2", 0x33 => "3", 0x34 => "4",
+            0x35 => "5", 0x36 => "6", 0x37 => "7", 0x38 => "8", _ => "9",
         },
         _ => "unknown",
     }
