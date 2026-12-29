@@ -12,8 +12,9 @@
 //!   gx_global_input_mouse_watch 限时监视：宿主开启期间才安装
 //!   WH_MOUSE_LL、结束即卸载——进程常态零钩子。
 //!
-//! 钩子回调只做入队；pump() 通过 PeekMessage 驱动投递、按需安装/卸载钩子
-//! 与 watch 轮询。
+//! 钩子回调只做入队；专用钩子线程（hook_thread_main）安装 WH_MOUSE_LL 并
+//! 密集 GetMessageW 泵消息——LL 钩子响应不受宿主 16ms pump 节奏/负载影响，
+//! 避免全系统鼠标延迟。pump() 仍负责热键消息与 watch 轮询。
 //!
 //! 轮询 fallback（GX_GLOBAL_INPUT_POLL=1）：Wine / RDP 会话等环境下 LL 钩子
 //! 收不到系统级硬件事件（Wine 只把自身窗口的输入喂给钩子链）。此时改用
@@ -75,6 +76,20 @@ const WM_MOUSEWHEEL: usize = 0x020A;
 static MOUSE_HOOK: Mutex<usize> = Mutex::new(0);
 /// 宿主是否需要全局鼠标事件（限时监视开关）。
 static MOUSE_WATCH: AtomicBool = AtomicBool::new(false);
+/// 专用钩子线程：装钩子 + 密集 GetMessageW 循环。
+/// LL 钩子回调只在安装线程泵消息时被调用——此前挂在宿主 pump 节奏
+/// （16ms 间隔 + 宿主忙时更久）上，钩子响应慢会拖慢全系统鼠标响应
+/// （点击/拖动明显卡顿）。独立线程不受宿主负载影响。
+static HOOK_THREAD: Mutex<Option<std::thread::JoinHandle<()>>> = Mutex::new(None);
+static HOOK_THREAD_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+const WM_APP_HOOK_QUIT: u32 = 0x0400 + 0x7A31;
+
+extern "system" {
+    fn GetCurrentThreadId() -> u32;
+    fn PostThreadMessageW(id: u32, msg: u32, w_param: usize, l_param: isize) -> c_int;
+    fn GetMessageW(msg: *mut MSG, hwnd: *mut c_void, min: u32, max: u32) -> c_int;
+}
 
 extern "system" fn mouse_proc(code: c_int, w_param: usize, l_param: isize) -> isize {
     if code >= 0 {
@@ -96,7 +111,9 @@ extern "system" fn mouse_proc(code: c_int, w_param: usize, l_param: isize) -> is
             }
             _ => None,
         };
-        if let Some(json) = json { enqueue(json); }
+        if MOUSE_WATCH.load(Ordering::Relaxed) {
+            if let Some(json) = json { enqueue(json); }
+        }
     }
     let h = MOUSE_HOOK.lock().ok().map(|s| *s).unwrap_or(0) as *mut c_void;
     unsafe { CallNextHookEx(h, code, w_param, l_param) }
@@ -111,34 +128,82 @@ pub(crate) fn start() -> bool {
     true
 }
 
-/// 限时鼠标监视：开启期间 pump 才安装 WH_MOUSE_LL，关闭即卸载。
+/// 限时鼠标监视：开启时专用线程安装 WH_MOUSE_LL 并密集泵消息，关闭即卸。
 pub(crate) fn mouse_watch(on: bool) {
     MOUSE_WATCH.store(on, Ordering::Relaxed);
+    if POLL_MODE.load(Ordering::Relaxed) {
+        return; // 轮询模式无钩子
+    }
+    let mut th = match HOOK_THREAD.lock() { Ok(t) => t, Err(_) => return };
+    if on {
+        if th.is_some() && HOOK_THREAD_ID.load(Ordering::Acquire) != 0 {
+            return; // 已在运行
+        }
+        // 清掉可能的残留退出状态后重启线程
+        if th.is_some() {
+            // 上一线程正在退出，等它结束
+            if let Some(h) = th.take() {
+                let _ = h.join();
+            }
+        }
+        HOOK_THREAD_ID.store(0, Ordering::Release);
+        *th = Some(std::thread::spawn(hook_thread_main));
+        // 等钩子装好（拖动/取色需要立刻生效；装钩子本身 <1ms）
+        for _ in 0..200 {
+            let hook = MOUSE_HOOK.lock().ok().map(|s| *s).unwrap_or(0);
+            if hook != 0 { break; }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    } else {
+        let id = HOOK_THREAD_ID.load(Ordering::Acquire);
+        if id != 0 {
+            unsafe { PostThreadMessageW(id, WM_APP_HOOK_QUIT, 0, 0); }
+        }
+        if let Some(h) = th.take() {
+            let _ = h.join(); // 线程退出前完成卸钩
+        }
+    }
 }
 
-/// 在 pump 线程上应用鼠标监视开关（安装/卸载钩子须与消息泵同线程）。
-fn mouse_apply() {
-    let on = MOUSE_WATCH.load(Ordering::Relaxed);
-    let mut hook = match MOUSE_HOOK.lock() { Ok(h) => h, Err(_) => return };
-    if on && *hook == 0 {
-        let mod_handle = unsafe { GetModuleHandleW(std::ptr::null()) };
-        let mouse = unsafe { SetWindowsHookExW(WH_MOUSE_LL, mouse_proc as usize, mod_handle, 0) };
-        if !mouse.is_null() {
-            *hook = mouse as usize;
+fn hook_thread_main() {
+    unsafe {
+        let id = GetCurrentThreadId();
+        HOOK_THREAD_ID.store(id, Ordering::Release);
+        let mod_handle = GetModuleHandleW(std::ptr::null());
+        let hook = SetWindowsHookExW(WH_MOUSE_LL, mouse_proc as usize, mod_handle, 0);
+        if hook.is_null() {
+            HOOK_THREAD_ID.store(0, Ordering::Release);
+            return;
         }
-    } else if !on && *hook != 0 {
-        unsafe { UnhookWindowsHookEx(*hook as *mut c_void); }
-        *hook = 0;
+        if let Ok(mut h) = MOUSE_HOOK.lock() { *h = hook as usize; }
+        let mut msg: MSG = std::mem::zeroed();
+        // 密集泵循环：LL 钩子回调在本线程处理消息时被调用，
+        // 常驻阻塞在 GetMessageW 上，事件即时派发（消息队列空时挂起零开销）。
+        loop {
+            let r = GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0);
+            if r <= 0 || msg.message == WM_APP_HOOK_QUIT as u32 {
+                break;
+            }
+        }
+        if let Ok(mut h) = MOUSE_HOOK.lock() {
+            if *h != 0 { UnhookWindowsHookEx(*h as *mut c_void); }
+            *h = 0;
+        }
+        HOOK_THREAD_ID.store(0, Ordering::Release);
     }
 }
 
 pub(crate) fn stop() {
     MOUSE_WATCH.store(false, Ordering::Relaxed);
-    let mut hook = match MOUSE_HOOK.lock() { Ok(h) => h, Err(_) => return };
-    if *hook != 0 {
-        unsafe { UnhookWindowsHookEx(*hook as *mut c_void); }
+    let id = HOOK_THREAD_ID.load(Ordering::Acquire);
+    if id != 0 {
+        unsafe { PostThreadMessageW(id, WM_APP_HOOK_QUIT, 0, 0); }
     }
-    *hook = 0;
+    if let Ok(mut th) = HOOK_THREAD.lock() {
+        if let Some(h) = th.take() {
+            let _ = h.join();
+        }
+    }
 }
 
 pub(crate) fn pump() {
@@ -149,8 +214,6 @@ pub(crate) fn pump() {
         watch_tick();
         return;
     }
-    // 按需安装/卸载鼠标钩子（须与消息泵同线程）
-    mouse_apply();
     let mut msg: MSG = unsafe { std::mem::zeroed() };
     while unsafe { PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) } != 0 {
         unsafe {
