@@ -696,13 +696,16 @@ impl Renderer {
                     // 盲目索引会 panic。回退到 wgpu 桌面最通用的 Rgba8Unorm，
                     // configure 失败时由后续 get_current_texture 报错而非越界崩溃。
                     .unwrap_or(TextureFormat::Rgba8Unorm);
-                // alpha：优先 Opaque（不透明背景，与旧口径一致），否则设备支持的第一个
-                // （Android Vulkan 常为 Inherit）。
+                // alpha：优先支持逐像素 alpha 的模式（透明窗口——框选覆盖层、
+                // 贴图、键鼠浮窗——依赖它；Windows DX12 surface 若选 Opaque，
+                // 透明窗全部按不透明合成渲染成黑块，真机实测）。不透明场景
+                // alpha 恒为 1，PostMultiplied 与 Opaque 视觉等价，无副作用。
+                // Android Vulkan 常只有 Inherit，仍在候选中。
                 let alpha_mode = [
-                    CompositeAlphaMode::Opaque,
-                    CompositeAlphaMode::PreMultiplied,
                     CompositeAlphaMode::PostMultiplied,
+                    CompositeAlphaMode::PreMultiplied,
                     CompositeAlphaMode::Inherit,
+                    CompositeAlphaMode::Opaque,
                 ]
                 .iter()
                 .copied()

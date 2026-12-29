@@ -72,7 +72,9 @@ func resolveFFmpeg(hint string) (string, error) {
 
 // ffmpeg 是否支持 libx264；不支持时 MP4 回退到 mpeg4（兼容性优先）。
 func ffmpegHasLibx264(bin string) bool {
-	out, err := exec.Command(bin, "-hide_banner", "-encoders").Output()
+	probeCmd := exec.Command(bin, "-hide_banner", "-encoders")
+	hideConsole(probeCmd)
+	out, err := probeCmd.Output()
 	if err != nil {
 		return false
 	}
@@ -254,6 +256,7 @@ func (r *ScreenRecorder) startSegmentLocked() error {
 	segCfg.Output = r.segOutput(r.segIdx)
 	args := ffmpegArgs(segCfg, r.w, r.h, r.audioSrc, r.camSrc)
 	cmd := exec.Command(r.cfg.FFmpeg, args...)
+	hideConsole(cmd)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return err
@@ -413,6 +416,7 @@ func (r *ScreenRecorder) concatSegments() (string, error) {
 	}
 	args = append(args, r.cfg.Output)
 	cmd := exec.Command(r.cfg.FFmpeg, args...)
+	hideConsole(cmd)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
@@ -427,6 +431,7 @@ func (r *ScreenRecorder) concatSegments() (string, error) {
 			}
 			args2 = append(args2, "-movflags", "+faststart", r.cfg.Output)
 			cmd2 := exec.Command(r.cfg.FFmpeg, args2...)
+	hideConsole(cmd2)
 			cmd2.Stderr = &stderr
 			if err2 := cmd2.Run(); err2 != nil {
 				return "", fmt.Errorf("分段合并失败: %v: %s", err2, stderr.String())
@@ -450,6 +455,7 @@ func (r *ScreenRecorder) concatSegments() (string, error) {
 func VideoInfo(path string) (dur float64, hasAudio bool, err error) {
 	probe := exec.Command("ffprobe", "-v", "error", "-show_entries",
 		"format=duration:stream=codec_type", "-of", "json", path)
+	hideConsole(probe)
 	out, err := probe.Output()
 	if err != nil {
 		return 0, false, fmt.Errorf("ffprobe 失败: %v", err)
@@ -498,6 +504,7 @@ func TrimVideo(src string, start, end float64, dst string) error {
 	}
 	args = append(args, "-movflags", "+faststart", dst)
 	cmd := exec.Command(bin, args...)
+	hideConsole(cmd)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
@@ -518,6 +525,7 @@ func VideoPoster(src, dst string) error {
 	}
 	cmd := exec.Command(bin, "-y", "-hide_banner", "-loglevel", "error",
 		"-i", src, "-frames:v", "1", dst)
+	hideConsole(cmd)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
@@ -540,6 +548,7 @@ func EncodeFrames(frames []*image.RGBA, cfg RecorderConfig) error {
 	w -= w % 2
 	h -= h % 2
 	cmd := exec.Command(bin, ffmpegArgs(cfg, w, h, "", "")...)
+	hideConsole(cmd)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	stdin, err := cmd.StdinPipe()
