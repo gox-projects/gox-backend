@@ -9,6 +9,7 @@ extern int  gx_global_input_start();
 extern void gx_global_input_stop();
 extern int  gx_global_input_pump();
 extern void gx_global_input_watch_keys(const int* keys, int n);
+extern void gx_global_input_mouse_watch(int on);
 */
 import "C"
 
@@ -82,6 +83,13 @@ func WatchGlobalInputKeys(vks []int32) {
 		return
 	}
 	C.gx_global_input_watch_keys((*C.int)(unsafe.Pointer(&vks[0])), C.int(len(vks)))
+}
+
+// WatchGlobalMouse 限时鼠标监视（Windows）：宿主在功能活跃期（取色、工具条
+// 拖动、取色 overlay、键鼠可视化）开启，pump 才安装 WH_MOUSE_LL、关闭即卸载
+// ——进程常态零 LL 钩子（监控类特征，杀软银狐家族误报来源）。其他平台为空实现。
+func WatchGlobalMouse(on bool) {
+	C.gx_global_input_mouse_watch(map[bool]C.int{true: 1, false: 0}[on])
 }
 
 type globalInputError string

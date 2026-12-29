@@ -117,6 +117,15 @@ pub extern "C" fn gx_global_input_watch_keys(keys: *const c_int, n: c_int) {
     })
 }
 
+/// 限时鼠标监视：宿主在功能活跃期（取色、工具条拖动、取色 overlay、键鼠
+/// 可视化）开启，pump 才安装 WH_MOUSE_LL、关闭即卸载——进程常态零 LL 钩子。
+#[no_mangle]
+pub extern "C" fn gx_global_input_mouse_watch(on: c_int) {
+    crate::ffi_guard!({
+        backend::mouse_watch(on != 0);
+    })
+}
+
 /// 非阻塞泵一轮：先让平台层收取本机事件，再派发队列中的 JSON 到回调。
 #[no_mangle]
 pub extern "C" fn gx_global_input_pump() -> c_int {

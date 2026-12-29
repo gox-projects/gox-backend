@@ -1,14 +1,19 @@
-//! Windows 全局输入捕获：WH_MOUSE_LL（仅鼠标）+ 热键 + 限时键位监视。
+//! Windows 全局输入捕获：限时监视（键盘 + 鼠标）+ 热键。
 //!
-//! 键盘不装 LL 钩子（WH_KEYBOARD_LL 是键盘记录器的定义式特征，会被杀软
-//! 家族判定引擎按键录画像处理——360 SilverFox 系误报的直接来源）：
+//! 键盘/鼠标均不装常驻 LL 钩子（WH_KEYBOARD_LL 是键盘记录器的定义式特征、
+//! 常驻 WH_MOUSE_LL 同属监控类画像，会被杀软家族判定引擎按银狐类木马
+//! 处理——360 SilverFox 系误报的直接来源）：
 //! - 全局热键（F1-F8）走 gx_hotkey_*（global_hotkey → RegisterHotKey，
 //!   正规的应用热键注册，非监控原语）；
 //! - 功能活跃期的少量键（录制空格暂停、长截图 Enter/Escape、框选取消）
 //!   经 gx_global_input_watch_keys 限时监视：GetAsyncKeyState 只在宿主
-//!   明确开启期间轮询指定键，结束即清，非常驻、无全局吞键。
+//!   明确开启期间轮询指定键，结束即清，非常驻、无全局吞键；
+//! - 全局鼠标（取色、工具条拖动、取色 overlay、键鼠可视化）经
+//!   gx_global_input_mouse_watch 限时监视：宿主开启期间才安装
+//!   WH_MOUSE_LL、结束即卸载——进程常态零钩子。
 //!
-//! 低层鼠标钩子回调只做入队；pump() 通过 PeekMessage 驱动投递与 watch 轮询。
+//! 钩子回调只做入队；pump() 通过 PeekMessage 驱动投递、按需安装/卸载钩子
+//! 与 watch 轮询。
 //!
 //! 轮询 fallback（GX_GLOBAL_INPUT_POLL=1）：Wine / RDP 会话等环境下 LL 钩子
 //! 收不到系统级硬件事件（Wine 只把自身窗口的输入喂给钩子链）。此时改用
@@ -68,6 +73,8 @@ const WM_MBUTTONUP: usize = 0x0208;
 const WM_MOUSEWHEEL: usize = 0x020A;
 
 static MOUSE_HOOK: Mutex<usize> = Mutex::new(0);
+/// 宿主是否需要全局鼠标事件（限时监视开关）。
+static MOUSE_WATCH: AtomicBool = AtomicBool::new(false);
 
 extern "system" fn mouse_proc(code: c_int, w_param: usize, l_param: isize) -> isize {
     if code >= 0 {
@@ -96,23 +103,37 @@ extern "system" fn mouse_proc(code: c_int, w_param: usize, l_param: isize) -> is
 }
 
 pub(crate) fn start() -> bool {
-    // 轮询 fallback：GX_GLOBAL_INPUT_POLL=1（Wine / RDP 等无 LL 钩子事件环境）。
+    // 不再常驻装钩子：全局鼠标由 mouse_watch(true) 按需安装、结束即卸，
+    // 进程常态零 LL 钩子。
     if std::env::var("GX_GLOBAL_INPUT_POLL").ok().as_deref() == Some("1") {
         POLL_MODE.store(true, Ordering::Relaxed);
-        return true;
     }
-    let mut hook = match MOUSE_HOOK.lock() { Ok(h) => h, Err(_) => return false };
-    if *hook != 0 { return true; }
-    let mod_handle = unsafe { GetModuleHandleW(std::ptr::null()) };
-    let mouse = unsafe { SetWindowsHookExW(WH_MOUSE_LL, mouse_proc as usize, mod_handle, 0) };
-    if mouse.is_null() {
-        return false;
-    }
-    *hook = mouse as usize;
     true
 }
 
+/// 限时鼠标监视：开启期间 pump 才安装 WH_MOUSE_LL，关闭即卸载。
+pub(crate) fn mouse_watch(on: bool) {
+    MOUSE_WATCH.store(on, Ordering::Relaxed);
+}
+
+/// 在 pump 线程上应用鼠标监视开关（安装/卸载钩子须与消息泵同线程）。
+fn mouse_apply() {
+    let on = MOUSE_WATCH.load(Ordering::Relaxed);
+    let mut hook = match MOUSE_HOOK.lock() { Ok(h) => h, Err(_) => return };
+    if on && *hook == 0 {
+        let mod_handle = unsafe { GetModuleHandleW(std::ptr::null()) };
+        let mouse = unsafe { SetWindowsHookExW(WH_MOUSE_LL, mouse_proc as usize, mod_handle, 0) };
+        if !mouse.is_null() {
+            *hook = mouse as usize;
+        }
+    } else if !on && *hook != 0 {
+        unsafe { UnhookWindowsHookEx(*hook as *mut c_void); }
+        *hook = 0;
+    }
+}
+
 pub(crate) fn stop() {
+    MOUSE_WATCH.store(false, Ordering::Relaxed);
     let mut hook = match MOUSE_HOOK.lock() { Ok(h) => h, Err(_) => return };
     if *hook != 0 {
         unsafe { UnhookWindowsHookEx(*hook as *mut c_void); }
@@ -128,6 +149,8 @@ pub(crate) fn pump() {
         watch_tick();
         return;
     }
+    // 按需安装/卸载鼠标钩子（须与消息泵同线程）
+    mouse_apply();
     let mut msg: MSG = unsafe { std::mem::zeroed() };
     while unsafe { PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) } != 0 {
         unsafe {
@@ -231,25 +254,27 @@ fn vk_name(vk: c_int) -> &'static str {
     }
 }
 
-/// 一轮轮询：鼠标位置/左键 + 轮询键上升沿/下降沿 → 事件入队。
+/// 一轮轮询：鼠标位置/左键（仅 mouse_watch 开启期间）+ 轮询键边沿 → 事件入队。
 fn poll_tick() {
     let now = super::millis();
     let mut pt = POINT { x: 0, y: 0 };
     unsafe { GetCursorPos(&mut pt) };
-    let ldown = unsafe { GetAsyncKeyState(0x01) } & 0x8000u16 as i16 != 0;
-    {
-        let mut m = match POLL_MOUSE.lock() { Ok(m) => m, Err(_) => return };
-        if pt.x != m.0 || pt.y != m.1 {
-            enqueue(format!(r#"{{"type":"mouse_move","x":{},"y":{},"time":{}}}"#, pt.x, pt.y, now));
-            m.0 = pt.x;
-            m.1 = pt.y;
+    // 鼠标事件仅在宿主限时监视期间产生（与钩子路径语义一致，常态零监控）
+    if MOUSE_WATCH.load(Ordering::Relaxed) {
+        let ldown = unsafe { GetAsyncKeyState(0x01) } & 0x8000u16 as i16 != 0;
+        if let Ok(mut m) = POLL_MOUSE.lock() {
+            if pt.x != m.0 || pt.y != m.1 {
+                enqueue(format!(r#"{{"type":"mouse_move","x":{},"y":{},"time":{}}}"#, pt.x, pt.y, now));
+                m.0 = pt.x;
+                m.1 = pt.y;
+            }
+            if ldown && !m.2 {
+                enqueue(format!(r#"{{"type":"mouse_down","x":{},"y":{},"button":0,"time":{}}}"#, pt.x, pt.y, now));
+            } else if !ldown && m.2 {
+                enqueue(format!(r#"{{"type":"mouse_up","x":{},"y":{},"button":0,"time":{}}}"#, pt.x, pt.y, now));
+            }
+            m.2 = ldown;
         }
-        if ldown && !m.2 {
-            enqueue(format!(r#"{{"type":"mouse_down","x":{},"y":{},"button":0,"time":{}}}"#, pt.x, pt.y, now));
-        } else if !ldown && m.2 {
-            enqueue(format!(r#"{{"type":"mouse_up","x":{},"y":{},"button":0,"time":{}}}"#, pt.x, pt.y, now));
-        }
-        m.2 = ldown;
     }
     if let Ok(mut keys) = POLL_KEYS.lock() {
         for (i, &vk) in POLL_VKS.iter().enumerate() {
